@@ -98,6 +98,7 @@ export default function App() {
   const [sttDenoise, setSttDenoise] = useState(false);
   const [sttStreamMode, setSttStreamMode] = useState('auto');
   const [stepMs, setStepMs] = useState(0);
+  const [maxWindowMs, setMaxWindowMs] = useState(15000);
   const [alignAttTail, setAlignAttTail] = useState(0);
 
   // STT state
@@ -481,6 +482,7 @@ export default function App() {
             backend,
             stt_stream_mode: sttStreamMode,
             step_ms: stepMs,
+            max_window_ms: maxWindowMs,
             align_att_tail_frames: alignAttTail,
             denoise_mode: sttDenoise ? 'stt_only' : 'off',
             aec3,
@@ -781,6 +783,7 @@ export default function App() {
           backend,
           stt_stream_mode: sttStreamMode,
           step_ms: stepMs,
+          max_window_ms: maxWindowMs,
           align_att_tail_frames: alignAttTail,
           denoise_mode: denoiseMode,
           aec3,
@@ -1073,17 +1076,23 @@ export default function App() {
                       <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
                     </div>
                     <div className="field">
-                      <label>Step ms (0=auto)</label>
-                      <input type="number" min={0} step={50} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
+                      <label>Stream Step ms (0=auto)</label>
+                      <input type="number" min={0} step={100} value={stepMs} title="0=auto (GPU 450ms / iGPU 1000ms / CPU 1400ms)" onChange={(e) => setStepMs(Number(e.target.value))} />
                     </div>
                   </div>
                   <div className="field">
                     <label>Initial Prompt</label>
                     <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
                   </div>
-                  <div className="field">
-                    <label>AlignAtt Tail Frames (0=auto)</label>
-                    <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Stream Window (ms)</label>
+                      <input type="number" min={3000} max={30000} step={1000} value={maxWindowMs} onChange={(e) => setMaxWindowMs(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>AlignAtt Tail (0=auto)</label>
+                      <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                    </div>
                   </div>
                   <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
                   <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>

@@ -1605,6 +1605,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                         c.stt.initial_prompt = c_str(prompt)
 
                     c.stt_stream.step_ms = int(cfg_d.get("step_ms") or 0)
+                    c.stt_stream.max_window_ms = int(cfg_d.get("max_window_ms") or 15000)
                     c.stt_stream.align_att_tail_frames = int(cfg_d.get("align_att_tail_frames") or 0)
 
                     c.tts.steps = int(cfg_d.get("tts_steps") or 0)
