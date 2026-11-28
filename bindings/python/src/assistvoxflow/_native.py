@@ -263,6 +263,9 @@ class AvfSessionConfig(Structure):
         ("on_speech_state", c_void_p),
         ("on_error", c_void_p),
         ("user_data", c_void_p),
+        ("barge_in_strategy", c_int32),
+        ("barge_in_min_speech_ms", c_int32),
+        ("barge_in_vad_threshold", c_float),
     ]
 
 
@@ -272,7 +275,7 @@ STT_STREAM_CB = CFUNCTYPE(None, c_char_p, c_char_p, c_bool, c_void_p)
 TTS_CHUNK_CB = CFUNCTYPE(None, POINTER(c_float), c_size_t, c_int32, c_int32, c_bool, c_void_p)
 AUDIO_CAPTURE_CB = CFUNCTYPE(None, POINTER(c_float), c_size_t, c_int32, c_int32, c_void_p)
 SESSION_UTTERANCE_CB = CFUNCTYPE(None, POINTER(AvfSttResult), POINTER(c_float), c_size_t, c_void_p)
-SESSION_PARTIAL_CB = CFUNCTYPE(None, c_char_p, c_bool, c_void_p)
+SESSION_PARTIAL_CB = CFUNCTYPE(None, c_char_p, c_char_p, c_bool, c_void_p)
 SESSION_SPEECH_CB = CFUNCTYPE(None, c_bool, c_void_p)
 SESSION_ERROR_CB = CFUNCTYPE(None, c_int32, c_char_p, c_void_p)
 

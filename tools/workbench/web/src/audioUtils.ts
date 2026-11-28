@@ -1,0 +1,93 @@
+/** Minimal 16 kHz mono WAV encoder & browser mic recorder (zero external deps). */
+
+export function encodeWav16k(samples: Float32Array, sampleRate = 16000): Blob {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let off = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    off += 2;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+export function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
+  if (inputRate === 16000) return input;
+  const ratio = inputRate / 16000;
+  const outLen = Math.floor(input.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const idx = i * ratio;
+    const i0 = Math.floor(idx);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = idx - i0;
+    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+  }
+  return out;
+}
+
+export class BrowserMicStream {
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private proc: ScriptProcessorNode | null = null;
+  private chunks: Float32Array[] = [];
+
+  async start(onChunk16k?: (chunk: Float32Array, rms: number) => void): Promise<void> {
+    this.chunks = [];
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    this.ctx = new AudioContext();
+    const src = this.ctx.createMediaStreamSource(this.stream);
+    this.proc = this.ctx.createScriptProcessor(2048, 1, 1);
+    const sr = this.ctx.sampleRate;
+    this.proc.onaudioprocess = (ev) => {
+      const mono = ev.inputBuffer.getChannelData(0);
+      const pcm16k = downsampleTo16k(mono, sr);
+      this.chunks.push(new Float32Array(pcm16k));
+      if (onChunk16k) {
+        let sum = 0;
+        for (let i = 0; i < pcm16k.length; i++) sum += pcm16k[i] * pcm16k[i];
+        onChunk16k(pcm16k, Math.sqrt(sum / Math.max(1, pcm16k.length)));
+      }
+    };
+    src.connect(this.proc);
+    this.proc.connect(this.ctx.destination);
+  }
+
+  stop(): Float32Array {
+    this.proc?.disconnect();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.ctx?.close();
+    const total = this.chunks.reduce((acc, c) => acc + c.length, 0);
+    const out = new Float32Array(total);
+    let off = 0;
+    for (const c of this.chunks) {
+      out.set(c, off);
+      off += c.length;
+    }
+    this.chunks = [];
+    this.proc = null;
+    this.stream = null;
+    this.ctx = null;
+    return out;
+  }
+}

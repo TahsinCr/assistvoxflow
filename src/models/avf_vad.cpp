@@ -74,6 +74,12 @@ void avf_vad_reset(avf_vad_t * vad) {
     }
 }
 
+void avf_vad_set_threshold(avf_vad_t * vad, float threshold) {
+    if (vad) {
+        vad->threshold = threshold;
+    }
+}
+
 avf_status_t avf_vad_detect(avf_vad_t * vad,
                             const float * samples_16k_f32,
                             size_t n_samples,

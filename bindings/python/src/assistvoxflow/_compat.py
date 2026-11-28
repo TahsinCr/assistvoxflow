@@ -40,6 +40,13 @@ DENOISE_MODE_MAP: dict[str, int] = {
     "full": 3,
 }
 
+BARGE_IN_STRATEGY_MAP: dict[str, int] = {
+    "immediate": 0,
+    "sustained": 1,
+    "high_threshold": 2,
+    "stt_confirmed": 3,
+}
+
 
 def parse_backend(backend: str | int) -> int:
     if isinstance(backend, int):

@@ -18,6 +18,13 @@ typedef struct avf_audio_stream avf_audio_stream_t;
 typedef struct avf_audio_proc avf_audio_proc_t;
 typedef struct avf_session avf_session_t;
 
+typedef enum avf_barge_in_strategy_t {
+    AVF_BARGE_IN_IMMEDIATE      = 0, /* Interrupt on first 32 ms speech frame (default) */
+    AVF_BARGE_IN_SUSTAINED      = 1, /* Interrupt after barge_in_min_speech_ms continuous speech */
+    AVF_BARGE_IN_HIGH_THRESHOLD = 2, /* Raise VAD threshold to barge_in_vad_threshold while TTS speaks */
+    AVF_BARGE_IN_STT_CONFIRMED  = 3  /* Interrupt only after streaming STT produces non-empty text */
+} avf_barge_in_strategy_t;
+
 /* -------------------------------------------------------------------------- */
 /* Error & Capability Discovery                                               */
 /* -------------------------------------------------------------------------- */
@@ -168,6 +175,7 @@ AVF_API avf_vad_config_t avf_vad_config_default(void);
 AVF_API avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_vad);
 AVF_API void avf_vad_free(avf_vad_t * vad);
 AVF_API void avf_vad_reset(avf_vad_t * vad);
+AVF_API void avf_vad_set_threshold(avf_vad_t * vad, float threshold);
 
 /* Evaluates 16 kHz mono float32 PCM without resetting LSTM state between calls. */
 AVF_API avf_status_t avf_vad_detect(avf_vad_t * vad,
@@ -386,6 +394,11 @@ typedef struct avf_session_config_t {
     avf_session_speech_callback_t on_speech_state;
     avf_session_error_callback_t on_error;
     void * user_data;
+
+    /* Barge-in strategy tuning (defaults: IMMEDIATE, 180 ms, 0.75f). */
+    avf_barge_in_strategy_t barge_in_strategy;
+    int32_t barge_in_min_speech_ms;
+    float barge_in_vad_threshold;
 } avf_session_config_t;
 
 AVF_API avf_session_config_t avf_session_config_default(void);
