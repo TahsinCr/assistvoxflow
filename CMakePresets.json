@@ -1,0 +1,27 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "release-vulkan",
+      "displayName": "Release (Vulkan + NoBLAS CPU)",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AVF_ENABLE_VULKAN": "ON",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    },
+    {
+      "name": "release-cpu",
+      "displayName": "Release (CPU-only NoBLAS)",
+      "binaryDir": "${sourceDir}/build-cpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AVF_ENABLE_VULKAN": "OFF",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    }
+  ]
+}

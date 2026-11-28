@@ -1,0 +1,41 @@
+AssistVoxFlow (`assistvoxflow.cpp`)
+Third-Party Software Notices and Attribution
+
+This product incorporates or adapts the following third-party components.
+Full license texts are preserved in `manifests/licenses/` and alongside each
+vendored component under `third_party/`.
+
+1. QVAC GGML (`third_party/qvac-ggml`)
+   - Upstream: https://github.com/tetherto/qvac-fabric-llm.cpp
+   - Version / Commit: v0.27.0 (`9bc53fb4203230f13fa240012c955cde5f33ff15`)
+   - License: MIT (`manifests/licenses/qvac-ggml.LICENSE`)
+
+2. whisper.cpp (`third_party/whisper.cpp`)
+   - Upstream: https://github.com/ggml-org/whisper.cpp (with QVAC patches)
+   - Version / Pin: v1.9.4 (`927cfce3`, QVAC `PATCHES.md` preserved)
+   - License: MIT (`manifests/licenses/whisper.cpp.LICENSE`)
+
+3. QVAC Speech — Supertonic 3 TTS & GPU Picker (`third_party/qvac-speech`)
+   - Upstream: https://github.com/tetherto/qvac-fabric-speech.cpp
+   - Commit: `931b63be72e825671e3adc996139dd3a755d39a6`
+   - License: MIT (`manifests/licenses/qvac-speech.LICENSE`)
+
+4. audio.cpp — GTCRN Denoiser Module (`third_party/gtcrn`)
+   - Upstream: https://github.com/0xShug0/audio.cpp
+   - Commit: `f4e28c7`
+   - License: Apache License 2.0 (`manifests/licenses/gtcrn-audio-cpp.LICENSE`)
+   - Modification Notice (Apache-2.0 Section 4(b)):
+     Selected GTCRN model, STFT, and SafeTensors headers/sources were extracted
+     and adapted to compile against QVAC GGML v0.27.0 via
+     `third_party/gtcrn/include/avf_ggml_compat.h` and
+     `src/models/avf_gtcrn_shim.cpp`.
+
+5. miniaudio (`third_party/miniaudio/miniaudio.h`)
+   - Upstream: https://github.com/mackron/miniaudio
+   - Version: v0.11.24 (2026-01-17)
+   - License: Public Domain (Unlicense) or MIT-0 (see end of `miniaudio.h`)
+
+6. webrtc-audio-processing (`third_party/webrtc-ap`)
+   - Upstream: https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing
+   - Version: 2.1
+   - License: BSD-3-Clause (`manifests/licenses/webrtc-audio-processing.LICENSE`)
