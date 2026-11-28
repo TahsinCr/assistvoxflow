@@ -547,6 +547,32 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
             temp_tts.close()
 
 
+def _trim_chunk_tail(
+    arr: np.ndarray,
+    sample_rate: int,
+    threshold_db: float = -42.0,
+    keep_ms: int = 40,
+) -> tuple[np.ndarray, float]:
+    """Trim trailing low-level noise/silence from a TTS chunk with a smooth 15 ms fade-out."""
+    if threshold_db >= 0.0 or arr.size == 0 or sample_rate <= 0:
+        return arr, 0.0
+    amp_thresh = float(10.0 ** (threshold_db / 20.0))
+    active = np.flatnonzero(np.abs(arr) >= amp_thresh)
+    if active.size == 0:
+        return arr, 0.0
+    last_active = int(active[-1])
+    keep_samples = int(sample_rate * max(0, keep_ms) / 1000.0)
+    cut_idx = min(arr.size, last_active + 1 + keep_samples)
+    trimmed_ms = round((arr.size - cut_idx) * 1000.0 / float(sample_rate), 1)
+    if cut_idx >= arr.size:
+        return arr, 0.0
+    out = np.ascontiguousarray(arr[:cut_idx], dtype=np.float32).copy()
+    fade_len = min(out.size, int(sample_rate * 0.015))
+    if fade_len > 1:
+        out[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+    return out, trimmed_ms
+
+
 @app.websocket("/ws/tts-live")
 async def ws_tts_live(ws: WebSocket) -> None:
     """Real-time chunked TTS streaming with optional Just-in-Time backpressure pacing & instant cancel."""
@@ -593,6 +619,9 @@ async def ws_tts_live(ws: WebSocket) -> None:
 
             stop_evt.clear()
             pace_mode = str(data.get("pace_mode") or "just_in_time")
+            trim_tail_db = float(data.get("trim_tail_db") if data.get("trim_tail_db") is not None else -42.0)
+            trim_keep_ms = int(data.get("trim_keep_ms") if data.get("trim_keep_ms") is not None else 40)
+            jit_wait_pct = max(0.0, min(80.0, float(data.get("jit_wait_pct") if data.get("jit_wait_pct") is not None else 35.0)))
 
             def _run_stream() -> None:
                 temp_tts: avf.TTS | None = None
@@ -642,6 +671,7 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             ttfa_ms = now_ms
                         sr = ch.sample_rate
                         arr = np.ascontiguousarray(ch.samples, dtype=np.float32)
+                        arr, trimmed_ms = _trim_chunk_tail(arr, sr, threshold_db=trim_tail_db, keep_ms=trim_keep_ms)
                         total_samples += len(arr)
                         chunk_sec = len(arr) / float(max(1, sr))
                         chunk_rtf = (chunk_wall_ms / 1000.0) / max(chunk_sec, 1e-6)
@@ -655,6 +685,7 @@ async def ws_tts_live(ws: WebSocket) -> None:
                                 "elapsed_ms": round(now_ms, 2),
                                 "chunk_wall_ms": round(chunk_wall_ms, 2),
                                 "chunk_rtf": round(chunk_rtf, 4),
+                                "trimmed_ms": trimmed_ms,
                                 "pace_mode": pace_mode,
                             })),
                             loop,
@@ -664,8 +695,8 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             loop,
                         ).result(timeout=5)
                         idx += 1
-                        if pace_mode == "just_in_time":
-                            wait_s = min(chunk_sec * 0.70, 1.5)
+                        if pace_mode == "just_in_time" and jit_wait_pct > 0.0:
+                            wait_s = min(chunk_sec * (jit_wait_pct / 100.0), 0.6)
                             if wait_s > 0.01 and stop_evt.wait(wait_s):
                                 break
                         last_chunk_t = time.perf_counter()
