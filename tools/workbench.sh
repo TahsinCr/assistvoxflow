@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "$ROOT/build/assistvoxflow_node.node" ]]; then
+if [[ ! -f "$ROOT/build/bindings/node/assistvoxflow_node.node" && ! -f "$ROOT/build/assistvoxflow_node.node" ]]; then
   echo "[workbench] Building native library & Node.js N-API addon..."
   make build
 fi
