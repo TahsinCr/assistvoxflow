@@ -181,10 +181,6 @@ def _threads_info(requested: int) -> dict[str, Any]:
     return {"threads": int(requested), "threads_effective": int(requested) if requested > 0 else (os.cpu_count() or 1)}
 
 
-def _is_qwen_stt(path: Path | None) -> bool:
-    return bool(path and path.name.lower().startswith("qwen3-asr") and path.suffix.lower() == ".gguf")
-
-
 def _is_balbal_stt(path: Path | None) -> bool:
     return bool(path and path.is_dir() and (path / "onnx" / "model-plain.onnx").is_file() and (path / "model.json").is_file())
 
@@ -276,136 +272,6 @@ class BalbalAsrEngine:
 
     def close(self) -> None:
         self._engine = None
-
-
-class QwenAsrEngine:
-    """Persistent llama-server wrapper for ggml-org/Qwen3-ASR-{0.6B,1.7B}-GGUF."""
-
-    def __init__(
-        self,
-        model: Path,
-        backend: str = "auto",
-        threads: int = 0,
-        ctx_size: int = 4096,
-        port: int = 8766,
-    ) -> None:
-        self.model_path = Path(model)
-        self.mmproj_path = self.model_path.parent / f"mmproj-{self.model_path.name}"
-        if not self.mmproj_path.is_file():
-            raise HTTPException(
-                status_code=404,
-                detail=f"Missing companion mmproj file: {self.mmproj_path.name}. Re-download the model from Models tab.",
-            )
-        bin_path = ROOT / "data" / "bin" / "llama-server"
-        if not bin_path.is_file():
-            raise HTTPException(status_code=500, detail="data/bin/llama-server not found")
-        self.bin_path = bin_path
-        self.port = port
-        self.ctx_size = max(1024, int(ctx_size or 4096))
-        self.threads = int(threads) if int(threads or 0) > 0 else min(8, os.cpu_count() or 4)
-        use_gpu = backend.lower() in ("auto", "vulkan", "gpu")
-        self.ngl = 999 if use_gpu else 0
-        self.active_backend = "Vulkan (llama-server)" if use_gpu else f"CPU ({self.threads}T llama-server)"
-        self.proc: subprocess.Popen[bytes] | None = None
-        self._req_lock = threading.Lock()
-        self.start()
-
-    def start(self) -> None:
-        env = os.environ.copy()
-        env.pop("VK_LOADER_DRIVERS_DISABLE", None)
-        bin_dir = str(self.bin_path.parent)
-        env["LD_LIBRARY_PATH"] = f"{bin_dir}:{env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
-        cmd = [
-            str(self.bin_path),
-            "-m", str(self.model_path),
-            "--mmproj", str(self.mmproj_path),
-            "--host", "127.0.0.1",
-            "--port", str(self.port),
-            "-c", str(self.ctx_size),
-            "-ngl", str(self.ngl),
-            "-t", str(self.threads),
-            "--no-webui",
-        ]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
-        deadline = time.monotonic() + 45.0
-        while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                err = (self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else "")[-800:]
-                raise RuntimeError(f"llama-server exited early ({self.proc.returncode}): {err}")
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=1.0) as r:
-                    if r.status == 200:
-                        return
-            except Exception:
-                time.sleep(0.2)
-        self.close()
-        raise RuntimeError("Timed out waiting for Qwen3-ASR llama-server to become ready")
-
-    def transcribe(
-        self,
-        pcm_16k: np.ndarray,
-        language: str = "auto",
-        context: str = "",
-        max_tokens: int = 256,
-        temperature: float = 0.0,
-        top_p: float = 0.95,
-    ) -> tuple[str, str]:
-        if pcm_16k.size == 0:
-            return "", language
-        wav_b64 = base64.b64encode(_encode_wav_bytes(pcm_16k, 16000)).decode("ascii")
-        prompt_parts = ["Transcribe the audio."]
-        if language and language != "auto":
-            lang_names = {"tr": "Turkish", "en": "English", "de": "German", "fr": "French", "es": "Spanish", "ja": "Japanese", "ko": "Korean"}
-            prompt_parts.append(f"Language: {lang_names.get(language, language)}.")
-        if context.strip():
-            prompt_parts.append(f"Context: {context.strip()}.")
-        body = json.dumps({
-            "model": self.model_path.name,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": " ".join(prompt_parts)},
-                    {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
-                ],
-            }],
-            "max_tokens": max(16, int(max_tokens or 256)),
-            "temperature": float(temperature),
-            "top_p": float(top_p),
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/v1/chat/completions",
-            data=body,
-            headers={"Content-Type": "application/json"},
-        )
-        with self._req_lock:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                resp = json.loads(r.read().decode("utf-8"))
-        msg = resp["choices"][0]["message"]
-        txt = (msg.get("content") or "").strip()
-        reasoning = (msg.get("reasoning_content") or "").strip()
-        # Strip any residual <think>...</think> or "language X\n" header
-        if "</think>" in txt:
-            txt = txt.split("</think>", 1)[-1].strip()
-        detected = language if language != "auto" else "auto"
-        for src in (reasoning, txt):
-            if src.lower().startswith("language "):
-                first_line, _, rest = src.partition("\n")
-                detected = first_line[9:].strip().lower() or detected
-                if src is txt:
-                    txt = rest.strip()
-        return txt, detected
-
-    def close(self) -> None:
-        if self.proc is not None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=3.0)
-            except Exception:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
-            self.proc = None
 
 
 class ModelManager:
@@ -500,34 +366,6 @@ class ModelManager:
                     "load_ms": load_ms,
                     "size_mb": _dir_size_mb(path),
                     "language": "tr",
-                    **mem,
-                    **_threads_info(int(cfg.get("threads") or 0)),
-                    "loaded_at": time.time(),
-                    "load_cfg": dict(cfg),
-                }
-                return dict(self.meta["stt"] or {})
-        if _is_qwen_stt(path):
-            with self._lock:
-                if self.stt is not None:
-                    self.stt.close()
-                    self.stt = None
-            inst: Any = QwenAsrEngine(
-                model=path,
-                backend=str(cfg.get("backend") or "auto"),
-                threads=int(cfg.get("threads") or 0),
-                ctx_size=int(cfg.get("qwen_ctx_size") or 4096),
-            )
-            load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            mem = _mem_delta(snap0, _mem_snapshot())
-            with self._lock:
-                self.stt = inst
-                self.meta["stt"] = {
-                    "filename": path.name,
-                    "engine": "qwen3-asr",
-                    "active_backend": inst.active_backend,
-                    "load_ms": load_ms,
-                    "size_mb": round((path.stat().st_size + inst.mmproj_path.stat().st_size) / (1024 * 1024), 2),
-                    "language": str(cfg.get("language") or "auto"),
                     **mem,
                     **_threads_info(int(cfg.get("threads") or 0)),
                     "loaded_at": time.time(),
@@ -1365,10 +1203,6 @@ async def api_stt(
     agc2_fixed_gain_db: float = Form(0.0),
     agc2_headroom_db: float = Form(6.0),
     agc2_max_gain_db: float = Form(30.0),
-    qwen_context: str = Form(""),
-    qwen_max_tokens: int = Form(256),
-    qwen_top_p: float = Form(0.95),
-    qwen_ctx_size: int = Form(4096),
     balbal_itn: bool = Form(True),
     balbal_temperature: float = Form(1.0),
     balbal_blank_bias: float = Form(0.0),
@@ -1443,8 +1277,6 @@ async def api_stt(
             t_ld = time.perf_counter()
             if _is_balbal_stt(path):
                 temp_stt = BalbalAsrEngine(model=path, threads=threads)
-            elif _is_qwen_stt(path):
-                temp_stt = QwenAsrEngine(model=path, backend=backend, threads=threads, ctx_size=qwen_ctx_size)
             else:
                 temp_stt = avf.STT(
                     model=path,
@@ -1473,17 +1305,6 @@ async def api_stt(
             )
             wall_ms = (time.perf_counter() - t0) * 1000.0
             segs_out: list[dict[str, Any]] = []
-        elif isinstance(stt_inst, QwenAsrEngine):
-            text_out, det_lang = stt_inst.transcribe(
-                pcm,
-                language=language,
-                context=qwen_context,
-                max_tokens=qwen_max_tokens,
-                temperature=temperature,
-                top_p=qwen_top_p,
-            )
-            wall_ms = (time.perf_counter() - t0) * 1000.0
-            segs_out = []
         else:
             res = stt_inst.transcribe(pcm)
             wall_ms = (time.perf_counter() - t0) * 1000.0
@@ -1636,10 +1457,6 @@ async def api_audio_lab(
     stt_model: str = Form("auto"),
     language: str = Form("tr"),
     backend: str = Form("auto"),
-    qwen_context: str = Form(""),
-    qwen_max_tokens: int = Form(256),
-    qwen_top_p: float = Form(0.95),
-    qwen_ctx_size: int = Form(4096),
     balbal_itn: bool = Form(True),
     balbal_temperature: float = Form(1.0),
     balbal_blank_bias: float = Form(0.0),
@@ -1753,8 +1570,6 @@ async def api_audio_lab(
                     raise HTTPException(status_code=404, detail=f"STT model not found: {stt_model}")
                 if _is_balbal_stt(stt_path):
                     temp_stt = BalbalAsrEngine(model=stt_path)
-                elif _is_qwen_stt(stt_path):
-                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
                 else:
                     temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
                 stt_inst = temp_stt
@@ -1762,8 +1577,6 @@ async def api_audio_lab(
             def _exec_stt(samples: np.ndarray) -> tuple[str, str]:
                 if isinstance(stt_inst, BalbalAsrEngine):
                     return stt_inst.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
-                if isinstance(stt_inst, QwenAsrEngine):
-                    return stt_inst.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
                 r = stt_inst.transcribe(samples)
                 return r.text.strip(), r.language
 
@@ -1822,10 +1635,6 @@ async def api_audio_lab_bench(
     agc2_fixed_gain_db: float = Form(0.0),
     agc2_headroom_db: float = Form(6.0),
     agc2_max_gain_db: float = Form(30.0),
-    qwen_context: str = Form(""),
-    qwen_max_tokens: int = Form(256),
-    qwen_top_p: float = Form(0.95),
-    qwen_ctx_size: int = Form(4096),
     balbal_itn: bool = Form(True),
     balbal_temperature: float = Form(1.0),
     balbal_blank_bias: float = Form(0.0),
@@ -1964,8 +1773,6 @@ async def api_audio_lab_bench(
                 try:
                     if _is_balbal_stt(stt_path):
                         temp_stt = BalbalAsrEngine(model=stt_path)
-                    elif _is_qwen_stt(stt_path):
-                        temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
                     else:
                         temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
                     load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
@@ -1976,8 +1783,6 @@ async def api_audio_lab_bench(
                         t_s = time.perf_counter()
                         if isinstance(temp_stt, BalbalAsrEngine):
                             txt, det_lang = temp_stt.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
-                        elif isinstance(temp_stt, QwenAsrEngine):
-                            txt, det_lang = temp_stt.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
                         else:
                             r = temp_stt.transcribe(samples)
                             txt, det_lang = r.text.strip(), r.language
@@ -1997,7 +1802,7 @@ async def api_audio_lab_bench(
                         utts: list[str] = []
                         langs: list[str] = []
                         part_cnt = [0]
-                        if _is_balbal_stt(stt_path) or _is_qwen_stt(stt_path):
+                        if _is_balbal_stt(stt_path):
                             live_sess = _BufferedLiveSttSession(
                                 stt_path,
                                 vad_path,
@@ -2012,10 +1817,6 @@ async def api_audio_lab_bench(
                                     "step_ms": step_ms,
                                     "end_silence_ms": end_silence_ms,
                                     "pre_roll_ms": pre_roll_ms,
-                                    "qwen_context": qwen_context,
-                                    "qwen_max_tokens": qwen_max_tokens,
-                                    "qwen_top_p": qwen_top_p,
-                                    "qwen_ctx_size": qwen_ctx_size,
                                     "balbal_itn": balbal_itn,
                                     "balbal_temperature": balbal_temperature,
                                     "balbal_blank_bias": balbal_blank_bias,
@@ -2195,15 +1996,11 @@ def _call_optional_llm(url: str, user_text: str) -> str:
 
 
 class _BufferedLiveSttSession:
-    """Live VAD + WebRTC AP + GTCRN + external STT (Qwen3-ASR / Balbal ONNX) adapter matching VoiceSession."""
+    """Live VAD + WebRTC AP + GTCRN + Balbal ONNX adapter matching VoiceSession."""
 
     def __init__(self, stt_path: Path, vad_path: Path | None, den_path: Path | None, cfg_d: dict[str, Any]) -> None:
         self.cfg_d = cfg_d
         self.language = str(cfg_d.get("language") or "auto")
-        self.qwen_context = str(cfg_d.get("qwen_context") or "")
-        self.qwen_max_tokens = int(cfg_d.get("qwen_max_tokens") or 256)
-        self.qwen_top_p = float(cfg_d.get("qwen_top_p") if cfg_d.get("qwen_top_p") is not None else 0.95)
-        self.temperature = float(cfg_d.get("temperature") or 0.0)
         self.balbal_itn = bool(cfg_d.get("balbal_itn", True))
         self.balbal_temperature = float(cfg_d.get("balbal_temperature") if cfg_d.get("balbal_temperature") is not None else 1.0)
         self.balbal_blank_bias = float(cfg_d.get("balbal_blank_bias") or 0.0)
@@ -2212,21 +2009,10 @@ class _BufferedLiveSttSession:
         self.pre_roll_samples = max(0, int(cfg_d.get("pre_roll_ms") or 350)) * 16
         self.den_mode = str(cfg_d.get("denoise_mode") or "off")
 
-        if _is_balbal_stt(stt_path):
-            with MANAGER._lock:
-                existing = MANAGER.stt if (isinstance(MANAGER.stt, BalbalAsrEngine) and MANAGER.stt.model_path == stt_path) else None
-            self._owns_engine = existing is None
-            self.engine: Any = existing or BalbalAsrEngine(model=stt_path, threads=int(cfg_d.get("threads") or 0))
-        else:
-            with MANAGER._lock:
-                existing = MANAGER.stt if (isinstance(MANAGER.stt, QwenAsrEngine) and MANAGER.stt.model_path == stt_path) else None
-            self._owns_engine = existing is None
-            self.engine = existing or QwenAsrEngine(
-                model=stt_path,
-                backend=str(cfg_d.get("backend") or "auto"),
-                threads=int(cfg_d.get("threads") or 0),
-                ctx_size=int(cfg_d.get("qwen_ctx_size") or 4096),
-            )
+        with MANAGER._lock:
+            existing = MANAGER.stt if (isinstance(MANAGER.stt, BalbalAsrEngine) and MANAGER.stt.model_path == stt_path) else None
+        self._owns_engine = existing is None
+        self.engine: Any = existing or BalbalAsrEngine(model=stt_path, threads=int(cfg_d.get("threads") or 0))
         self.vad = avf.VAD(vad_path, threshold=float(cfg_d.get("vad_threshold") or 0.35)) if vad_path else None
         self.denoiser = avf.Denoiser(den_path) if (den_path and self.den_mode != "off") else None
         use_agc2 = bool(cfg_d.get("agc2", True))
@@ -2270,9 +2056,7 @@ class _BufferedLiveSttSession:
         pass
 
     def _run_stt(self, full: np.ndarray) -> tuple[str, str]:
-        if isinstance(self.engine, BalbalAsrEngine):
-            return self.engine.transcribe(full, itn=self.balbal_itn, temperature=self.balbal_temperature, blank_bias=self.balbal_blank_bias)
-        return self.engine.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+        return self.engine.transcribe(full, itn=self.balbal_itn, temperature=self.balbal_temperature, blank_bias=self.balbal_blank_bias)
 
     def push_capture_pcm(self, pcm: np.ndarray) -> None:
         arr = np.asarray(pcm, dtype=np.float32)
@@ -2516,7 +2300,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.audio_stream.playback_device_index = int(cfg_d.get("playback_device_index") if cfg_d.get("playback_device_index") is not None else -1)
                     c.pre_roll_ms = int(cfg_d.get("pre_roll_ms") or 200)
 
-                if _is_qwen_stt(stt_path) or _is_balbal_stt(stt_path):
+                if _is_balbal_stt(stt_path):
                     session = _BufferedLiveSttSession(stt_path, vad_path, den_path, cfg_d)
                 else:
                     session = avf.VoiceSession(
