@@ -973,7 +973,7 @@ def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
                     raise RuntimeError(proc.stderr or proc.stdout or "Supertonic conversion failed")
             elif spec["url"].startswith("hf-whisper://"):
                 repo_id = spec["url"][len("hf-whisper://"):].strip("/")
-                ftype = "f16" if "-f16" in filename else "f32"
+                ftype = "q8_0" if "q8_0" in filename else ("f16" if "-f16" in filename else "f32")
                 py = str(VENV_PYTHON if VENV_PYTHON.is_file() else sys.executable)
                 wh_script = Path(__file__).resolve().parent / "convert_hf_whisper.py"
                 raw_dir = MODELS_DIR / ".hf_cache"

@@ -460,6 +460,17 @@
     {
       "kind": "stt",
       "name": "whisper-small-tr",
+      "quant": "q8_0",
+      "filename": "ggml-whisper-small-tr-q8_0.bin",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "min_vram_mb": 512,
+      "min_ram_mb": 768,
+      "sha256": null,
+      "download_size_mb": 256.0
+    },
+    {
+      "kind": "stt",
+      "name": "whisper-small-tr",
       "quant": "f16",
       "filename": "ggml-whisper-small-tr-f16.bin",
       "url": "hf-whisper://emredeveloper/whisper-small-tr",

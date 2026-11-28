@@ -120,6 +120,18 @@ def _map_hf_key(name: str) -> str | None:
     return f"{side}.blocks.{idx}.{sub}"
 
 
+def _quantize_q8_0(arr: np.ndarray) -> bytes:
+    """Vectorized GGML Q8_0 block quantization (32 floats -> 2B fp16 scale + 32B int8)."""
+    flat = np.ascontiguousarray(arr, dtype=np.float32).reshape(-1, 32)
+    amax = np.max(np.abs(flat), axis=1)
+    d = amax / 127.0
+    inv_d = np.where(d != 0.0, 1.0 / d, 0.0)
+    qs = np.round(flat * inv_d[:, None]).clip(-127, 127).astype(np.int8)
+    d_f16 = d.astype(np.float16).view(np.uint8).reshape(-1, 2)
+    qs_u8 = qs.view(np.uint8).reshape(-1, 32)
+    return np.hstack([d_f16, qs_u8]).tobytes()
+
+
 def convert_hf_whisper(repo_id: str, out_path: Path, ftype: str = "f16", cache_dir: Path | None = None) -> None:
     kw = {"cache_dir": str(cache_dir)} if cache_dir else {}
     cfg_path = Path(hf_hub_download(repo_id, "config.json", **kw))
@@ -131,7 +143,8 @@ def convert_hf_whisper(repo_id: str, out_path: Path, ftype: str = "f16", cache_d
     tensors = load_file(str(st_path))
 
     use_f16 = ftype == "f16"
-    ftype_int = 1 if use_f16 else 0
+    use_q8 = ftype == "q8_0"
+    ftype_int = 2007 if use_q8 else (1 if use_f16 else 0)
     n_vocab = int(cfg["vocab_size"])
     n_audio_ctx = int(cfg["max_source_positions"])
     n_audio_state = int(cfg["d_model"])
@@ -181,18 +194,28 @@ def convert_hf_whisper(repo_id: str, out_path: Path, ftype: str = "f16", cache_d
                 data = data.reshape(-1, 1)
             n_dims = data.ndim
             keep_f32 = (
-                not use_f16
+                ftype == "f32"
                 or n_dims == 1
                 or ggml_name in ("encoder.positional_embedding", "decoder.positional_embedding", "encoder.conv1.bias", "encoder.conv2.bias")
             )
-            ttype = 0 if keep_f32 else 1
-            out_arr = np.ascontiguousarray(data, dtype=np.float32 if keep_f32 else np.float16)
+            if keep_f32:
+                ttype = 0
+                out_arr = np.ascontiguousarray(data, dtype=np.float32)
+                payload = out_arr.tobytes()
+            elif use_q8 and n_dims == 2 and data.shape[-1] % 32 == 0:
+                ttype = 8
+                out_arr = np.ascontiguousarray(data, dtype=np.float32)
+                payload = _quantize_q8_0(out_arr)
+            else:
+                ttype = 1
+                out_arr = np.ascontiguousarray(data, dtype=np.float16)
+                payload = out_arr.tobytes()
             name_b = ggml_name.encode("utf-8")
             f.write(struct.pack("<iii", n_dims, len(name_b), ttype))
             for d in reversed(out_arr.shape):
                 f.write(struct.pack("<i", d))
             f.write(name_b)
-            f.write(out_arr.tobytes())
+            f.write(payload)
 
     tmp.replace(out_path)
 
@@ -201,7 +224,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo-id", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--ftype", default="f16", choices=("f16", "f32"))
+    ap.add_argument("--ftype", default="f16", choices=("f16", "f32", "q8_0"))
     ap.add_argument("--cache-dir", default=None)
     args = ap.parse_args()
     convert_hf_whisper(
