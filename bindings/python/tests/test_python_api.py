@@ -85,7 +85,15 @@ def main() -> None:
 
     assert True in events and False in events, f"Expected speech start/end events, got {events}"
     print(f"Python VoiceSession VAD events: {events}")
-    print("Phase 7 Python 3.10+ C99 bindings + ModelRegistry tests PASSED.")
+
+    # BalbalSTT error handling check (does not require local GGUF model)
+    try:
+        avf.BalbalSTT("/tmp/nonexistent_balbal_model.gguf")
+        raise AssertionError("Expected error for missing Balbal model")
+    except (avf.AssistVoxFlowError, ValueError, FileNotFoundError):
+        pass
+
+    print("Python 3.10+ C99 bindings + ModelRegistry tests PASSED.")
 
 
 if __name__ == "__main__":

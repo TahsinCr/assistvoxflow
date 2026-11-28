@@ -19,7 +19,8 @@ AssistVoxFlow is a lightweight, cross-platform, hardware-accelerated native C/C+
 | Layer | Component | Source |
 |---|---|---|
 | **Neural Inference** | Single `QVAC GGML v0.27.0` (`Vulkan` + `NoBLAS` CPU) | `third_party/qvac-ggml` |
-| **Speech-to-Text** | Whisper (`v1.9.4` + QVAC mobile/GPU patches) | `third_party/whisper.cpp` |
+| **Speech-to-Text (Whisper)** | Whisper (`v1.9.4` + QVAC mobile/GPU patches) | `third_party/whisper.cpp`, `src/models/avf_stt.cpp` |
+| **Speech-to-Text (Balbal)** | Balbal-v2 / Balbal-v2-manas (Conformer-CTC + 3-pass Loop Refiner + PKM) | `src/models/avf_balbal.cpp` |
 | **Streaming STT** | `Adaptive AlignAtt` (GPU/NPU) & `LocalAgreement-2` (iGPU/CPU) | `src/models/avf_stt_stream.cpp` |
 | **Text-to-Speech** | Supertonic 3 (`stream_chunk_tokens=300` adaptive chunking) | `third_party/qvac-speech` |
 | **Voice Activity Detection** | Silero VAD (`whisper_vad_*` GGML) | `third_party/whisper.cpp` |
@@ -95,6 +96,10 @@ import assistvoxflow as avf
 with avf.VoiceSession(stt_model="auto", tts_model="auto", stt_stream_mode="auto") as session:
     for turn in session.listen():
         session.speak(f"Heard: {turn.text}")
+
+# Or use the native Balbal GGML + Vulkan/CPU Turkish STT engine directly:
+with avf.BalbalSTT("data/models/balbal-v2-manas-q8_0.gguf", backend="auto") as balbal:
+    print(balbal.transcribe("speech.wav").text)
 ```
 
 ### 4. Node.js 18+ / TypeScript (`bindings/node`)
@@ -114,19 +119,30 @@ session.start();
 
 ---
 
+## Project Layout
+
+- `include/assistvoxflow/` — C99 ABI (`assistvoxflow.h`, `types.h`) and C++17 RAII wrapper (`assistvoxflow.hpp`)
+- `src/` — Core runtime (`models/`, `audio/`, `pipeline/`, `cli/`)
+- `bindings/` — Python 3.10+ (`ctypes`) and Node.js 18+ (`N-API` + TypeScript) bindings
+- `tests/` — CTest suite (`backend_smoke_test.cpp`, `c_api_test.cpp`, `session_test.cpp`, `balbal_stt_test.cpp`, `gtcrn_denoiser_test.cpp`, `audio_io_test.cpp`, `webrtc_ap_test.cpp`)
+- `tools/` — E2E/validation scripts (`run_e2e.py`, `run_e2e.mjs`, `run_cli_e2e.sh`, `validation_run_all.sh`), `models/` converters/downloader, and `workbench/` UI
+- `manifests/` — Model catalog (`models.catalog.json`), upstream lockfile, and third-party licenses
+
+---
+
 ## License & Attribution
 
-AssistVoxFlow is licensed under **GPL-3.0-only** (compatible with all bundled permissive upstream components: MIT, Apache-2.0, BSD-3-Clause, and Public Domain / MIT-0). See [LICENSE][license], [NOTICE][notice], and [manifests/licenses/](manifests/licenses/).
+AssistVoxFlow is licensed under **GPL-3.0-only** (compatible with all bundled permissive upstream components: MIT, Apache-2.0, BSD-3-Clause, and Public Domain / MIT-0). See [LICENSE][license], [NOTICE][notice], [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [manifests/licenses/](manifests/licenses/).
 
-[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow.cpp/ci.yml?branch=main&event=push&label=CI&style=for-the-badge&logo=github&logoColor=white
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&event=push&label=CI&style=for-the-badge&logo=github&logoColor=white
 [cpp-shield]: https://img.shields.io/badge/C99%20%2F%20C%2B%2B17-Native-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B%20N--API-339933.svg?style=for-the-badge&logo=nodedotjs&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge
-[ci-url]: https://github.com/TahsinCr/assistvoxflow.cpp/actions/workflows/ci.yml
+[ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml
 [python-url]: https://www.python.org/downloads/
 [node-url]: https://nodejs.org/
-[repository]: https://github.com/TahsinCr/assistvoxflow.cpp
+[repository]: https://github.com/TahsinCr/assistvoxflow
 [changelog]: CHANGELOG.md
 [license]: LICENSE
 [notice]: NOTICE
