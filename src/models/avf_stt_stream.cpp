@@ -90,8 +90,9 @@ struct avf_stt_stream {
         if (!stt || !stt->ctx || audio_window.empty()) return;
         if (!is_final && audio_window.size() < 12800) return; // wait for >=0.8s before first partial decode
 
+        const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
         struct whisper_full_params wparams = whisper_full_default_params(
-            stt->beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+            eff_beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         wparams.print_progress = false;
         wparams.print_special = false;
         wparams.print_realtime = false;
@@ -102,12 +103,15 @@ struct avf_stt_stream {
         wparams.suppress_blank = stt->suppress_blank;
         wparams.no_context = true;
         wparams.single_segment = !is_final;
-        if (!is_final && audio_window.size() < 16000 * 12) {
+        const bool is_cpu = stt->active_backend.empty() ||
+                            stt->active_backend.rfind("cpu", 0) == 0 ||
+                            stt->active_backend.rfind("CPU", 0) == 0;
+        if (is_cpu && !is_final && audio_window.size() < 16000 * 12) {
             const int frames_20ms = static_cast<int>((audio_window.size() + 319) / 320);
             const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
             wparams.audio_ctx = std::min(1500, std::max(256, rounded));
         }
-        if (stt->beam_size > 1) wparams.beam_search.beam_size = std::min<int32_t>(stt->beam_size, 8);
+        if (eff_beam > 1) wparams.beam_search.beam_size = eff_beam;
         if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
         if (stt->language == "auto") {
             wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
