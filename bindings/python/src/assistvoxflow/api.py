@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import ctypes
 import queue
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 from ._compat import (
     BARGE_IN_STRATEGY_MAP,
@@ -548,20 +551,71 @@ class TTS:
         check(self._lib.avf_tts_synthesize(self._handle, text.encode("utf-8"), ctypes.byref(buf)))
         return _audio_from_c(buf)
 
-    def stream(self, text: str) -> Iterator[AudioData]:
-        chunks: list[AudioData] = []
+    def stream(self, text: str, max_queued_chunks: int = 1) -> Iterator[AudioData]:
+        """Stream synthesized audio chunks as they are produced (real-time with backpressure)."""
+        q: queue.Queue[AudioData | BaseException | None] = queue.Queue(maxsize=max(0, max_queued_chunks))
+        stop_flag = threading.Event()
 
         @TTS_CHUNK_CB
         def _cb(ptr, n, sr, _idx, _last, _ud):
-            chunks.append(AudioData(
-                samples=from_c_float_pointer(ptr, int(n)),
+            if stop_flag.is_set():
+                return
+            item = AudioData(
+                samples=np.array(from_c_float_pointer(ptr, int(n)), copy=True),
                 sample_rate=int(sr),
                 channels=1,
                 duration_s=float(n) / float(sr) if sr > 0 else 0.0,
-            ))
+            )
+            while not stop_flag.is_set():
+                try:
+                    q.put(item, timeout=0.05)
+                    break
+                except queue.Full:
+                    continue
 
-        check(self._lib.avf_tts_synthesize_stream(self._handle, text.encode("utf-8"), _cb, None))
-        yield from chunks
+        def _worker() -> None:
+            try:
+                check(self._lib.avf_tts_synthesize_stream(self._handle, text.encode("utf-8"), _cb, None))
+            except BaseException as exc:
+                while not stop_flag.is_set():
+                    try:
+                        q.put(exc, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+            finally:
+                while True:
+                    try:
+                        q.put(None, timeout=0.05)
+                        break
+                    except queue.Full:
+                        if stop_flag.is_set():
+                            try:
+                                q.get_nowait()
+                            except queue.Empty:
+                                pass
+                        continue
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        try:
+            while True:
+                item = q.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            stop_flag.set()
+            if th.is_alive():
+                self.cancel()
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+                th.join(timeout=2.0)
 
     def cancel(self) -> None:
         self._lib.avf_tts_cancel(self._handle)
