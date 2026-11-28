@@ -38,7 +38,7 @@ std::string join_words(const std::vector<WordSpan> & words, size_t start, size_t
 
 avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_step_ms) {
     const std::string backend = avf_stt_active_backend(stt);
-    if (backend == "CPU" || backend.empty()) {
+    if (backend.empty() || backend.rfind("cpu", 0) == 0 || backend.rfind("CPU", 0) == 0) {
         if (out_step_ms <= 0) out_step_ms = 1400;
         return AVF_STT_STREAM_LOCAL_AGREEMENT;
     }
@@ -49,13 +49,17 @@ avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_ste
                 if (out_step_ms <= 0) out_step_ms = 450;
                 return AVF_STT_STREAM_ALIGN_ATT;
             }
+            if (d.type == AVF_DEVICE_CPU) {
+                if (out_step_ms <= 0) out_step_ms = 1400;
+                return AVF_STT_STREAM_LOCAL_AGREEMENT;
+            }
             // iGPU: avoid cross-attention readback overhead over shared system RAM
             if (out_step_ms <= 0) out_step_ms = 1000;
             return AVF_STT_STREAM_LOCAL_AGREEMENT;
         }
     }
-    if (out_step_ms <= 0) out_step_ms = 400;
-    return AVF_STT_STREAM_ALIGN_ATT;
+    if (out_step_ms <= 0) out_step_ms = 1000;
+    return AVF_STT_STREAM_LOCAL_AGREEMENT;
 }
 
 char * dup_cstr(const std::string & s) {
@@ -96,6 +100,13 @@ struct avf_stt_stream {
         wparams.n_threads = stt->threads;
         wparams.temperature = stt->temperature;
         wparams.suppress_blank = stt->suppress_blank;
+        wparams.no_context = true;
+        wparams.single_segment = !is_final;
+        if (!is_final && audio_window.size() < 16000 * 12) {
+            const int frames_20ms = static_cast<int>((audio_window.size() + 319) / 320);
+            const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
+            wparams.audio_ctx = std::min(1500, std::max(256, rounded));
+        }
         if (stt->beam_size > 1) wparams.beam_search.beam_size = stt->beam_size;
         if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
         if (stt->language == "auto") {
