@@ -96,7 +96,15 @@ html, body, #root {
   box-shadow: 0 0 8px var(--ok);
 }
 
-.tabs { display: flex; gap: 4px; }
+.tabs {
+  display: flex;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
 
 .tab-btn {
   display: inline-flex;
@@ -127,7 +135,7 @@ html, body, #root {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--muted);
-  overflow: hidden;
+  flex-shrink: 0;
 }
 .chip {
   padding: 3px 9px;
@@ -156,6 +164,8 @@ html, body, #root {
 
 .inspector {
   flex-shrink: 0;
+  min-width: 270px;
+  max-width: 480px;
   background: var(--surface);
   overflow-y: auto;
   padding: 14px;
@@ -190,10 +200,22 @@ html, body, #root {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 18px 22px;
+  padding: clamp(12px, 2vw, 22px);
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.stage > * {
+  width: 100%;
+  max-width: 1480px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .section {
@@ -506,3 +528,25 @@ table.bench th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-
 .log-err { color: var(--err); }
 
 audio { width: 100%; height: 40px; color-scheme: dark; }
+
+@media (max-width: 1120px) {
+  .topbar { padding: 0 12px; gap: 10px; }
+  .tab-btn { padding: 6px 10px; font-size: 13px; }
+}
+
+@media (max-width: 920px) {
+  .workspace { flex-direction: column; }
+  .inspector {
+    width: 100% !important;
+    min-width: 0;
+    max-width: none;
+    max-height: 42vh;
+    border-bottom: 1px solid var(--border);
+  }
+  .resizer-v { display: none; }
+}
+
+@media (max-width: 640px) {
+  .hw-strip { display: none; }
+  .row-2 { grid-template-columns: 1fr; }
+}
