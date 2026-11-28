@@ -1,0 +1,122 @@
+export type BackendMode = 'auto' | 'cpu' | 'gpu' | 'vulkan' | 'metal' | 'cuda' | 'opencl' | 'npu';
+
+export interface Capabilities {
+  abiVersion: string;
+  sttEnabled: boolean;
+  ttsEnabled: boolean;
+  vadEnabled: boolean;
+  gtcrnEnabled: boolean;
+  aec3Enabled: boolean;
+  agc2Enabled: boolean;
+  audioIoEnabled: boolean;
+  vulkanEnabled: boolean;
+  cudaEnabled: boolean;
+  metalEnabled: boolean;
+  deviceCount: number;
+}
+
+export interface DeviceInfo {
+  index: number;
+  vulkanIndex: number;
+  type: 'cpu' | 'igpu' | 'gpu' | 'npu';
+  name: string;
+  description: string;
+  freeMemoryBytes: number;
+  totalMemoryBytes: number;
+}
+
+export interface AudioDeviceInfo {
+  index: number;
+  isCapture: boolean;
+  isPlayback: boolean;
+  isDefault: boolean;
+  name: string;
+}
+
+export interface AudioBuffer {
+  samples: Float32Array;
+  sampleRate: number;
+  channels: number;
+  durationS: number;
+}
+
+export interface SttSegment {
+  t0Ms: number;
+  t1Ms: number;
+  text: string;
+}
+
+export interface SttResult {
+  text: string;
+  language: string;
+  segments: SttSegment[];
+}
+
+export interface ModelSpec {
+  kind: 'stt' | 'tts' | 'vad' | 'denoiser';
+  name: string;
+  quant: string;
+  filename: string;
+  url: string;
+  min_vram_mb: number;
+  min_ram_mb: number;
+  sha256: string | null;
+}
+
+export function capabilities(): Capabilities;
+export function listDevices(): DeviceInfo[];
+export function listAudioDevices(capture?: boolean): AudioDeviceInfo[];
+export function loadAudio(filePath: string, sampleRate?: number, channels?: number): AudioBuffer;
+export function saveWav(filePath: string, samples: Float32Array, sampleRate: number, channels?: number): void;
+
+export class ModelRegistry {
+  constructor(cacheDir?: string | null);
+  listModels(kind?: string | null): ModelSpec[];
+  recommend(kind: string, model?: string, quant?: string): ModelSpec;
+  resolve(kind: string, modelOrPath?: string, quant?: string, download?: boolean): Promise<string>;
+}
+
+export class Resampler {
+  constructor(opts?: { inSampleRate?: number; outSampleRate?: number; inChannels?: number; outChannels?: number; quality?: 'linear' | 'sinc' });
+  process(samples: Float32Array): Float32Array;
+  close(): void;
+}
+
+export class AudioProcessor {
+  constructor(opts?: { sampleRate?: number; channels?: number; aec3?: boolean; agc2?: boolean; highPassFilter?: boolean; streamDelayMs?: number });
+  analyzeRender(render10ms: Float32Array): void;
+  processCapture(capture10ms: Float32Array): Float32Array;
+}
+
+export class Denoiser {
+  static create(opts?: { model?: string; threads?: number; registry?: ModelRegistry }): Promise<Denoiser>;
+  processPcm(samples16k: Float32Array): Float32Array;
+}
+
+export class VAD {
+  static create(opts?: { model?: string; threshold?: number; threads?: number; registry?: ModelRegistry }): Promise<VAD>;
+  detect(samples16k: Float32Array): boolean;
+}
+
+export class STT {
+  static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; registry?: ModelRegistry }): Promise<STT>;
+  transcribe(input: string | Float32Array): SttResult;
+}
+
+export class TTS {
+  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; backend?: BackendMode; streamChunkTokens?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
+  synthesize(text: string): AudioBuffer;
+}
+
+export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';
+export type DenoiseMode = 'off' | 'vad_only' | 'stt_only' | 'full';
+
+export class VoiceSession {
+  static create(opts?: { sttModel?: string | null; ttsModel?: string | null; vadModel?: string | null; denoiserModel?: string | null; language?: string; sttStreamMode?: SttStreamMode; denoiseMode?: DenoiseMode; aec3?: boolean; agc2?: boolean; audioIo?: boolean; bargeIn?: boolean; endSilenceMs?: number; onSpeechState?: ((speaking: boolean) => void) | null; onUtterance?: ((result: SttResult) => void) | null; registry?: ModelRegistry }): Promise<VoiceSession>;
+  start(): void;
+  stop(): void;
+  pushCapturePcm(samples16k: Float32Array): void;
+  speak(text: string): void;
+  interrupt(): void;
+  close(): void;
+}

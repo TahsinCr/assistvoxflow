@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import math
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "bindings" / "python" / "src"))
+
+import assistvoxflow as avf  # noqa: E402
+
+
+def main() -> None:
+    caps = avf.capabilities()
+    assert caps.stt_enabled and caps.tts_enabled and caps.vad_enabled
+    assert caps.gtcrn_enabled and caps.aec3_enabled and caps.agc2_enabled
+    assert caps.audio_io_enabled and caps.vulkan_enabled
+
+    devs = avf.list_devices()
+    assert len(devs) >= 1
+    print(f"Python list_devices: {[(d.type, d.name) for d in devs]}")
+
+    cap_audio = avf.list_audio_devices(capture=True)
+    pb_audio = avf.list_audio_devices(capture=False)
+    print(f"Python audio devices: capture={len(cap_audio)} playback={len(pb_audio)}")
+
+    # Auto model recommendation based on detected hardware
+    reg = avf.ModelRegistry()
+    stt_spec = reg.recommend("stt", model="auto")
+    tts_spec = reg.recommend("tts", model="auto")
+    vad_spec = reg.recommend("vad", model="auto")
+    print(f"Auto-selected models: stt={stt_spec.filename}, tts={tts_spec.filename}, vad={vad_spec.filename}")
+    assert stt_spec.name == "large-v3-turbo"  # RTX 3060 GPU detected
+    assert tts_spec.quant == "f16"
+
+    # Resampler 48k -> 16k
+    with avf.Resampler(48000, 16000) as r:
+        in_48k = [0.25 * math.sin(2.0 * math.pi * 440.0 * i / 48000.0) for i in range(4800)]
+        out_16k = r.process(in_48k)
+        assert 1550 <= len(out_16k) <= 1700, f"Unexpected resampled len: {len(out_16k)}"
+
+    # AudioProcessor (AEC3 + AGC2 + HPF)
+    with avf.AudioProcessor(sample_rate=16000, channels=1, aec3=True, agc2=True) as ap:
+        frame = [0.01 * math.sin(2.0 * math.pi * 300.0 * i / 16000.0) for i in range(160)]
+        ap.analyze_render(frame)
+        cleaned = ap.process_capture(frame)
+        assert len(cleaned) == 160
+
+    # Silero VAD (using local test model)
+    silero_path = ROOT / "third_party" / "whisper.cpp" / "models" / "for-tests-silero-v6.2.0-ggml.bin"
+    with avf.VAD(model=silero_path, threshold=0.5) as vad:
+        speech = [
+            0.5 * math.sin(2.0 * math.pi * 200.0 * i / 16000.0)
+            + 0.25 * math.sin(2.0 * math.pi * 450.0 * i / 16000.0)
+            for i in range(1600)
+        ]
+        assert vad.detect(speech) is True
+
+    # VoiceSession (headless capture injection + VAD events)
+    events: list[bool] = []
+    with avf.VoiceSession(
+        stt_model=None,
+        tts_model=None,
+        vad_model=silero_path,
+        audio_io=False,
+        end_silence_ms=250,
+    ) as session:
+        session.on_speech_state(lambda speaking: events.append(speaking))
+        speech_chunk = [
+            0.5 * math.sin(2.0 * math.pi * 200.0 * i / 16000.0)
+            + 0.25 * math.sin(2.0 * math.pi * 450.0 * i / 16000.0)
+            + 0.15 * math.sin(2.0 * math.pi * 1200.0 * i / 16000.0)
+            for i in range(160)
+        ]
+        for _ in range(60):
+            session.push_capture_pcm(speech_chunk)
+        silence = [0.0] * 160
+        for _ in range(40):
+            session.push_capture_pcm(silence)
+
+    assert True in events and False in events, f"Expected speech start/end events, got {events}"
+    print(f"Python VoiceSession VAD events: {events}")
+    print("Phase 7 Python 3.10+ C99 bindings + ModelRegistry tests PASSED.")
+
+
+if __name__ == "__main__":
+    main()
