@@ -8,6 +8,8 @@ import {
   Download,
   HardDrive,
   Mic,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Power,
   Radio,
@@ -43,6 +45,9 @@ export default function App() {
   const [info, setInfo] = useState<WorkbenchInfo | null>(null);
   const [tab, setTab] = useState<TabId>('stt');
   const [logCollapsed, setLogCollapsed] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorWidth, setInspectorWidth] = useState(370);
+  const [logHeight, setLogHeight] = useState(175);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   // Shared hardware & language
@@ -146,6 +151,37 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const ttsWsRef = useRef<WebSocket | null>(null);
   const livePlayerRef = useRef<LivePcmPlayer | null>(null);
+
+  const startDragInspector = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = inspectorWidth;
+    const onMove = (mv: MouseEvent) => {
+      setInspectorWidth(Math.max(280, Math.min(620, startW + (mv.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startDragLog = (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (logCollapsed) setLogCollapsed(false);
+    const startY = e.clientY;
+    const startH = logHeight;
+    const onMove = (mv: MouseEvent) => {
+      setLogHeight(Math.max(90, Math.min(480, startH + (startY - mv.clientY))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const addLog = useCallback((msg: string, level: LogEntry['level'] = 'info') => {
     const ts = new Date().toLocaleTimeString('en-GB', { hour12: false });
@@ -683,9 +719,18 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
+          {tab !== 'models' && (
+            <button
+              className="btn sm"
+              onClick={() => setInspectorOpen((v) => !v)}
+              title={inspectorOpen ? 'Hide Inspector' : 'Show Inspector'}
+            >
+              {inspectorOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+            </button>
+          )}
           <span className="brand-dot" />
           <span>AssistVoxFlow</span>
-          <span style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 12 }}>Workbench</span>
+          <span style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 13 }}>Workbench</span>
         </div>
 
         <nav className="tabs">
@@ -721,10 +766,11 @@ export default function App() {
       </header>
 
       <div className="main-body">
-        <div className={`workspace ${tab === 'models' ? 'full-width' : ''}`}>
-          {/* LEFT INSPECTOR (hidden on full-width Models tab) */}
-          {tab !== 'models' && (
-            <aside className="inspector">
+        <div className="workspace">
+          {/* LEFT INSPECTOR (resizable & collapsible, hidden on Models tab) */}
+          {tab !== 'models' && inspectorOpen && (
+            <>
+              <aside className="inspector" style={{ width: inspectorWidth }}>
               {tab === 'stt' && renderLoadBar('stt')}
               {tab === 'tts' && renderLoadBar('tts')}
               {tab === 'denoise' && (
@@ -919,7 +965,9 @@ export default function App() {
                   </div>
                 </div>
               )}
-            </aside>
+              </aside>
+              <div className="resizer-v" onMouseDown={startDragInspector} title="Drag to resize inspector" />
+            </>
           )}
 
           {/* MAIN STAGE */}
@@ -1009,10 +1057,30 @@ export default function App() {
                 <div className="panel">
                   <div className="panel-title">
                     <span>Supertonic 3 Text-to-Speech — Normal &amp; Live Audio Streaming</span>
-                    <select style={{ width: 250 }} value={ttsMode} onChange={(e) => setTtsMode(e.target.value as any)} disabled={ttsBusy}>
-                      <option value="live_stream">Live Audio Stream (Instant Chunk Playback)</option>
-                      <option value="normal">Normal Batch Synthesis (WAV Output)</option>
-                    </select>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <button
+                        className="btn sm"
+                        onClick={() => {
+                          setTtsLang('tr');
+                          setTtsText('Merhaba, ben AssistVoxFlow. Gerçek zamanlı, çevrimdışı sesli asistan altyapısıyım.');
+                        }}
+                      >
+                        TR Sample
+                      </button>
+                      <button
+                        className="btn sm"
+                        onClick={() => {
+                          setTtsLang('en');
+                          setTtsText('Hello, this is AssistVoxFlow running offline with hardware-accelerated Supertonic 3 synthesis.');
+                        }}
+                      >
+                        EN Sample
+                      </button>
+                      <select style={{ width: 280 }} value={ttsMode} onChange={(e) => setTtsMode(e.target.value as any)} disabled={ttsBusy}>
+                        <option value="live_stream">Live Audio Stream (Instant Chunk Playback)</option>
+                        <option value="normal">Normal Batch Synthesis (WAV Output)</option>
+                      </select>
+                    </div>
                   </div>
                   <textarea value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
                   <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
@@ -1361,14 +1429,15 @@ export default function App() {
           </main>
         </div>
 
-        {/* PERSISTENT EXECUTION & TIMING LOG */}
-        <footer className={`bottom-log ${logCollapsed ? 'collapsed' : ''}`}>
+        {/* PERSISTENT RESIZABLE EXECUTION & TIMING LOG */}
+        <div className="resizer-h" onMouseDown={startDragLog} title="Drag to resize log panel" />
+        <footer className="bottom-log" style={{ height: logCollapsed ? 36 : logHeight }}>
           <div className="bottom-log-hdr">
             <span>EXECUTION &amp; TIMING LOG ({logs.length})</span>
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="btn sm" onClick={() => setLogs([])}>Clear</button>
               <button className="btn sm" onClick={() => setLogCollapsed((c) => !c)}>
-                {logCollapsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                {logCollapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
             </div>
           </div>
