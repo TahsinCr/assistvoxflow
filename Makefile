@@ -19,6 +19,7 @@ ifneq ($(wildcard $(SPIRV_PREFIX)/include),)
 endif
 
 CMAKE_COMMON_FLAGS := \
+	-Wno-deprecated \
 	-DAVF_ENABLE_CLI=ON \
 	-DAVF_ENABLE_NODE_BINDING=ON \
 	-DAVF_ENABLE_AEC3=ON \
