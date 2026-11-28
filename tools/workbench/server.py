@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.request
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,129 @@ app.add_middleware(
 )
 
 
+_CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+_GPU_CACHE: dict[str, Any] = {"t": 0.0, "gpus": [], "proc_vram_mb": None}
+_CPU_SAMPLE: dict[str, Any] = {"t": None, "proc": None, "sys_total": None, "sys_idle": None}
+_CPU_SAMPLE_LOCK = threading.Lock()
+
+
+def _read_proc_status() -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            k, _, v = line.partition(":")
+            out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _proc_rss_mb() -> float:
+    v = _read_proc_status().get("VmRSS", "0 kB").split()
+    try:
+        return round(int(v[0]) / 1024.0, 1)
+    except (ValueError, IndexError):
+        return 0.0
+
+
+def _proc_cpu_seconds() -> float:
+    try:
+        raw = Path("/proc/self/stat").read_text()
+        fields = raw[raw.rfind(")") + 2 :].split()
+        return (int(fields[11]) + int(fields[12])) / float(_CLK_TCK)
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def _sys_cpu_times() -> tuple[float, float]:
+    try:
+        parts = Path("/proc/stat").read_text().splitlines()[0].split()[1:]
+        vals = [float(x) for x in parts]
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0.0)
+        return sum(vals), idle
+    except (OSError, ValueError, IndexError):
+        return 0.0, 0.0
+
+
+def _sys_meminfo_mb() -> tuple[float, float]:
+    info: dict[str, int] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            info[k] = int(v.strip().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0.0, 0.0
+    total = info.get("MemTotal", 0) / 1024.0
+    avail = info.get("MemAvailable", 0) / 1024.0
+    return round(total - avail, 1), round(total, 1)
+
+
+def _query_gpus(max_age_s: float = 1.0) -> tuple[list[dict[str, Any]], float | None]:
+    now = time.monotonic()
+    if now - float(_GPU_CACHE["t"]) < max_age_s:
+        return _GPU_CACHE["gpus"], _GPU_CACHE["proc_vram_mb"]
+    gpus: list[dict[str, Any]] = []
+    proc_vram: float | None = None
+    try:
+        r = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        for line in r.stdout.strip().splitlines():
+            p = [x.strip() for x in line.split(",")]
+            if len(p) < 7:
+                continue
+
+            def _f(s: str) -> float | None:
+                try:
+                    return float(s)
+                except ValueError:
+                    return None
+
+            gpus.append({
+                "index": int(p[0]), "name": p[1],
+                "mem_used_mb": _f(p[2]), "mem_total_mb": _f(p[3]),
+                "util_pct": _f(p[4]), "temp_c": _f(p[5]), "power_w": _f(p[6]),
+            })
+        r2 = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        pid = os.getpid()
+        for line in r2.stdout.strip().splitlines():
+            p = [x.strip() for x in line.split(",")]
+            if len(p) >= 2 and p[0].isdigit() and int(p[0]) == pid:
+                proc_vram = (proc_vram or 0.0) + float(p[1])
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    _GPU_CACHE.update({"t": now, "gpus": gpus, "proc_vram_mb": proc_vram})
+    return gpus, proc_vram
+
+
+def _gpu_mem_used_total_mb() -> float:
+    gpus, _ = _query_gpus(max_age_s=0.0)
+    return float(sum((g.get("mem_used_mb") or 0.0) for g in gpus))
+
+
+def _mem_snapshot() -> tuple[float, float]:
+    return _proc_rss_mb(), _gpu_mem_used_total_mb()
+
+
+def _mem_delta(before: tuple[float, float], after: tuple[float, float]) -> dict[str, float]:
+    return {
+        "ram_mb": round(max(0.0, after[0] - before[0]), 1),
+        "vram_mb": round(max(0.0, after[1] - before[1]), 1),
+    }
+
+
+def _threads_info(requested: int) -> dict[str, Any]:
+    return {"threads": int(requested), "threads_effective": int(requested) if requested > 0 else (os.cpu_count() or 1)}
+
+
 class ModelManager:
     """Thread-safe persistent model holder for explicit Load / Unload lifecycle."""
 
@@ -72,6 +196,41 @@ class ModelManager:
             "vad": None,
             "denoiser": None,
         }
+        self._usage: dict[str, dict[str, Any]] = {k: self._new_usage() for k in ("stt", "tts", "vad", "denoiser")}
+
+    @staticmethod
+    def _new_usage() -> dict[str, Any]:
+        return {"calls": 0, "busy_ms_total": 0.0, "last_ms": None, "last_used": None, "window": deque()}
+
+    def record_use(self, kind: str, busy_ms: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            u = self._usage.get(kind)
+            if u is None:
+                return
+            u["calls"] += 1
+            u["busy_ms_total"] += float(busy_ms)
+            u["last_ms"] = round(float(busy_ms), 2)
+            u["last_used"] = time.time()
+            u["window"].append((now, float(busy_ms)))
+
+    def usage(self, window_s: float = 10.0) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for k, u in self._usage.items():
+                win: deque = u["window"]
+                while win and now - win[0][0] > window_s:
+                    win.popleft()
+                busy = sum(ms for _, ms in win)
+                out[k] = {
+                    "calls": u["calls"],
+                    "busy_ms_total": round(u["busy_ms_total"], 1),
+                    "last_ms": u["last_ms"],
+                    "last_used": u["last_used"],
+                    "duty_pct": round(min(100.0, busy / (window_s * 10.0)), 1),
+                }
+        return out
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -87,6 +246,7 @@ class ModelManager:
                     pass
                 setattr(self, kind, None)
             self.meta[kind] = None
+            self._usage[kind] = self._new_usage()
             return {"kind": kind, "loaded": False}
 
     def load_stt(self, cfg: dict[str, Any]) -> dict[str, Any]:
@@ -94,6 +254,7 @@ class ModelManager:
         path = _resolve_model("stt", model)
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
+        snap0 = _mem_snapshot()
         t0 = time.perf_counter()
         inst = avf.STT(
             model=path,
@@ -110,6 +271,7 @@ class ModelManager:
             suppress_blank=bool(cfg.get("suppress_blank", True)),
         )
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        mem = _mem_delta(snap0, _mem_snapshot())
         with self._lock:
             if self.stt is not None:
                 self.stt.close()
@@ -120,6 +282,11 @@ class ModelManager:
                 "load_ms": load_ms,
                 "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
                 "language": str(cfg.get("language") or "auto"),
+                "beam_size": int(cfg.get("beam_size") or 0),
+                **mem,
+                **_threads_info(int(cfg.get("threads") or 0)),
+                "loaded_at": time.time(),
+                "load_cfg": dict(cfg),
             }
             return dict(self.meta["stt"] or {})
 
@@ -128,6 +295,7 @@ class ModelManager:
         path = _resolve_model("tts", model)
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail=f"TTS model not found: {model}")
+        snap0 = _mem_snapshot()
         t0 = time.perf_counter()
         stream_chunk_tokens = int(cfg.get("stream_chunk_tokens") if cfg.get("stream_chunk_tokens") is not None else 80)
         stream_first_chunk_tokens = int(cfg.get("stream_first_chunk_tokens") if cfg.get("stream_first_chunk_tokens") is not None else 45)
@@ -150,6 +318,7 @@ class ModelManager:
             prewarm=bool(cfg.get("prewarm", True)),
         )
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        mem = _mem_delta(snap0, _mem_snapshot())
         with self._lock:
             if self.tts is not None:
                 self.tts.close()
@@ -167,6 +336,10 @@ class ModelManager:
                 "stream_first_chunk_tokens": stream_first_chunk_tokens,
                 "stream_min_chunk_tokens": stream_min_chunk_tokens,
                 "stream_chunk_tolerance_pct": stream_chunk_tolerance_pct,
+                **mem,
+                **_threads_info(int(cfg.get("threads") or 0)),
+                "loaded_at": time.time(),
+                "load_cfg": dict(cfg),
             }
             return dict(self.meta["tts"] or {})
 
@@ -175,6 +348,7 @@ class ModelManager:
         path = _resolve_model("vad", model)
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail=f"VAD model not found: {model}")
+        snap0 = _mem_snapshot()
         t0 = time.perf_counter()
         inst = avf.VAD(
             model=path,
@@ -184,6 +358,7 @@ class ModelManager:
             speech_pad_ms=int(cfg.get("speech_pad_ms") or 30),
         )
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        mem = _mem_delta(snap0, _mem_snapshot())
         with self._lock:
             if self.vad is not None:
                 self.vad.close()
@@ -193,6 +368,10 @@ class ModelManager:
                 "active_backend": "cpu",
                 "load_ms": load_ms,
                 "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
+                **mem,
+                **_threads_info(1),
+                "loaded_at": time.time(),
+                "load_cfg": dict(cfg),
             }
             return dict(self.meta["vad"] or {})
 
@@ -201,9 +380,12 @@ class ModelManager:
         path = _resolve_model("denoiser", model)
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail=f"Denoiser model not found: {model}")
+        snap0 = _mem_snapshot()
+        den_threads = int(cfg.get("threads") or 1)
         t0 = time.perf_counter()
-        inst = avf.Denoiser(model=path, threads=int(cfg.get("threads") or 1))
+        inst = avf.Denoiser(model=path, threads=den_threads)
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        mem = _mem_delta(snap0, _mem_snapshot())
         with self._lock:
             if self.denoiser is not None:
                 self.denoiser.close()
@@ -213,6 +395,10 @@ class ModelManager:
                 "active_backend": "cpu",
                 "load_ms": load_ms,
                 "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
+                **mem,
+                **_threads_info(den_threads),
+                "loaded_at": time.time(),
+                "load_cfg": dict(cfg),
             }
             return dict(self.meta["denoiser"] or {})
 
@@ -384,6 +570,77 @@ def api_models_unload(payload: dict[str, Any]) -> dict[str, Any]:
     return {**res, "all_loaded": MANAGER.status()}
 
 
+@app.post("/api/models/reload")
+def api_models_reload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Reload a resident model with the exact config it was originally loaded with."""
+    kind = str(payload.get("kind") or "").lower()
+    if kind not in ("stt", "tts", "vad", "denoiser"):
+        raise HTTPException(status_code=400, detail=f"Unknown model kind: {kind}")
+    meta = MANAGER.status().get(kind)
+    if not meta or not meta.get("load_cfg"):
+        raise HTTPException(status_code=409, detail=f"{kind.upper()} is not loaded; nothing to reload")
+    cfg = dict(meta["load_cfg"])
+    loader = {"stt": MANAGER.load_stt, "tts": MANAGER.load_tts, "vad": MANAGER.load_vad, "denoiser": MANAGER.load_denoiser}[kind]
+    new_meta = loader(cfg)
+    return {"kind": kind, "loaded": True, "meta": new_meta, "all_loaded": MANAGER.status()}
+
+
+@app.get("/api/system/usage")
+def api_system_usage() -> dict[str, Any]:
+    """Live process / system / GPU resource usage plus per-model resident footprint."""
+    now = time.monotonic()
+    proc_cpu = _proc_cpu_seconds()
+    sys_total, sys_idle = _sys_cpu_times()
+    with _CPU_SAMPLE_LOCK:
+        prev = dict(_CPU_SAMPLE)
+        _CPU_SAMPLE.update({"t": now, "proc": proc_cpu, "sys_total": sys_total, "sys_idle": sys_idle})
+    ncpu = os.cpu_count() or 1
+    proc_cpu_pct = None
+    sys_cpu_pct = None
+    if prev["t"] is not None and now > prev["t"]:
+        dt = now - prev["t"]
+        proc_cpu_pct = round(max(0.0, (proc_cpu - prev["proc"]) / dt * 100.0), 1)
+        d_total = sys_total - prev["sys_total"]
+        if d_total > 0:
+            sys_cpu_pct = round(max(0.0, 100.0 * (1.0 - (sys_idle - prev["sys_idle"]) / d_total)), 1)
+    status = _read_proc_status()
+    ram_used, ram_total = _sys_meminfo_mb()
+    gpus, proc_vram = _query_gpus()
+    try:
+        load_avg = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        load_avg = None
+    loaded = MANAGER.status()
+    usage = MANAGER.usage()
+    models: dict[str, Any] = {}
+    for kind in ("stt", "tts", "vad", "denoiser"):
+        m = loaded.get(kind)
+        models[kind] = None if m is None else {
+            **{k: v for k, v in m.items() if k != "load_cfg"},
+            "usage": usage.get(kind),
+            "uptime_s": round(time.time() - float(m.get("loaded_at") or time.time()), 1),
+        }
+    return {
+        "process": {
+            "pid": os.getpid(),
+            "rss_mb": _proc_rss_mb(),
+            "cpu_pct": proc_cpu_pct,
+            "cpu_pct_norm": round(proc_cpu_pct / ncpu, 1) if proc_cpu_pct is not None else None,
+            "threads": int(status.get("Threads", "0") or 0),
+            "vram_mb": proc_vram,
+        },
+        "system": {
+            "cpu_count": ncpu,
+            "cpu_pct": sys_cpu_pct,
+            "ram_used_mb": ram_used,
+            "ram_total_mb": ram_total,
+            "load_avg": load_avg,
+        },
+        "gpus": gpus,
+        "models": models,
+    }
+
+
 @app.post("/api/models/download")
 def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
     filename = str(payload.get("filename") or "").strip()
@@ -527,6 +784,8 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
             chunks_count = 1
             ttfa_ms = wall_ms
 
+        if temp_tts is None:
+            MANAGER.record_use("tts", wall_ms)
         audio_sec = len(samples) / float(max(1, sr))
         rtf = (wall_ms / 1000.0) / max(audio_sec, 1e-6)
         wav_b64 = base64.b64encode(_encode_wav_bytes(samples, sr)).decode("ascii")
@@ -677,6 +936,8 @@ async def ws_tts_live(ws: WebSocket) -> None:
                         total_samples += len(arr)
                         chunk_sec = len(arr) / float(max(1, sr))
                         chunk_rtf = (chunk_wall_ms / 1000.0) / max(chunk_sec, 1e-6)
+                        if temp_tts is None:
+                            MANAGER.record_use("tts", chunk_wall_ms)
                         if play_t0 is None:
                             play_t0 = time.perf_counter()
                         audio_sent_sec += chunk_sec
@@ -837,6 +1098,8 @@ async def api_stt(
         t0 = time.perf_counter()
         res = stt_inst.transcribe(pcm)
         wall_ms = (time.perf_counter() - t0) * 1000.0
+        if temp_stt is None:
+            MANAGER.record_use("stt", wall_ms)
         return {
             "active_backend": stt_inst.active_backend,
             "used_preloaded": temp_stt is None,
@@ -886,6 +1149,8 @@ async def api_denoise(
         t0 = time.perf_counter()
         out = np.asarray(den_inst.denoise_offline(pcm).samples, dtype=np.float32)
         wall_ms = (time.perf_counter() - t0) * 1000.0
+        if temp_den is None:
+            MANAGER.record_use("denoiser", wall_ms)
     finally:
         if temp_den is not None:
             temp_den.close()

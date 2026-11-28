@@ -26,7 +26,29 @@ import {
   encodeWav16k,
   listBrowserMicrophones,
 } from './audioUtils';
-import type { CatalogModel, TabId, WorkbenchInfo } from './types';
+import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from './types';
+
+function fmtMb(mb: number | null | undefined): string {
+  if (mb === null || mb === undefined || Number.isNaN(mb)) return '—';
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+}
+
+function fmtUptime(s: number | null | undefined): string {
+  if (s === null || s === undefined) return '—';
+  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+function UsageBar({ pct, tone }: { pct: number | null | undefined; tone?: 'ok' | 'warn' | 'err' | 'accent' }) {
+  const v = Math.max(0, Math.min(100, pct ?? 0));
+  const auto = v >= 90 ? 'err' : v >= 70 ? 'warn' : 'accent';
+  return (
+    <div className="usage-bar">
+      <div className={`usage-fill ${tone ?? auto}`} style={{ width: `${v}%` }} />
+    </div>
+  );
+}
 
 function b64ToAudioUrl(b64: string): string {
   const bin = atob(b64);
@@ -225,6 +247,46 @@ export default function App() {
     }, 1500);
     return () => clearInterval(id);
   }, [info, refreshInfo]);
+
+  // Live resource usage (fast on Resources tab, slow elsewhere for top-bar chips)
+  const [usage, setUsage] = useState<SystemUsage | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const r = await fetch('/api/system/usage');
+        if (r.ok && alive) setUsage(await r.json());
+      } catch {
+        // backend offline; keep last sample
+      }
+    };
+    void tick();
+    const id = setInterval(tick, tab === 'resources' ? 1500 : 4000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [tab]);
+
+  const reloadModel = async (kind: ModelKind) => {
+    setModelBusy(kind);
+    addLog(`Reloading ${kind.toUpperCase()} with its original config...`);
+    try {
+      const r = await fetch('/api/models/reload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Reload failed');
+      await refreshInfo();
+      addLog(`RELOADED ${kind.toUpperCase()}: ${d.meta.filename} -> ${d.meta.active_backend} (${d.meta.load_ms} ms)`, 'ok');
+    } catch (e: any) {
+      addLog(`Reload ${kind} error: ${e.message}`, 'err');
+    } finally {
+      setModelBusy(null);
+    }
+  };
 
   // --- Model Load / Unload / Download / Delete ---
   const loadModel = async (kind: 'stt' | 'tts' | 'vad' | 'denoiser', overrideFilename?: string) => {
@@ -769,7 +831,7 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          {tab !== 'models' && (
+          {tab !== 'models' && tab !== 'resources' && (
             <button
               className="btn sm"
               onClick={() => setInspectorOpen((v) => !v)}
@@ -799,9 +861,18 @@ export default function App() {
           <button className={`tab-btn ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>
             <HardDrive size={14} /> Models ({info?.catalog.filter((m) => m.downloaded).length ?? 0}/{info?.catalog.length ?? 0})
           </button>
+          <button className={`tab-btn ${tab === 'resources' ? 'active' : ''}`} onClick={() => setTab('resources')}>
+            <Cpu size={14} /> Resources
+          </button>
         </nav>
 
         <div className="hw-strip">
+          {usage && (
+            <span className="chip" title={`PID ${usage.process.pid} · ${usage.process.threads} threads`}>
+              RAM {fmtMb(usage.process.rss_mb)} · CPU {usage.process.cpu_pct ?? '—'}%
+              {usage.gpus[0] ? ` · VRAM ${fmtMb(usage.gpus[0].mem_used_mb)}` : ''}
+            </span>
+          )}
           {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) =>
             info?.loaded_models?.[k] ? (
               <span key={k} className="chip loaded">
@@ -820,7 +891,7 @@ export default function App() {
       <div className="main-body">
         <div className="workspace">
           {/* LEFT INSPECTOR (resizable & collapsible, hidden on Models tab) */}
-          {tab !== 'models' && inspectorOpen && (
+          {tab !== 'models' && tab !== 'resources' && inspectorOpen && (
             <>
               <aside className="inspector" style={{ width: inspectorWidth }}>
               {tab === 'stt' && renderLoadBar('stt')}
@@ -1454,6 +1525,126 @@ export default function App() {
                       </tbody>
                     </table>
                   )}
+                </div>
+              </>
+            )}
+
+            {tab === 'resources' && (
+              <>
+                <div className="metrics-grid">
+                  <div className="metric-card">
+                    <div className="k">Process RAM (RSS)</div>
+                    <div className="v">{fmtMb(usage?.process.rss_mb)}</div>
+                    <UsageBar pct={usage ? (usage.process.rss_mb / Math.max(1, usage.system.ram_total_mb)) * 100 : 0} />
+                  </div>
+                  <div className="metric-card">
+                    <div className="k">Process CPU</div>
+                    <div className="v">{usage?.process.cpu_pct ?? '—'}%</div>
+                    <UsageBar pct={usage?.process.cpu_pct_norm} />
+                    <div className="sub">{usage?.process.cpu_pct_norm ?? '—'}% of {usage?.system.cpu_count ?? '?'} cores</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="k">Process Threads</div>
+                    <div className="v">{usage?.process.threads ?? '—'}</div>
+                    <div className="sub">PID {usage?.process.pid ?? '—'}</div>
+                  </div>
+                  <div className="metric-card">
+                    <div className="k">System RAM</div>
+                    <div className="v">{fmtMb(usage?.system.ram_used_mb)} / {fmtMb(usage?.system.ram_total_mb)}</div>
+                    <UsageBar pct={usage ? (usage.system.ram_used_mb / Math.max(1, usage.system.ram_total_mb)) * 100 : 0} />
+                  </div>
+                  <div className="metric-card">
+                    <div className="k">System CPU</div>
+                    <div className="v">{usage?.system.cpu_pct ?? '—'}%</div>
+                    <UsageBar pct={usage?.system.cpu_pct} />
+                    <div className="sub">load {usage?.system.load_avg?.join(' / ') ?? '—'}</div>
+                  </div>
+                  {usage?.gpus.map((g) => (
+                    <div className="metric-card" key={g.index}>
+                      <div className="k">GPU{g.index} · {g.name}</div>
+                      <div className="v">{fmtMb(g.mem_used_mb)} / {fmtMb(g.mem_total_mb)}</div>
+                      <UsageBar pct={g.mem_total_mb ? ((g.mem_used_mb ?? 0) / g.mem_total_mb) * 100 : 0} />
+                      <div className="sub">
+                        util {g.util_pct ?? '—'}% · {g.temp_c ?? '—'}°C · {g.power_w ?? '—'} W
+                        {usage.process.vram_mb !== null ? ` · this process ${fmtMb(usage.process.vram_mb)}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Resident Models</span>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
+                      RAM/VRAM = measured delta at load · Duty = busy time in last 10 s
+                    </span>
+                  </div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table className="res-table">
+                      <thead>
+                        <tr>
+                          <th>Kind</th>
+                          <th>Model</th>
+                          <th>Backend</th>
+                          <th>Disk</th>
+                          <th>RAM Δ</th>
+                          <th>VRAM Δ</th>
+                          <th>Threads</th>
+                          <th>Load</th>
+                          <th>Uptime</th>
+                          <th>Ops</th>
+                          <th>Last</th>
+                          <th>Duty (10s)</th>
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) => {
+                          const m = usage?.models?.[k] ?? null;
+                          const busy = modelBusy === k;
+                          return (
+                            <tr key={k} className={m ? '' : 'unloaded'}>
+                              <td><span className={`chip ${m ? 'loaded' : ''}`}>{k.toUpperCase()}</span></td>
+                              <td className="mono">{m ? m.filename : 'UNLOADED'}</td>
+                              <td className="mono">{m?.active_backend ?? '—'}</td>
+                              <td>{m ? fmtMb(m.size_mb) : '—'}</td>
+                              <td>{m ? fmtMb(m.ram_mb) : '—'}</td>
+                              <td>{m ? fmtMb(m.vram_mb) : '—'}</td>
+                              <td>{m ? (m.threads ? m.threads : `auto (${m.threads_effective})`) : '—'}</td>
+                              <td>{m ? `${m.load_ms} ms` : '—'}</td>
+                              <td>{m ? fmtUptime(m.uptime_s) : '—'}</td>
+                              <td>{m?.usage?.calls ?? '—'}</td>
+                              <td>{m?.usage?.last_ms != null ? `${m.usage.last_ms} ms` : '—'}</td>
+                              <td style={{ minWidth: 110 }}>
+                                {m ? (
+                                  <>
+                                    <UsageBar pct={m.usage?.duty_pct} />
+                                    <span className="sub">{m.usage?.duty_pct ?? 0}%</span>
+                                  </>
+                                ) : '—'}
+                              </td>
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                {m ? (
+                                  <>
+                                    <button className="btn sm" disabled={busy} onClick={() => reloadModel(k)}>
+                                      {busy ? '...' : 'Reload'}
+                                    </button>{' '}
+                                    <button className="btn sm danger" disabled={busy} onClick={() => unloadModel(k)}>
+                                      Unload
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button className="btn sm primary" disabled={busy} onClick={() => loadModel(k)}>
+                                    {busy ? 'Loading...' : 'Load'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </>
             )}
