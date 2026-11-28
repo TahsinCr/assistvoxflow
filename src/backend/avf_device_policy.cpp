@@ -1,0 +1,179 @@
+#include "backend/avf_device_policy.hpp"
+#include "core/avf_error.hpp"
+
+#include <ggml-backend.h>
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+namespace assistvoxflow::backend {
+
+namespace {
+
+std::once_flag g_load_once;
+
+std::string to_lower(std::string s) {
+    for (char & c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+bool is_npu_name(const std::string & lname) {
+    return lname.find("hexagon") != std::string::npos ||
+           lname.find("htp") != std::string::npos ||
+           lname.find("npu") != std::string::npos ||
+           lname.find("qnn") != std::string::npos ||
+           lname.find("xdna") != std::string::npos;
+}
+
+bool is_gpu_type(avf_device_type_t t) {
+    return t == AVF_DEVICE_GPU || t == AVF_DEVICE_IGPU;
+}
+
+bool matches_mode(const avf_device_info_t & d, avf_backend_mode_t mode) {
+    const std::string lname = to_lower(d.name);
+    switch (mode) {
+        case AVF_BACKEND_CPU:
+            return d.type == AVF_DEVICE_CPU;
+        case AVF_BACKEND_GPU:
+            return is_gpu_type(d.type);
+        case AVF_BACKEND_NPU:
+            return d.type == AVF_DEVICE_NPU;
+        case AVF_BACKEND_VULKAN:
+            return is_gpu_type(d.type) && (d.vulkan_index >= 0 || lname.find("vulkan") != std::string::npos);
+        case AVF_BACKEND_METAL:
+            return is_gpu_type(d.type) && lname.find("metal") != std::string::npos;
+        case AVF_BACKEND_CUDA:
+            return is_gpu_type(d.type) && lname.find("cuda") != std::string::npos;
+        case AVF_BACKEND_OPENCL:
+            return is_gpu_type(d.type) && lname.find("opencl") != std::string::npos;
+        case AVF_BACKEND_AUTO:
+            return true;
+    }
+    return false;
+}
+
+int score_device(const avf_device_info_t & d) {
+    if (d.type == AVF_DEVICE_NPU)  return 400;
+    if (d.type == AVF_DEVICE_GPU)  return 300;
+    if (d.type == AVF_DEVICE_IGPU) return 200;
+    return 100;
+}
+
+} // namespace
+
+void ensure_ggml_loaded() {
+    std::call_once(g_load_once, []() {
+        ggml_backend_load_all();
+    });
+}
+
+std::vector<avf_device_info_t> enumerate_devices() {
+    ensure_ggml_loaded();
+    const size_t n = ggml_backend_dev_count();
+    std::vector<avf_device_info_t> out;
+    out.reserve(n);
+
+    int32_t vk_idx = 0;
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        avf_device_info_t info{};
+        info.index = static_cast<int32_t>(i);
+        info.vulkan_index = -1;
+
+        const char * nm = ggml_backend_dev_name(dev);
+        const char * desc = ggml_backend_dev_description(dev);
+        if (nm)   std::snprintf(info.name, sizeof(info.name), "%s", nm);
+        if (desc) std::snprintf(info.description, sizeof(info.description), "%s", desc);
+
+        const std::string lname = to_lower(info.name);
+        const enum ggml_backend_dev_type dt = ggml_backend_dev_type(dev);
+        if (is_npu_name(lname) || is_npu_name(to_lower(info.description))) {
+            info.type = AVF_DEVICE_NPU;
+        } else if (dt == GGML_BACKEND_DEVICE_TYPE_GPU) {
+            info.type = AVF_DEVICE_GPU;
+        } else if (dt == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            info.type = AVF_DEVICE_IGPU;
+        } else {
+            info.type = AVF_DEVICE_CPU;
+        }
+        if (lname.find("vulkan") != std::string::npos) {
+            info.vulkan_index = vk_idx++;
+        }
+
+        size_t free_b = 0, total_b = 0;
+        ggml_backend_dev_memory(dev, &free_b, &total_b);
+        info.free_memory_bytes = static_cast<uint64_t>(free_b);
+        info.total_memory_bytes = static_cast<uint64_t>(total_b);
+        out.push_back(info);
+    }
+    return out;
+}
+
+avf_status_t resolve_device(avf_backend_mode_t mode,
+                            int32_t requested_device_index,
+                            ResolvedDevice & out) {
+    const auto devs = enumerate_devices();
+    if (devs.empty()) {
+        return core::fail(AVF_ERR_RUNTIME, "No GGML backend devices available");
+    }
+
+    const avf_device_info_t * chosen = nullptr;
+
+    if (requested_device_index >= 0) {
+        for (const auto & d : devs) {
+            if (d.index == requested_device_index) {
+                chosen = &d;
+                break;
+            }
+        }
+        if (!chosen) {
+            return core::fail(AVF_ERR_INVALID_ARG,
+                              "Requested device_index " + std::to_string(requested_device_index) + " is out of range");
+        }
+        if (mode != AVF_BACKEND_AUTO && !matches_mode(*chosen, mode)) {
+            return core::fail(AVF_ERR_UNSUPPORTED_BACKEND,
+                              std::string("Device '") + chosen->name + "' does not match requested backend mode");
+        }
+    } else {
+        int best_score = -1;
+        for (const auto & d : devs) {
+            if (!matches_mode(d, mode)) continue;
+            const int sc = score_device(d);
+            if (sc > best_score) {
+                best_score = sc;
+                chosen = &d;
+            }
+        }
+        if (!chosen) {
+            if (mode == AVF_BACKEND_GPU) {
+                return core::fail(AVF_ERR_NO_GPU, "GPU backend requested but no GPU device found (silent CPU fallback disabled)");
+            }
+            return core::fail(AVF_ERR_UNSUPPORTED_BACKEND,
+                              "Requested backend mode is not available on this system (silent CPU fallback disabled)");
+        }
+    }
+
+    out.ggml_index = chosen->index;
+    out.vulkan_index = chosen->vulkan_index;
+    out.use_gpu = is_gpu_type(chosen->type);
+
+    if (!out.use_gpu) {
+        out.backend_label = "cpu (" + std::string(chosen->description) + ")";
+        out.qvac_backend = "cpu";
+    } else {
+        out.backend_label = std::string(chosen->name) + " (" + std::string(chosen->description) + ")";
+        const std::string lname = to_lower(chosen->name);
+        if (lname.find("opencl") != std::string::npos) {
+            out.qvac_backend = "opencl";
+        } else {
+            out.qvac_backend = ""; // let n_gpu_layers + vulkan_device / metal handle it
+        }
+    }
+    return AVF_OK;
+}
+
+} // namespace assistvoxflow::backend

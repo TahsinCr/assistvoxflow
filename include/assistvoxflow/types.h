@@ -1,0 +1,148 @@
+#ifndef ASSISTVOXFLOW_TYPES_H
+#define ASSISTVOXFLOW_TYPES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  if defined(AVF_BUILD_SHARED)
+#    define AVF_API __declspec(dllexport)
+#  elif defined(AVF_USE_SHARED)
+#    define AVF_API __declspec(dllimport)
+#  else
+#    define AVF_API
+#  endif
+#elif defined(__GNUC__) || defined(__clang__)
+#  define AVF_API __attribute__((visibility("default")))
+#else
+#  define AVF_API
+#endif
+
+#define AVF_ABI_VERSION_MAJOR 0
+#define AVF_ABI_VERSION_MINOR 1
+#define AVF_ABI_VERSION_PATCH 0
+#define AVF_ABI_VERSION \
+    (((uint32_t)AVF_ABI_VERSION_MAJOR << 16) | \
+     ((uint32_t)AVF_ABI_VERSION_MINOR << 8)  | \
+     ((uint32_t)AVF_ABI_VERSION_PATCH))
+
+typedef enum avf_status_t {
+    AVF_OK = 0,
+    AVF_ERR_INVALID_ARG = 1,
+    AVF_ERR_NOT_FOUND = 2,
+    AVF_ERR_LOAD_FAILED = 3,
+    AVF_ERR_UNSUPPORTED_BACKEND = 4,
+    AVF_ERR_NO_GPU = 5,
+    AVF_ERR_RUNTIME = 6,
+    AVF_ERR_CANCELLED = 7,
+    AVF_ERR_DISABLED_FEATURE = 8
+} avf_status_t;
+
+typedef enum avf_backend_mode_t {
+    AVF_BACKEND_AUTO = 0,   /* Best available: NPU > Discrete GPU > iGPU > CPU */
+    AVF_BACKEND_CPU = 1,    /* Force CPU execution */
+    AVF_BACKEND_GPU = 2,    /* Force GPU (no silent CPU fallback) */
+    AVF_BACKEND_VULKAN = 3, /* Force Vulkan (no silent CPU fallback) */
+    AVF_BACKEND_METAL = 4,  /* Force Metal (no silent CPU fallback) */
+    AVF_BACKEND_CUDA = 5,   /* Force CUDA (no silent CPU fallback) */
+    AVF_BACKEND_OPENCL = 6, /* Force OpenCL (no silent CPU fallback) */
+    AVF_BACKEND_NPU = 7     /* Force NPU (no silent CPU fallback) */
+} avf_backend_mode_t;
+
+typedef enum avf_device_type_t {
+    AVF_DEVICE_CPU = 0,
+    AVF_DEVICE_IGPU = 1,
+    AVF_DEVICE_GPU = 2,
+    AVF_DEVICE_NPU = 3
+} avf_device_type_t;
+
+typedef struct avf_device_info_t {
+    int32_t index;
+    int32_t vulkan_index; /* -1 if not a Vulkan device */
+    avf_device_type_t type;
+    char name[128];
+    char description[256];
+    uint64_t free_memory_bytes;
+    uint64_t total_memory_bytes;
+} avf_device_info_t;
+
+typedef struct avf_capabilities_t {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    bool stt_enabled;
+    bool tts_enabled;
+    bool vad_enabled;
+    bool gtcrn_enabled;
+    bool aec3_enabled;
+    bool agc2_enabled;
+    bool audio_io_enabled;
+    bool vulkan_enabled;
+    bool cuda_enabled;
+    bool metal_enabled;
+    uint32_t device_count;
+} avf_capabilities_t;
+
+typedef struct avf_audio_buffer_t {
+    float * samples;
+    size_t n_samples;
+    int32_t sample_rate;
+    int32_t channels;
+    float duration_s;
+} avf_audio_buffer_t;
+
+typedef struct avf_stt_segment_t {
+    int64_t t0_ms;
+    int64_t t1_ms;
+    char * text;
+} avf_stt_segment_t;
+
+typedef struct avf_stt_result_t {
+    char * text;
+    char language[16];
+    avf_stt_segment_t * segments;
+    size_t n_segments;
+} avf_stt_result_t;
+
+typedef enum avf_audio_mode_t {
+    AVF_AUDIO_CAPTURE  = 1,
+    AVF_AUDIO_PLAYBACK = 2,
+    AVF_AUDIO_DUPLEX   = 3
+} avf_audio_mode_t;
+
+typedef enum avf_resample_quality_t {
+    AVF_RESAMPLE_LINEAR = 0,
+    AVF_RESAMPLE_SINC   = 1
+} avf_resample_quality_t;
+
+typedef struct avf_audio_device_info_t {
+    int32_t index;
+    bool is_capture;
+    bool is_playback;
+    bool is_default;
+    char name[256];
+} avf_audio_device_info_t;
+
+typedef enum avf_stt_stream_mode_t {
+    AVF_STT_STREAM_NONE            = 0, /* Turn-based: decode once at speech end (lightest CPU/energy) */
+    AVF_STT_STREAM_AUTO            = 1, /* GPU/NPU => AlignAtt, iGPU/CPU => LocalAgreement-2 */
+    AVF_STT_STREAM_LOCAL_AGREEMENT = 2, /* Prefix agreement across consecutive windows (flash_attn safe) */
+    AVF_STT_STREAM_ALIGN_ATT       = 3  /* Cross-attention DTW alignment early-stop (SimulStreaming) */
+} avf_stt_stream_mode_t;
+
+typedef enum avf_denoise_mode_t {
+    AVF_DENOISE_OFF      = 0, /* GTCRN disabled */
+    AVF_DENOISE_VAD_ONLY = 1, /* GTCRN feeds VAD only; Whisper gets AEC/AGC PCM */
+    AVF_DENOISE_STT_ONLY = 2, /* GTCRN feeds Whisper only; VAD gets AEC/AGC PCM */
+    AVF_DENOISE_FULL     = 3  /* GTCRN feeds both VAD and Whisper */
+} avf_denoise_mode_t;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ASSISTVOXFLOW_TYPES_H */
