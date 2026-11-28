@@ -70,3 +70,9 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: Build Workbench Node.js Server
+        working-directory: tools/workbench/server
+        run: |
+          npm ci
+          npm run build

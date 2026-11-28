@@ -186,6 +186,7 @@ DEFINE_FINALIZER(fin_audio_proc, avf_audio_proc_t, avf_audio_proc_free)
 DEFINE_FINALIZER(fin_denoiser, avf_denoiser_t, avf_denoiser_free)
 DEFINE_FINALIZER(fin_vad, avf_vad_t, avf_vad_free)
 DEFINE_FINALIZER(fin_stt, avf_stt_t, avf_stt_free)
+DEFINE_FINALIZER(fin_balbal, avf_balbal_t, avf_balbal_free)
 DEFINE_FINALIZER(fin_tts, avf_tts_t, avf_tts_free)
 
 static void * unwrap_ptr(napi_env env, napi_value ext) {
@@ -566,6 +567,65 @@ static napi_value js_stt_transcribe_file(napi_env env, napi_callback_info info) 
     return js;
 }
 
+static napi_value js_stt_active_backend(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_stt_t * h = (avf_stt_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    napi_value out = NULL;
+    const char * s = avf_stt_active_backend(h);
+    napi_create_string_utf8(env, s ? s : "", NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+static napi_value js_balbal_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_balbal_config_t cfg = avf_balbal_config_default();
+    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
+    cfg.model_path = mp;
+    if (argc >= 1) {
+        cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
+        cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
+        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
+        cfg.temperature = (float)opt_f64(env, argv[0], "temperature", cfg.temperature);
+        cfg.blank_bias = (float)opt_f64(env, argv[0], "blankBias", cfg.blank_bias);
+        cfg.itn = opt_bool(env, argv[0], "itn", cfg.itn);
+    }
+    avf_balbal_t * h = NULL;
+    avf_status_t st = avf_balbal_create(&cfg, &h);
+    free(mp);
+    if (!check_avf(env, st)) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_balbal, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_balbal_active_backend(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_balbal_t * h = (avf_balbal_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    napi_value out = NULL;
+    const char * s = avf_balbal_active_backend(h);
+    napi_create_string_utf8(env, s ? s : "", NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+static napi_value js_balbal_transcribe_pcm(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_balbal_t * h = (avf_balbal_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    avf_stt_result_t res = {0};
+    if (!check_avf(env, avf_balbal_transcribe(h, ptr, n, &res))) return NULL;
+    napi_value js = stt_result_to_js(env, &res);
+    avf_stt_result_free(&res);
+    return js;
+}
+
 static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -580,7 +640,12 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
         cfg.steps = opt_i32(env, argv[0], "steps", cfg.steps);
         cfg.speed = (float)opt_f64(env, argv[0], "speed", cfg.speed);
         cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
+        cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
+        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
         cfg.stream_chunk_tokens = opt_i32(env, argv[0], "streamChunkTokens", cfg.stream_chunk_tokens);
+        cfg.stream_first_chunk_tokens = opt_i32(env, argv[0], "streamFirstChunkTokens", cfg.stream_first_chunk_tokens);
+        cfg.stream_min_chunk_tokens = opt_i32(env, argv[0], "streamMinChunkTokens", cfg.stream_min_chunk_tokens);
+        cfg.stream_chunk_tolerance_pct = opt_i32(env, argv[0], "streamChunkTolerancePct", cfg.stream_chunk_tolerance_pct);
         cfg.prewarm = opt_bool(env, argv[0], "prewarm", cfg.prewarm);
     }
     avf_tts_t * h = NULL;
@@ -590,6 +655,65 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     napi_value ext = NULL;
     napi_create_external(env, h, fin_tts, NULL, &ext);
     return ext;
+}
+
+static napi_value js_tts_active_backend(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    napi_value out = NULL;
+    const char * s = avf_tts_active_backend(h);
+    napi_create_string_utf8(env, s ? s : "", NAPI_AUTO_LENGTH, &out);
+    return out;
+}
+
+typedef struct {
+    napi_env env;
+    napi_value cb;
+} NodeTtsStreamCtx;
+
+static void on_tts_stream_chunk(
+    const float * samples,
+    size_t n_samples,
+    int32_t sample_rate,
+    int32_t chunk_index,
+    bool is_last,
+    void * user_data) {
+    NodeTtsStreamCtx * sctx = (NodeTtsStreamCtx *)user_data;
+    if (!sctx || !sctx->env || !sctx->cb) return;
+    napi_handle_scope scope = NULL;
+    napi_open_handle_scope(sctx->env, &scope);
+    napi_value undef = NULL;
+    napi_get_undefined(sctx->env, &undef);
+    napi_value argv[4];
+    argv[0] = make_float32_copy(sctx->env, samples, n_samples);
+    napi_create_int32(sctx->env, sample_rate, &argv[1]);
+    napi_create_int32(sctx->env, chunk_index, &argv[2]);
+    napi_get_boolean(sctx->env, is_last, &argv[3]);
+    napi_call_function(sctx->env, undef, sctx->cb, 4, argv, NULL);
+    napi_close_handle_scope(sctx->env, scope);
+}
+
+static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info) {
+    size_t argc = 3; napi_value argv[3];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    if (!h || argc < 3) return NULL;
+    char * text = dup_js_str(env, argv[1]);
+    NodeTtsStreamCtx sctx = { env, argv[2] };
+    avf_status_t st = avf_tts_synthesize_stream(h, text ? text : "", on_tts_stream_chunk, &sctx);
+    free(text);
+    check_avf(env, st);
+    return NULL;
+}
+
+static napi_value js_tts_cancel(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    if (h) avf_tts_cancel(h);
+    return NULL;
 }
 
 static napi_value js_tts_synthesize(napi_env env, napi_callback_info info) {
@@ -826,10 +950,17 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "vadCreate", NULL, js_vad_create, NULL, NULL, NULL, napi_default, NULL },
         { "vadDetect", NULL, js_vad_detect, NULL, NULL, NULL, napi_default, NULL },
         { "sttCreate", NULL, js_stt_create, NULL, NULL, NULL, napi_default, NULL },
+        { "sttActiveBackend", NULL, js_stt_active_backend, NULL, NULL, NULL, napi_default, NULL },
         { "sttTranscribePcm", NULL, js_stt_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "sttTranscribeFile", NULL, js_stt_transcribe_file, NULL, NULL, NULL, napi_default, NULL },
+        { "balbalCreate", NULL, js_balbal_create, NULL, NULL, NULL, napi_default, NULL },
+        { "balbalActiveBackend", NULL, js_balbal_active_backend, NULL, NULL, NULL, napi_default, NULL },
+        { "balbalTranscribePcm", NULL, js_balbal_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "ttsCreate", NULL, js_tts_create, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsActiveBackend", NULL, js_tts_active_backend, NULL, NULL, NULL, napi_default, NULL },
         { "ttsSynthesize", NULL, js_tts_synthesize, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsSynthesizeStream", NULL, js_tts_synthesize_stream, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsCancel", NULL, js_tts_cancel, NULL, NULL, NULL, napi_default, NULL },
         { "sessionCreate", NULL, js_session_create, NULL, NULL, NULL, napi_default, NULL },
         { "sessionStart", NULL, js_session_start, NULL, NULL, NULL, napi_default, NULL },
         { "sessionStop", NULL, js_session_stop, NULL, NULL, NULL, napi_default, NULL },

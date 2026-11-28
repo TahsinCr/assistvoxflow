@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   AudioProcessor,
+  BalbalSTT,
   ModelRegistry,
   Resampler,
   VAD,
@@ -77,6 +78,9 @@ async function main() {
     );
   }
   assert.equal(vad.detect(speech), true);
+
+  // BalbalSTT error handling check (does not require local GGUF model)
+  await assert.rejects(() => BalbalSTT.create({ model: '/tmp/nonexistent_balbal_model.gguf' }));
 
   // VoiceSession (headless capture + thread-safe callback)
   const events = [];

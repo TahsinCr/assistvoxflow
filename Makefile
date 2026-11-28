@@ -89,8 +89,8 @@ e2e: ## Run full real-model E2E & benchmark suite (Python + Node.js + CLI) and a
 	env -u VK_LOADER_DRIVERS_DISABLE bash tools/run_cli_e2e.sh
 
 workbench: ## Launch AssistVoxFlow Engineering Workbench UI on http://127.0.0.1:8765
-	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
-		data/.venv/bin/uvicorn tools.workbench.server:app --host 127.0.0.1 --port 8765
+	npm --prefix tools/workbench/server run build
+	env -u VK_LOADER_DRIVERS_DISABLE node tools/workbench/server/dist/index.js
 
 install: ## Install AssistVoxFlow headers, libraries, CMake config, and CLI to $(PREFIX)
 	cmake --install $(BUILD_DIR) --prefix $(PREFIX)
