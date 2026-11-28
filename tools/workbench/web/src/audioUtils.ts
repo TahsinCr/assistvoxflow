@@ -108,13 +108,25 @@ export class LivePcmPlayer {
   private ctx: AudioContext | null = null;
   private nextTime = 0;
   private collected: Float32Array[] = [];
+  private activeSources: Set<AudioBufferSourceNode> = new Set();
   public sampleRate = 44100;
+
+  warmUp(sampleRate = 44100): void {
+    if (!this.ctx || this.ctx.sampleRate !== sampleRate) {
+      this.reset(sampleRate);
+    } else if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
 
   reset(sampleRate = 44100): void {
     this.stop();
     this.sampleRate = sampleRate;
     this.ctx = new AudioContext({ sampleRate });
-    this.nextTime = this.ctx.currentTime + 0.03;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    this.nextTime = this.ctx.currentTime + 0.04;
     this.collected = [];
   }
 
@@ -132,7 +144,11 @@ export class LivePcmPlayer {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
-    const startAt = Math.max(ctx.currentTime + 0.01, this.nextTime);
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+    };
+    const startAt = Math.max(ctx.currentTime + 0.015, this.nextTime);
     src.start(startAt);
     this.nextTime = startAt + buf.duration;
   }
@@ -150,6 +166,15 @@ export class LivePcmPlayer {
   }
 
   stop(): void {
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore already stopped
+      }
+    }
+    this.activeSources.clear();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

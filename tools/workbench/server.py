@@ -621,7 +621,7 @@ async def ws_tts_live(ws: WebSocket) -> None:
             pace_mode = str(data.get("pace_mode") or "just_in_time")
             trim_tail_db = float(data.get("trim_tail_db") if data.get("trim_tail_db") is not None else -42.0)
             trim_keep_ms = int(data.get("trim_keep_ms") if data.get("trim_keep_ms") is not None else 40)
-            jit_wait_pct = max(0.0, min(80.0, float(data.get("jit_wait_pct") if data.get("jit_wait_pct") is not None else 35.0)))
+            jit_lookahead_sec = max(0.0, min(10.0, float(data.get("jit_lookahead_sec") if data.get("jit_lookahead_sec") is not None else 2.0)))
 
             def _run_stream() -> None:
                 temp_tts: avf.TTS | None = None
@@ -657,6 +657,8 @@ async def ws_tts_live(ws: WebSocket) -> None:
                     active_tts_ref[0] = tts_inst
                     t0 = time.perf_counter()
                     last_chunk_t = t0
+                    play_t0: float | None = None
+                    audio_sent_sec = 0.0
                     ttfa_ms = None
                     total_samples = 0
                     sr = 44100
@@ -675,6 +677,11 @@ async def ws_tts_live(ws: WebSocket) -> None:
                         total_samples += len(arr)
                         chunk_sec = len(arr) / float(max(1, sr))
                         chunk_rtf = (chunk_wall_ms / 1000.0) / max(chunk_sec, 1e-6)
+                        if play_t0 is None:
+                            play_t0 = time.perf_counter()
+                        audio_sent_sec += chunk_sec
+                        elapsed_play = time.perf_counter() - play_t0
+                        buffered_ahead = max(0.0, audio_sent_sec - elapsed_play)
                         asyncio.run_coroutine_threadsafe(
                             ws.send_text(json.dumps({
                                 "type": "chunk_meta",
@@ -686,6 +693,7 @@ async def ws_tts_live(ws: WebSocket) -> None:
                                 "chunk_wall_ms": round(chunk_wall_ms, 2),
                                 "chunk_rtf": round(chunk_rtf, 4),
                                 "trimmed_ms": trimmed_ms,
+                                "buffered_ahead_sec": round(buffered_ahead, 2),
                                 "pace_mode": pace_mode,
                             })),
                             loop,
@@ -695,9 +703,9 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             loop,
                         ).result(timeout=5)
                         idx += 1
-                        if pace_mode == "just_in_time" and jit_wait_pct > 0.0:
-                            wait_s = min(chunk_sec * (jit_wait_pct / 100.0), 0.6)
-                            if wait_s > 0.01 and stop_evt.wait(wait_s):
+                        if pace_mode == "just_in_time" and jit_lookahead_sec > 0.0:
+                            sleep_s = buffered_ahead - jit_lookahead_sec
+                            if sleep_s > 0.02 and stop_evt.wait(sleep_s):
                                 break
                         last_chunk_t = time.perf_counter()
 
