@@ -1,0 +1,547 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-11-28T01:53:21.790944+00:00",
+  "hardware": {
+    "os": "Linux",
+    "os_release": "7.3.5-arch1-1",
+    "arch": "x86_64",
+    "python": "3.14.10",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "cpu_cores": 20,
+    "ram_mb": 15640,
+    "capabilities": {
+      "stt": true,
+      "tts": true,
+      "vad": true,
+      "gtcrn": true,
+      "aec3": true,
+      "agc2": true,
+      "audio_io": true,
+      "vulkan": true,
+      "cuda": false,
+      "metal": false
+    },
+    "compute_devices": [
+      {
+        "index": 0,
+        "type": "igpu",
+        "name": "Vulkan0",
+        "description": "Intel(R) Iris(R) Xe Graphics (ADL GT2)",
+        "vram_mb": 11730.2
+      },
+      {
+        "index": 1,
+        "type": "gpu",
+        "name": "Vulkan1",
+        "description": "NVIDIA GeForce RTX 3060 Laptop GPU",
+        "vram_mb": 6144.0
+      },
+      {
+        "index": 2,
+        "type": "cpu",
+        "name": "CPU",
+        "description": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "vram_mb": 15640.3
+      }
+    ],
+    "audio_devices": {
+      "capture_count": 7,
+      "playback_count": 5,
+      "default_capture": "Alder Lake PCH-P High Definition Audio Controller Digital Microphone",
+      "default_playback": "Alder Lake PCH-P High Definition Audio Controller Speaker"
+    }
+  },
+  "tts": [
+    {
+      "model": "supertonic-3-q8_0",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "sample_rate": 44100,
+      "audio_sec": 5.596,
+      "wall_ms": 74.23,
+      "rtf": 0.0133,
+      "ttfa_ms": 59.03
+    },
+    {
+      "model": "supertonic-3-q8_0",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "sample_rate": 44100,
+      "audio_sec": 6.283,
+      "wall_ms": 68.38,
+      "rtf": 0.0109,
+      "ttfa_ms": 61.77
+    },
+    {
+      "model": "supertonic-3-q8_0",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "en",
+      "sample_rate": 44100,
+      "audio_sec": 5.601,
+      "wall_ms": 397.12,
+      "rtf": 0.0709,
+      "ttfa_ms": null
+    },
+    {
+      "model": "supertonic-3-q8_0",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "tr",
+      "sample_rate": 44100,
+      "audio_sec": 6.283,
+      "wall_ms": 460.77,
+      "rtf": 0.0733,
+      "ttfa_ms": null
+    },
+    {
+      "model": "supertonic-3-f16",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "sample_rate": 44100,
+      "audio_sec": 5.603,
+      "wall_ms": 69.29,
+      "rtf": 0.0124,
+      "ttfa_ms": 137.11
+    },
+    {
+      "model": "supertonic-3-f16",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "sample_rate": 44100,
+      "audio_sec": 6.283,
+      "wall_ms": 56.61,
+      "rtf": 0.009,
+      "ttfa_ms": 50.24
+    },
+    {
+      "model": "supertonic-3-f16",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "en",
+      "sample_rate": 44100,
+      "audio_sec": 5.601,
+      "wall_ms": 405.68,
+      "rtf": 0.0724,
+      "ttfa_ms": null
+    },
+    {
+      "model": "supertonic-3-f16",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "tr",
+      "sample_rate": 44100,
+      "audio_sec": 6.282,
+      "wall_ms": 442.47,
+      "rtf": 0.0704,
+      "ttfa_ms": null
+    }
+  ],
+  "stt": [
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 5421.91,
+      "rtf": 0.9682,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 5295.57,
+      "rtf": 0.8422,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Alt Yapısı AssistWoxflow. Bugün hava çok güzel.",
+      "similarity": 0.9804
+    },
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "gpu",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 510.61,
+      "rtf": 0.0912,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "gpu",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 179.08,
+      "rtf": 0.0285,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Alt Yapısı AssistWoxFlow. Bugün hava çok güzel.",
+      "similarity": 0.9804
+    },
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 147.25,
+      "rtf": 0.0263,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-small-q5_1",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 200.66,
+      "rtf": 0.0319,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Alt Yapısı AssistWoxFlow. Bugün hava çok güzel.",
+      "similarity": 0.9804
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 26438.19,
+      "rtf": 4.721,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "cpu",
+      "active_backend": "cpu (12th Gen Intel(R) Core(TM) i7-12700H)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 26340.82,
+      "rtf": 4.1894,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Altyapısı Assist Vox Flow. Bugün hava çok güzel.",
+      "similarity": 0.987
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "gpu",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 569.08,
+      "rtf": 0.1016,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "gpu",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 388.56,
+      "rtf": 0.0618,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Altyapısı AssistVox Flow. Bugün hava çok güzel.",
+      "similarity": 0.9935
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "en",
+      "audio_sec": 5.6,
+      "wall_ms": 358.54,
+      "rtf": 0.064,
+      "detected_lang": "en",
+      "text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809
+    },
+    {
+      "model": "whisper-large-v3-turbo-q5_0",
+      "requested_backend": "auto",
+      "active_backend": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+      "lang": "tr",
+      "audio_sec": 6.287,
+      "wall_ms": 380.06,
+      "rtf": 0.0604,
+      "detected_lang": "tr",
+      "text": "Merhaba, ben Yerel Sesli Asistan Altyapısı AssistVox Flow. Bugün hava çok güzel.",
+      "similarity": 0.9935
+    }
+  ],
+  "vad": [
+    {
+      "model": "silero-v6.2.0",
+      "lang": "en",
+      "speech_sec": 5.6,
+      "speech_detected": true,
+      "speech_eval_ms": 32.83,
+      "silence_detected": false,
+      "silence_eval_ms": 6.04,
+      "passed": true
+    },
+    {
+      "model": "silero-v6.2.0",
+      "lang": "tr",
+      "speech_sec": 6.287,
+      "speech_detected": true,
+      "speech_eval_ms": 36.59,
+      "silence_detected": false,
+      "silence_eval_ms": 6.06,
+      "passed": true
+    }
+  ],
+  "audio_processing": {
+    "gtcrn": [
+      {
+        "lang": "en",
+        "audio_sec": 5.6,
+        "denoise_ms": 467.4,
+        "rtf": 0.0835,
+        "noisy_stt": "Assist Boxflow is an offline real-time voice runtime with hardware acceleration.",
+        "noisy_similarity": 0.9809,
+        "denoised_stt": "Assist Boxflow is an offline real-time voice runtime with hardware acceleration.",
+        "denoised_similarity": 0.9809
+      },
+      {
+        "lang": "tr",
+        "audio_sec": 6.287,
+        "denoise_ms": 514.07,
+        "rtf": 0.0818,
+        "noisy_stt": "Merhaba, ben Yerel Sesli Asistan Altyapısı ASSIST VOX BLOW. Bugün hava çok güzel.",
+        "noisy_similarity": 0.974,
+        "denoised_stt": "Merhaba ben Yerel Sesli Asistan Altyapısı Assist Box Flow. Bugün hava çok güzel.",
+        "denoised_similarity": 0.974
+      }
+    ],
+    "resampler_48k_to_16k_1s": {
+      "out_samples": 16064,
+      "wall_ms": 0.84
+    },
+    "webrtc_aec3_agc2_100x10ms": {
+      "total_ms": 10.156,
+      "us_per_10ms_frame": 101.56
+    }
+  },
+  "sessions": [
+    {
+      "mode": "none",
+      "denoise": "off",
+      "lang": "en",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 0,
+      "first_partial_ms": null,
+      "utterance_count": 1,
+      "final_text": "Assist Fox Fox In real-time voice on with hardware acceleration you",
+      "similarity": 0.8,
+      "wall_ms": 2714.48,
+      "passed": true
+    },
+    {
+      "mode": "none",
+      "denoise": "off",
+      "lang": "tr",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 0,
+      "first_partial_ms": null,
+      "utterance_count": 1,
+      "final_text": "M Mərə Mə M Məl, sesli asistan altyapıdır Altyazı M. M abone M. M. M. M. Bugün Bugün hava çok çok güzel. İzlədiyiniz üçün təşəkkürlər.",
+      "similarity": 0.5174,
+      "wall_ms": 28059.28,
+      "passed": true
+    },
+    {
+      "mode": "auto",
+      "denoise": "full",
+      "lang": "en",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 12,
+      "first_partial_ms": 821.45,
+      "utterance_count": 1,
+      "final_text": "Assist Fox is an offline real-time voice runtime with hardware acceler acceleration. Thank you.",
+      "similarity": 0.8538,
+      "wall_ms": 3219.81,
+      "passed": true
+    },
+    {
+      "mode": "auto",
+      "denoise": "full",
+      "lang": "tr",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 14,
+      "first_partial_ms": 546.68,
+      "utterance_count": 1,
+      "final_text": "Me Mer Mer Ben Yerel Sesli As As Asistan Altyap As Asist Vox Flo Bugün H Dün Hava Çok G Güzel Altyazı M.K.",
+      "similarity": 0.7514,
+      "wall_ms": 5830.07,
+      "passed": true
+    },
+    {
+      "mode": "local_agreement",
+      "denoise": "off",
+      "lang": "en",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 9,
+      "first_partial_ms": 698.62,
+      "utterance_count": 1,
+      "final_text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+      "similarity": 0.9809,
+      "wall_ms": 2226.09,
+      "passed": true
+    },
+    {
+      "mode": "local_agreement",
+      "denoise": "off",
+      "lang": "tr",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 10,
+      "first_partial_ms": 863.75,
+      "utterance_count": 1,
+      "final_text": "Merhaba, ben ben yerel sesli asistan Asist Vox Bugün Bugün hava çok güzel",
+      "similarity": 0.8243,
+      "wall_ms": 2687.17,
+      "passed": true
+    },
+    {
+      "mode": "align_att",
+      "denoise": "off",
+      "lang": "en",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 12,
+      "first_partial_ms": 642.18,
+      "utterance_count": 1,
+      "final_text": "Assist Fox Fox In real-time voice on with hardware acceleration you",
+      "similarity": 0.8,
+      "wall_ms": 2717.69,
+      "passed": true
+    },
+    {
+      "mode": "align_att",
+      "denoise": "off",
+      "lang": "tr",
+      "speech_events": [
+        true,
+        false
+      ],
+      "partial_count": 14,
+      "first_partial_ms": 469.32,
+      "utterance_count": 1,
+      "final_text": "M Mərə Mə M Məl, sesli asistan altyapıdır Altyazı M. M abone M. M. M. M. Bugün Bugün hava çok çok güzel. İzlədiyiniz üçün təşəkkürlər.",
+      "similarity": 0.5174,
+      "wall_ms": 27714.26,
+      "passed": true
+    },
+    {
+      "mode": "barge_in_duplex",
+      "lang": "en",
+      "speech_events": [
+        true,
+        false
+      ],
+      "tts_return_ms": 135.56,
+      "utterance_count": 1,
+      "final_text": "and this time.",
+      "passed": true
+    }
+  ],
+  "cross_bindings": {
+    "node": {
+      "exit_code": 0,
+      "metrics": {
+        "devices": [
+          "Vulkan0",
+          "Vulkan1",
+          "CPU"
+        ],
+        "tts_ms": 42.68,
+        "stt_en_ms": 226.09,
+        "stt_en_text": "Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+        "session_ms": 3150.18,
+        "session_utterance": "Assist Fox is an offline real-time voice runtime with hardware acceler acceleration. Thank you."
+      },
+      "stderr_tail": [
+        "whisper_vad_detect_speech_no_reset: props size: 1",
+        "whisper_vad_detect_speech_no_reset: vad time = 21.06 ms processing 512 samples",
+        "whisper_vad_detect_speech_no_reset: detecting speech in 512 samples",
+        "whisper_vad_detect_speech_no_reset: n_chunks: 1",
+        "whisper_vad_detect_speech_no_reset: props size: 1",
+        "whisper_vad_detect_speech_no_reset: vad time = 21.17 ms processing 512 samples",
+        "whisper_vad_detect_speech_no_reset: detecting speech in 512 samples",
+        "whisper_vad_detect_speech_no_reset: n_chunks: 1",
+        "whisper_vad_detect_speech_no_reset: props size: 1",
+        "whisper_vad_detect_speech_no_reset: vad time = 21.29 ms processing 512 samples"
+      ]
+    },
+    "cli": {
+      "exit_code": 0,
+      "stdout_tail": [
+        "  [3] * Alder Lake PCH-P High Definition Audio Controller Speaker",
+        "  [4]   GA106 High Definition Audio Controller Sayısal Stereo (HDMI)",
+        "=== CLI E2E: tts (EN & TR) ===",
+        "[Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)] Synthesized 2.73s (120530 samples @ 44100 Hz)",
+        "Saved: /home/tahsincr/Masaüstü/local-voice-runtime/data/audio/cli_en.wav",
+        "[Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)] Synthesized 2.10s (92741 samples @ 44100 Hz)",
+        "Saved: /home/tahsincr/Masaüstü/local-voice-runtime/data/audio/cli_tr.wav",
+        "=== CLI E2E: vad ===",
+        "speech=true (samples=89602, duration=5.60s)",
+        "=== CLI E2E: denoise ===",
+        "Denoised 5.60s -> /home/tahsincr/Masaüstü/local-voice-runtime/data/audio/cli_denoised_en.wav",
+        "=== CLI E2E: stt (EN & TR with JSON) ===",
+        "{\"backend\":\"Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)\",\"language\":\"en\",\"text\":\" Assist Foxflow is an offline real-time voice runtime with hardware acceleration.\"}",
+        "{\"backend\":\"Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)\",\"language\":\"tr\",\"text\":\" Merhaba, ben Yerel Sesli Asistan Altyapısı AssistVox Flow. Bugün hava çok güzel.\"}",
+        "CLI E2E PASSED."
+      ],
+      "stderr_tail": [
+        "whisper_backend_init_gpu: device 1: Vulkan1 (type: 1)",
+        "whisper_backend_init_gpu: found GPU device 1: Vulkan1 (type: 1, cnt: 1)",
+        "whisper_backend_init_gpu: using Vulkan1 backend",
+        "whisper_init_state: kv self size  =   10.49 MB",
+        "whisper_init_state: kv cross size =   31.46 MB",
+        "whisper_init_state: kv pad  size  =    7.86 MB",
+        "whisper_init_state: compute buffer (conv)   =   37.95 MB",
+        "whisper_init_state: compute buffer (encode) =   55.61 MB",
+        "whisper_init_state: compute buffer (cross)  =   40.25 MB",
+        "whisper_init_state: compute buffer (decode) =  100.30 MB"
+      ]
+    }
+  }
+}

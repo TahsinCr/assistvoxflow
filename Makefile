@@ -29,7 +29,7 @@ CMAKE_COMMON_FLAGS := \
 	-DAVF_ENABLE_TESTS=ON
 
 .PHONY: help all build shared static cpu debug cli node \
-        test test-python test-node validate install \
+        test test-python test-node validate download-models e2e install \
         check-updates clean distclean
 
 help: ## Show available build, test, and maintenance targets
@@ -78,6 +78,15 @@ test-node: ## Run Node.js / TypeScript N-API binding tests
 
 validate: ## Run full end-to-end validation (build + CTest + Python + Node.js)
 	./tools/validation/run_all.sh
+
+download-models: ## Download shared real models into data/models/ (PROFILE=full|quick)
+	python3 tools/models/download.py --profile $(or $(PROFILE),full)
+
+e2e: ## Run full real-model E2E & benchmark suite (Python + Node.js + CLI) and archive report
+	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
+		python3 tools/e2e/run_e2e.py
+	env -u VK_LOADER_DRIVERS_DISABLE node tools/e2e/run_e2e.mjs
+	env -u VK_LOADER_DRIVERS_DISABLE bash tools/e2e/run_cli_e2e.sh
 
 install: ## Install AssistVoxFlow headers, libraries, CMake config, and CLI to $(PREFIX)
 	cmake --install $(BUILD_DIR) --prefix $(PREFIX)

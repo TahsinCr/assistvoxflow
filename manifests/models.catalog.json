@@ -96,7 +96,7 @@
       "name": "supertonic-3",
       "quant": "q8_0",
       "filename": "supertonic-3-q8_0.gguf",
-      "url": "https://huggingface.co/tetherto/qvac-supertonic-3-gguf/resolve/main/supertonic-3-q8_0.gguf",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Supertonic-3-GGUF/supertonic-3-q8_0.gguf",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
       "sha256": null
@@ -106,7 +106,7 @@
       "name": "supertonic-3",
       "quant": "f16",
       "filename": "supertonic-3-f16.gguf",
-      "url": "https://huggingface.co/tetherto/qvac-supertonic-3-gguf/resolve/main/supertonic-3-f16.gguf",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/main/Supertonic-3-GGUF/supertonic-3-f16.gguf",
       "min_vram_mb": 1024,
       "min_ram_mb": 2048,
       "sha256": null
@@ -116,7 +116,7 @@
       "name": "gtcrn-streaming",
       "quant": "f32",
       "filename": "gtcrn_streaming.safetensors",
-      "url": "https://huggingface.co/0xShug0/gtcrn-streaming/resolve/main/gtcrn_streaming.safetensors",
+      "url": "https://github.com/0xShug0/audio.cpp/raw/main/assets/framework/audio_utilities/gtcrn/gtcrn_streaming.safetensors",
       "min_vram_mb": 0,
       "min_ram_mb": 128,
       "sha256": null
