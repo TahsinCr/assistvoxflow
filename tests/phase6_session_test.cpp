@@ -1,0 +1,70 @@
+#include "assistvoxflow/assistvoxflow.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#define AVF_CHECK(cond)                                                               \
+    do {                                                                              \
+        if (!(cond)) {                                                                \
+            std::fprintf(stderr, "FAIL (%s:%d): %s\n", __FILE__, __LINE__, #cond);    \
+            std::exit(1);                                                             \
+        }                                                                             \
+    } while (0)
+
+int main() {
+    // 1. C++17 RAII wrapper capabilities & device discovery
+    const auto caps = avf::capabilities();
+    AVF_CHECK(caps.stt_enabled && caps.tts_enabled && caps.vad_enabled);
+    const auto devs = avf::list_devices();
+    AVF_CHECK(!devs.empty());
+
+    // 2. Layer 2 Session (Headless PCM injection + AEC3 + AGC2 + Silero VAD)
+    avf_session_config_t scfg = avf_session_config_default();
+    scfg.vad.model_path = AVF_SILERO_TEST_MODEL;
+    scfg.enable_audio_io = false; // deterministic headless test
+    scfg.end_silence_ms = 250;
+
+    int speech_starts = 0;
+    int speech_ends = 0;
+    struct State { int * starts; int * ends; } state{ &speech_starts, &speech_ends };
+    scfg.user_data = &state;
+    scfg.on_speech_state = [](bool speaking, void * ud) {
+        auto * st = static_cast<State *>(ud);
+        if (speaking) (*st->starts)++;
+        else (*st->ends)++;
+    };
+
+    avf::Session session(scfg);
+    session.start();
+    AVF_CHECK(session.is_running());
+
+    // Feed 600 ms speech-like harmonics + 400 ms silence @ 16 kHz in 10 ms chunks
+    std::vector<float> speech_chunk(160);
+    for (int f = 0; f < 60; ++f) {
+        for (size_t i = 0; i < 160; ++i) {
+            const float t = static_cast<float>(static_cast<size_t>(f) * 160 + i) / 16000.0f;
+            speech_chunk[i] = 0.5f * std::sin(2.0f * 3.14159265f * 200.0f * t) +
+                              0.25f * std::sin(2.0f * 3.14159265f * 450.0f * t) +
+                              0.15f * std::sin(2.0f * 3.14159265f * 1200.0f * t);
+        }
+        session.push_capture_pcm(speech_chunk.data(), speech_chunk.size());
+    }
+    std::vector<float> silence_chunk(160, 0.0f);
+    for (int f = 0; f < 40; ++f) {
+        session.push_capture_pcm(silence_chunk.data(), silence_chunk.size());
+    }
+
+    session.stop();
+    AVF_CHECK(!session.is_running());
+    std::printf("Session VAD events: starts=%d ends=%d\n", speech_starts, speech_ends);
+    AVF_CHECK(speech_starts >= 1 && speech_ends >= 1);
+
+    // 3. Also test avf_denoiser_process_pcm symbol linkage & validation
+    size_t written = 0;
+    AVF_CHECK(avf_denoiser_process_pcm(nullptr, nullptr, 0, nullptr, 0, &written) == AVF_ERR_INVALID_ARG);
+
+    std::printf("Phase 6 Session + C++17 RAII wrapper tests PASSED.\n");
+    return 0;
+}

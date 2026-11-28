@@ -1,0 +1,457 @@
+#include "assistvoxflow/assistvoxflow.h"
+#include "core/avf_error.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+struct avf_session {
+    avf_session_config_t cfg{};
+
+    avf_stt_t * stt = nullptr;
+    avf_stt_stream_t * stt_stream = nullptr;
+    avf_tts_t * tts = nullptr;
+    avf_vad_t * vad = nullptr;
+    avf_denoiser_t * denoiser = nullptr;
+    avf_audio_proc_t * audio_proc = nullptr;
+    avf_audio_stream_t * audio_stream = nullptr;
+    avf_resampler_t * tts_resampler = nullptr;
+    int32_t tts_resampler_in_sr = 0;
+
+    std::atomic<bool> running{false};
+    std::atomic<bool> tts_speaking{false};
+    std::thread worker;
+    std::mutex proc_mutex;
+    std::mutex tts_mutex;
+
+    // 10 ms frame / VAD segmentation state (16 kHz)
+    static constexpr size_t kFrame10ms = 160;
+    static constexpr size_t kVadWindow = 512; // Silero VAD native 32 ms window @ 16 kHz
+    std::vector<float> capture_fifo;
+    std::vector<float> vad_fifo;
+    std::vector<float> stt_fifo;
+    std::deque<float> pre_roll_ring;
+    std::vector<float> utterance_buf;
+    std::vector<float> denoise_scratch;
+    bool in_speech = false;
+    int32_t silence_ms = 0;
+    int32_t speech_ms = 0;
+
+    void process_10ms_frame(const float * frame_16k) {
+        std::array<float, kFrame10ms> clean_frame{};
+        const float * cur = frame_16k;
+
+        if (audio_proc) {
+            if (avf_audio_proc_process_capture(audio_proc, cur, kFrame10ms, clean_frame.data()) == AVF_OK) {
+                cur = clean_frame.data();
+            }
+        }
+
+        const float * denoised_pcm = nullptr;
+        size_t denoised_n = 0;
+
+        if (denoiser && cfg.denoise_mode != AVF_DENOISE_OFF) {
+            denoise_scratch.resize(kFrame10ms + 256);
+            size_t written = 0;
+            if (avf_denoiser_process_pcm(denoiser, cur, kFrame10ms,
+                                         denoise_scratch.data(), denoise_scratch.size(), &written) == AVF_OK) {
+                denoised_pcm = denoise_scratch.data();
+                denoised_n = written;
+            }
+        }
+
+        const bool use_denoise_for_vad =
+            denoiser && (cfg.denoise_mode == AVF_DENOISE_VAD_ONLY || cfg.denoise_mode == AVF_DENOISE_FULL);
+        const bool use_denoise_for_stt =
+            denoiser && (cfg.denoise_mode == AVF_DENOISE_STT_ONLY || cfg.denoise_mode == AVF_DENOISE_FULL);
+
+        if (use_denoise_for_vad) {
+            if (denoised_n > 0) vad_fifo.insert(vad_fifo.end(), denoised_pcm, denoised_pcm + denoised_n);
+        } else {
+            vad_fifo.insert(vad_fifo.end(), cur, cur + kFrame10ms);
+        }
+
+        if (use_denoise_for_stt) {
+            if (denoised_n > 0) stt_fifo.insert(stt_fifo.end(), denoised_pcm, denoised_pcm + denoised_n);
+        } else {
+            stt_fifo.insert(stt_fifo.end(), cur, cur + kFrame10ms);
+        }
+
+        while (vad_fifo.size() >= kVadWindow) {
+            const size_t eval_n = kVadWindow;
+            const float * vad_in = vad_fifo.data();
+            const size_t stt_take = std::min(stt_fifo.size(), eval_n);
+            const float * stt_in = stt_take > 0 ? stt_fifo.data() : vad_in;
+
+            bool is_speech = true;
+            if (vad) {
+                if (avf_vad_detect(vad, vad_in, eval_n, &is_speech) != AVF_OK) {
+                    is_speech = false;
+                }
+            }
+
+            if (cfg.enable_barge_in && is_speech && tts_speaking.load(std::memory_order_acquire)) {
+                avf_session_interrupt(this);
+            }
+
+            const int32_t step_ms = static_cast<int32_t>((eval_n * 1000) / 16000);
+            const size_t max_pre_roll = static_cast<size_t>((cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16);
+
+            if (is_speech) {
+                if (!in_speech) {
+                    in_speech = true;
+                    silence_ms = 0;
+                    speech_ms = 0;
+                    utterance_buf.assign(pre_roll_ring.begin(), pre_roll_ring.end());
+                    if (stt_stream && !utterance_buf.empty()) {
+                        avf_stt_stream_push_pcm(stt_stream, utterance_buf.data(), utterance_buf.size());
+                    }
+                    if (cfg.on_speech_state) cfg.on_speech_state(true, cfg.user_data);
+                }
+                utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
+                if (stt_stream && stt_take > 0) {
+                    avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take);
+                }
+                speech_ms += step_ms;
+                silence_ms = 0;
+            } else {
+                if (in_speech) {
+                    utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
+                    if (stt_stream && stt_take > 0) {
+                        avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take);
+                    }
+                    silence_ms += step_ms;
+                } else {
+                    for (size_t i = 0; i < stt_take; ++i) {
+                        pre_roll_ring.push_back(stt_in[i]);
+                    }
+                    while (pre_roll_ring.size() > max_pre_roll) {
+                        pre_roll_ring.pop_front();
+                    }
+                }
+            }
+            vad_fifo.erase(vad_fifo.begin(), vad_fifo.begin() + static_cast<std::ptrdiff_t>(kVadWindow));
+            if (stt_take > 0) {
+                stt_fifo.erase(stt_fifo.begin(), stt_fifo.begin() + static_cast<std::ptrdiff_t>(stt_take));
+            }
+
+            const bool end_by_silence = in_speech && (silence_ms >= cfg.end_silence_ms);
+            const bool end_by_max_len = in_speech && (speech_ms >= cfg.max_utterance_ms);
+            if (end_by_silence || end_by_max_len) {
+                in_speech = false;
+                silence_ms = 0;
+                speech_ms = 0;
+                if (cfg.on_speech_state) cfg.on_speech_state(false, cfg.user_data);
+
+                if (stt_stream) {
+                    avf_stt_result_t res{};
+                    const avf_status_t st = avf_stt_stream_flush(stt_stream, &res);
+                    if (st == AVF_OK && cfg.on_utterance) {
+                        cfg.on_utterance(&res, utterance_buf.data(), utterance_buf.size(), cfg.user_data);
+                    }
+                    avf_stt_result_free(&res);
+                } else if (stt && !utterance_buf.empty()) {
+                    avf_stt_result_t res{};
+                    const avf_status_t st = avf_stt_transcribe_pcm(
+                        stt, utterance_buf.data(), utterance_buf.size(), &res);
+                    if (st == AVF_OK) {
+                        if (cfg.on_utterance) {
+                            cfg.on_utterance(&res, utterance_buf.data(), utterance_buf.size(), cfg.user_data);
+                        }
+                        avf_stt_result_free(&res);
+                    } else if (cfg.on_error) {
+                        cfg.on_error(st, avf_last_error(), cfg.user_data);
+                    }
+                }
+                utterance_buf.clear();
+                if (vad) avf_vad_reset(vad);
+            }
+        }
+    }
+};
+
+static void avf_session_tts_chunk_cb(const float * samples,
+                                     size_t n_samples,
+                                     int32_t sample_rate,
+                                     int32_t /*chunk_index*/,
+                                     bool /*is_last*/,
+                                     void * user_data) {
+    auto * s = static_cast<avf_session *>(user_data);
+    if (!s || !samples || n_samples == 0) return;
+
+    const float * pb_samples = samples;
+    size_t pb_frames = n_samples;
+    std::vector<float> resampled_pb;
+
+    const int32_t target_sr = s->cfg.audio_stream.playback_sample_rate > 0
+                                  ? s->cfg.audio_stream.playback_sample_rate
+                                  : sample_rate;
+
+    if (sample_rate != target_sr) {
+        if (!s->tts_resampler || s->tts_resampler_in_sr != sample_rate) {
+            if (s->tts_resampler) avf_resampler_free(s->tts_resampler);
+            avf_resampler_config_t rcfg = avf_resampler_config_default();
+            rcfg.in_sample_rate = sample_rate;
+            rcfg.out_sample_rate = target_sr;
+            rcfg.in_channels = 1;
+            rcfg.out_channels = 1;
+            rcfg.quality = s->cfg.audio_stream.resample_quality;
+            if (avf_resampler_create(&rcfg, &s->tts_resampler) == AVF_OK) {
+                s->tts_resampler_in_sr = sample_rate;
+            }
+        }
+        if (s->tts_resampler) {
+            const size_t cap = (n_samples * static_cast<size_t>(target_sr)) / static_cast<size_t>(sample_rate) + 256;
+            resampled_pb.resize(cap);
+            size_t written = 0;
+            if (avf_resampler_process(s->tts_resampler, samples, n_samples,
+                                      resampled_pb.data(), cap, &written) == AVF_OK) {
+                pb_samples = resampled_pb.data();
+                pb_frames = written;
+            }
+        }
+    }
+
+    if (s->audio_stream) {
+        size_t offset = 0;
+        while (offset < pb_frames && s->tts_speaking.load(std::memory_order_acquire)) {
+            size_t written = 0;
+            avf_audio_stream_write_playback(s->audio_stream, pb_samples + offset, pb_frames - offset, &written);
+            offset += written;
+            if (offset < pb_frames) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+    }
+
+    // Feed 16 kHz reference into WebRTC AEC3 so speaker playback is cancelled in mic capture.
+    if (s->audio_proc) {
+        std::vector<float> ref_16k;
+        const float * ref_ptr = samples;
+        size_t ref_len = n_samples;
+        if (sample_rate != 16000) {
+            avf_resampler_config_t rcfg = avf_resampler_config_default();
+            rcfg.in_sample_rate = sample_rate;
+            rcfg.out_sample_rate = 16000;
+            rcfg.in_channels = 1;
+            rcfg.out_channels = 1;
+            avf_resampler_t * ref_r = nullptr;
+            if (avf_resampler_create(&rcfg, &ref_r) == AVF_OK) {
+                const size_t cap = (n_samples * 16000) / static_cast<size_t>(sample_rate) + 128;
+                ref_16k.resize(cap);
+                size_t written = 0;
+                if (avf_resampler_process(ref_r, samples, n_samples, ref_16k.data(), cap, &written) == AVF_OK) {
+                    ref_ptr = ref_16k.data();
+                    ref_len = written;
+                }
+                avf_resampler_free(ref_r);
+            }
+        }
+        std::lock_guard<std::mutex> lk(s->proc_mutex);
+        for (size_t off = 0; off + avf_session::kFrame10ms <= ref_len; off += avf_session::kFrame10ms) {
+            avf_audio_proc_analyze_render(s->audio_proc, ref_ptr + off, avf_session::kFrame10ms);
+        }
+    }
+}
+
+extern "C" {
+
+avf_session_config_t avf_session_config_default(void) {
+    avf_session_config_t cfg{};
+    cfg.struct_size = sizeof(avf_session_config_t);
+    cfg.stt = avf_stt_config_default();
+    cfg.stt_stream = avf_stt_stream_config_default();
+    cfg.tts = avf_tts_config_default();
+    cfg.vad = avf_vad_config_default();
+    cfg.denoiser = avf_denoiser_config_default();
+    cfg.audio_proc = avf_audio_proc_config_default();
+    cfg.audio_stream = avf_audio_stream_config_default();
+
+    cfg.enable_stt = true;
+    cfg.enable_tts = true;
+    cfg.enable_vad = true;
+    cfg.enable_denoiser = true;
+    cfg.enable_audio_proc = true;
+    cfg.enable_audio_io = true;
+    cfg.enable_barge_in = true;
+    cfg.stt_stream_mode = AVF_STT_STREAM_NONE;
+    cfg.denoise_mode = AVF_DENOISE_OFF;
+
+    cfg.end_silence_ms = 450;
+    cfg.max_utterance_ms = 15000;
+    cfg.pre_roll_ms = 200;
+    return cfg;
+}
+
+avf_status_t avf_session_create(const avf_session_config_t * config,
+                                avf_session_t ** out_session) {
+    if (!config || !out_session || config->struct_size < sizeof(avf_session_config_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_session_config_t");
+    }
+    *out_session = nullptr;
+    assistvoxflow::core::clear_last_error();
+
+    auto * s = new avf_session();
+    s->cfg = *config;
+
+    avf_status_t st = AVF_OK;
+    if (s->cfg.enable_stt && s->cfg.stt.model_path && s->cfg.stt.model_path[0]) {
+        st = avf_stt_create(&s->cfg.stt, &s->stt);
+        if (st != AVF_OK) { avf_session_free(s); return st; }
+
+        const avf_stt_stream_mode_t smode =
+            (s->cfg.stt_stream_mode != AVF_STT_STREAM_NONE)
+                ? s->cfg.stt_stream_mode
+                : (s->cfg.on_partial_transcript ? AVF_STT_STREAM_AUTO : AVF_STT_STREAM_NONE);
+        if (smode != AVF_STT_STREAM_NONE) {
+            avf_stt_stream_config_t sc = s->cfg.stt_stream;
+            sc.mode = smode;
+            if (!sc.on_transcript) sc.on_transcript = s->cfg.on_partial_transcript;
+            if (!sc.user_data) sc.user_data = s->cfg.user_data;
+            st = avf_stt_stream_create(s->stt, &sc, &s->stt_stream);
+            if (st != AVF_OK) { avf_session_free(s); return st; }
+        }
+    }
+    if (s->cfg.enable_tts && s->cfg.tts.model_path && s->cfg.tts.model_path[0]) {
+        st = avf_tts_create(&s->cfg.tts, &s->tts);
+        if (st != AVF_OK) { avf_session_free(s); return st; }
+    }
+    if (s->cfg.enable_vad && s->cfg.vad.model_path && s->cfg.vad.model_path[0]) {
+        st = avf_vad_create(&s->cfg.vad, &s->vad);
+        if (st != AVF_OK) { avf_session_free(s); return st; }
+    }
+    if (s->cfg.enable_denoiser && s->cfg.denoiser.model_path && s->cfg.denoiser.model_path[0]) {
+        st = avf_denoiser_create(&s->cfg.denoiser, &s->denoiser);
+        if (st != AVF_OK) { avf_session_free(s); return st; }
+        if (s->cfg.denoise_mode == AVF_DENOISE_OFF) {
+            s->cfg.denoise_mode = AVF_DENOISE_FULL;
+        }
+    }
+    if (s->cfg.enable_audio_proc) {
+        st = avf_audio_proc_create(&s->cfg.audio_proc, &s->audio_proc);
+        if (st == AVF_ERR_DISABLED_FEATURE) {
+            s->audio_proc = nullptr; // optional if compiled OFF
+        } else if (st != AVF_OK) {
+            avf_session_free(s);
+            return st;
+        }
+    }
+    if (s->cfg.enable_audio_io) {
+        avf_audio_stream_config_t scfg = s->cfg.audio_stream;
+        if (!s->tts && scfg.mode == AVF_AUDIO_DUPLEX) {
+            scfg.mode = AVF_AUDIO_CAPTURE;
+        }
+        st = avf_audio_stream_create(&scfg, &s->audio_stream);
+        if (st == AVF_ERR_DISABLED_FEATURE) {
+            s->audio_stream = nullptr;
+        } else if (st != AVF_OK) {
+            avf_session_free(s);
+            return st;
+        }
+    }
+
+    assistvoxflow::core::clear_last_error();
+    *out_session = s;
+    return AVF_OK;
+}
+
+void avf_session_free(avf_session_t * session) {
+    if (!session) return;
+    avf_session_stop(session);
+    if (session->tts_resampler) avf_resampler_free(session->tts_resampler);
+    if (session->audio_stream) avf_audio_stream_free(session->audio_stream);
+    if (session->audio_proc) avf_audio_proc_free(session->audio_proc);
+    if (session->denoiser) avf_denoiser_free(session->denoiser);
+    if (session->vad) avf_vad_free(session->vad);
+    if (session->tts) avf_tts_free(session->tts);
+    if (session->stt_stream) avf_stt_stream_free(session->stt_stream);
+    if (session->stt) avf_stt_free(session->stt);
+    delete session;
+}
+
+avf_status_t avf_session_start(avf_session_t * session) {
+    if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
+    if (session->running.load(std::memory_order_acquire)) return AVF_OK;
+
+    if (session->audio_stream) {
+        const avf_status_t st = avf_audio_stream_start(session->audio_stream);
+        if (st != AVF_OK) return st;
+    }
+
+    session->running.store(true, std::memory_order_release);
+    if (session->audio_stream) {
+        session->worker = std::thread([session]() {
+            std::vector<float> chunk(1600);
+            while (session->running.load(std::memory_order_acquire)) {
+                size_t read_frames = 0;
+                if (avf_audio_stream_read_capture(session->audio_stream,
+                                                  chunk.data(), chunk.size(), &read_frames) == AVF_OK &&
+                    read_frames > 0) {
+                    avf_session_push_capture_pcm(session, chunk.data(), read_frames);
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+        });
+    }
+    return AVF_OK;
+}
+
+avf_status_t avf_session_stop(avf_session_t * session) {
+    if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
+    if (!session->running.exchange(false, std::memory_order_acq_rel)) return AVF_OK;
+    if (session->worker.joinable()) session->worker.join();
+    if (session->audio_stream) avf_audio_stream_stop(session->audio_stream);
+    return AVF_OK;
+}
+
+bool avf_session_is_running(const avf_session_t * session) {
+    return session && session->running.load(std::memory_order_acquire);
+}
+
+avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) {
+    if (!session || !text) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session or text");
+    if (!session->tts) return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "TTS not configured in session");
+
+    std::lock_guard<std::mutex> lk(session->tts_mutex);
+    session->tts_speaking.store(true, std::memory_order_release);
+    const avf_status_t st = avf_tts_synthesize_stream(
+        session->tts, text, avf_session_tts_chunk_cb, session);
+    session->tts_speaking.store(false, std::memory_order_release);
+    return st;
+}
+
+void avf_session_interrupt(avf_session_t * session) {
+    if (!session) return;
+    session->tts_speaking.store(false, std::memory_order_release);
+    if (session->tts) avf_tts_cancel(session->tts);
+    if (session->audio_stream) avf_audio_stream_clear_playback(session->audio_stream);
+}
+
+avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
+                                          const float * samples_16k_f32,
+                                          size_t n_samples) {
+    if (!session || (!samples_16k_f32 && n_samples > 0)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session or PCM");
+    }
+    std::lock_guard<std::mutex> lk(session->proc_mutex);
+    session->capture_fifo.insert(session->capture_fifo.end(), samples_16k_f32, samples_16k_f32 + n_samples);
+
+    size_t offset = 0;
+    while (session->capture_fifo.size() - offset >= avf_session::kFrame10ms) {
+        session->process_10ms_frame(session->capture_fifo.data() + offset);
+        offset += avf_session::kFrame10ms;
+    }
+    if (offset > 0) {
+        session->capture_fifo.erase(session->capture_fifo.begin(),
+                                    session->capture_fifo.begin() + static_cast<std::ptrdiff_t>(offset));
+    }
+    return AVF_OK;
+}
+
+} // extern "C"

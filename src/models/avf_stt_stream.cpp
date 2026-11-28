@@ -1,0 +1,296 @@
+#include "assistvoxflow/assistvoxflow.h"
+#include "backend/avf_device_policy.hpp"
+#include "core/avf_error.hpp"
+#include "models/avf_stt_internal.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct WordSpan {
+    std::string word;
+    int64_t t1_ms = 0;
+};
+
+std::vector<WordSpan> split_words(const std::string & text, int64_t fallback_t1_ms) {
+    std::vector<WordSpan> out;
+    std::istringstream iss(text);
+    std::string w;
+    while (iss >> w) {
+        out.push_back({w, fallback_t1_ms});
+    }
+    return out;
+}
+
+std::string join_words(const std::vector<WordSpan> & words, size_t start, size_t end) {
+    std::string s;
+    for (size_t i = start; i < end && i < words.size(); ++i) {
+        if (!s.empty()) s += ' ';
+        s += words[i].word;
+    }
+    return s;
+}
+
+avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_step_ms) {
+    const std::string backend = avf_stt_active_backend(stt);
+    if (backend == "CPU" || backend.empty()) {
+        if (out_step_ms <= 0) out_step_ms = 600;
+        return AVF_STT_STREAM_LOCAL_AGREEMENT;
+    }
+    const auto devs = assistvoxflow::backend::enumerate_devices();
+    for (const auto & d : devs) {
+        if (backend == d.name) {
+            if (d.type == AVF_DEVICE_GPU || d.type == AVF_DEVICE_NPU) {
+                if (out_step_ms <= 0) out_step_ms = 400;
+                return AVF_STT_STREAM_ALIGN_ATT;
+            }
+            // iGPU: avoid cross-attention readback overhead over shared system RAM
+            if (out_step_ms <= 0) out_step_ms = 500;
+            return AVF_STT_STREAM_LOCAL_AGREEMENT;
+        }
+    }
+    if (out_step_ms <= 0) out_step_ms = 400;
+    return AVF_STT_STREAM_ALIGN_ATT;
+}
+
+char * dup_cstr(const std::string & s) {
+    char * p = static_cast<char *>(std::malloc(s.size() + 1));
+    if (p) std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
+}
+
+} // namespace
+
+struct avf_stt_stream {
+    avf_stt_t * stt = nullptr;
+    avf_stt_stream_mode_t active_mode = AVF_STT_STREAM_LOCAL_AGREEMENT;
+    int32_t step_ms = 500;
+    int32_t max_window_ms = 15000;
+    int32_t align_att_tail_frames = 20; // 200 ms
+    avf_stt_stream_callback_t on_transcript = nullptr;
+    void * user_data = nullptr;
+
+    std::vector<float> audio_window;
+    size_t samples_since_last_step = 0;
+    std::vector<WordSpan> prev_words;
+    std::string confirmed_text;
+    std::string last_partial;
+
+    void run_step(bool is_final) {
+        if (!stt || !stt->ctx || audio_window.empty()) return;
+
+        struct whisper_full_params wparams = whisper_full_default_params(
+            stt->beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+        wparams.print_progress = false;
+        wparams.print_special = false;
+        wparams.print_realtime = false;
+        wparams.print_timestamps = false;
+        wparams.translate = stt->translate;
+        wparams.n_threads = stt->threads;
+        wparams.temperature = stt->temperature;
+        wparams.suppress_blank = stt->suppress_blank;
+        if (stt->beam_size > 1) wparams.beam_search.beam_size = stt->beam_size;
+        const std::string prompt = !confirmed_text.empty() ? confirmed_text : stt->initial_prompt;
+        if (!prompt.empty()) wparams.initial_prompt = prompt.c_str();
+        wparams.language = (stt->language == "auto") ? "auto" : stt->language.c_str();
+        wparams.detect_language = false;
+
+        if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+            wparams.token_timestamps = true;
+        }
+
+        if (whisper_full(stt->ctx, wparams, audio_window.data(),
+                         static_cast<int>(audio_window.size())) != 0) {
+            return;
+        }
+
+        const int n_seg = whisper_full_n_segments(stt->ctx);
+        std::string hyp_text;
+        int64_t commit_audio_ms = 0;
+        std::string newly_committed;
+        std::string trailing_partial;
+
+        if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+            // AlignAtt: commit tokens whose DTW acoustic alignment is safely
+            // before the audio tail margin (total_10ms_frames - tail_frames).
+            const int64_t total_frames = static_cast<int64_t>((audio_window.size() * 100) / 16000);
+            const int64_t cutoff_frame = total_frames - align_att_tail_frames;
+
+            for (int s = 0; s < n_seg; ++s) {
+                const int n_tok = whisper_full_n_tokens(stt->ctx, s);
+                for (int t = 0; t < n_tok; ++t) {
+                    const whisper_token_data td = whisper_full_get_token_data(stt->ctx, s, t);
+                    if (td.id >= whisper_token_eot(stt->ctx)) continue;
+                    const char * tok_str = whisper_full_get_token_text(stt->ctx, s, t);
+                    if (!tok_str) continue;
+                    const int64_t tok_frame = (td.t_dtw > 0) ? td.t_dtw : td.t1;
+                    if (tok_frame > 0 && tok_frame <= cutoff_frame && trailing_partial.empty()) {
+                        newly_committed += tok_str;
+                        commit_audio_ms = tok_frame * 10;
+                    } else {
+                        trailing_partial += tok_str;
+                    }
+                }
+            }
+        } else {
+            // LocalAgreement-2: longest common word prefix between consecutive steps
+            for (int s = 0; s < n_seg; ++s) {
+                const char * stxt = whisper_full_get_segment_text(stt->ctx, s);
+                if (stxt) hyp_text += stxt;
+            }
+            const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
+            auto cur_words = split_words(hyp_text, window_ms);
+            if (is_final) {
+                newly_committed = hyp_text;
+                prev_words.clear();
+            } else {
+                size_t lcp = 0;
+                while (lcp < prev_words.size() && lcp < cur_words.size() &&
+                       prev_words[lcp].word == cur_words[lcp].word) {
+                    ++lcp;
+                }
+                if (lcp > 0) {
+                    newly_committed = join_words(cur_words, 0, lcp);
+                    commit_audio_ms = (window_ms * static_cast<int64_t>(lcp)) /
+                                      static_cast<int64_t>(std::max<size_t>(1, cur_words.size()));
+                }
+                trailing_partial = join_words(cur_words, lcp, cur_words.size());
+                prev_words = std::move(cur_words);
+            }
+        }
+
+        if (!newly_committed.empty()) {
+            if (!confirmed_text.empty() && newly_committed.front() != ' ') confirmed_text += ' ';
+            confirmed_text += newly_committed;
+        }
+        last_partial = trailing_partial;
+
+        // Trim committed audio prefix when window exceeds half max_window_ms
+        const size_t max_samples = static_cast<size_t>(max_window_ms) * 16;
+        if (!is_final && commit_audio_ms > 500 && audio_window.size() > max_samples / 2) {
+            const size_t trim_samples = std::min(
+                audio_window.size() - 1600,
+                static_cast<size_t>(commit_audio_ms) * 16);
+            audio_window.erase(audio_window.begin(),
+                               audio_window.begin() + static_cast<std::ptrdiff_t>(trim_samples));
+            prev_words.clear();
+        } else if (audio_window.size() > max_samples) {
+            const size_t excess = audio_window.size() - max_samples;
+            audio_window.erase(audio_window.begin(),
+                               audio_window.begin() + static_cast<std::ptrdiff_t>(excess));
+        }
+
+        if (on_transcript) {
+            on_transcript(confirmed_text.c_str(), last_partial.c_str(), is_final, user_data);
+        }
+    }
+};
+
+extern "C" {
+
+avf_stt_stream_config_t avf_stt_stream_config_default(void) {
+    avf_stt_stream_config_t cfg{};
+    cfg.struct_size = sizeof(avf_stt_stream_config_t);
+    cfg.mode = AVF_STT_STREAM_AUTO;
+    cfg.step_ms = 0; // auto based on hardware
+    cfg.max_window_ms = 15000;
+    cfg.align_att_tail_frames = 20;
+    cfg.on_transcript = nullptr;
+    cfg.user_data = nullptr;
+    return cfg;
+}
+
+avf_status_t avf_stt_stream_create(avf_stt_t * stt,
+                                   const avf_stt_stream_config_t * config,
+                                   avf_stt_stream_t ** out_stream) {
+    if (!stt || !config || !out_stream || config->struct_size < sizeof(avf_stt_stream_config_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or avf_stt_stream_config_t");
+    }
+    if (config->mode == AVF_STT_STREAM_NONE) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Cannot create stream with AVF_STT_STREAM_NONE");
+    }
+    assistvoxflow::core::clear_last_error();
+
+    auto * s = new avf_stt_stream();
+    s->stt = stt;
+    s->step_ms = config->step_ms;
+    s->max_window_ms = config->max_window_ms > 1000 ? config->max_window_ms : 15000;
+    s->align_att_tail_frames = config->align_att_tail_frames > 0 ? config->align_att_tail_frames : 20;
+    s->on_transcript = config->on_transcript;
+    s->user_data = config->user_data;
+
+    if (config->mode == AVF_STT_STREAM_AUTO) {
+        s->active_mode = resolve_auto_mode(stt, s->step_ms);
+    } else {
+        s->active_mode = config->mode;
+        if (s->step_ms <= 0) {
+            s->step_ms = (s->active_mode == AVF_STT_STREAM_ALIGN_ATT) ? 400 : 500;
+        }
+    }
+
+    *out_stream = s;
+    return AVF_OK;
+}
+
+void avf_stt_stream_free(avf_stt_stream_t * stream) {
+    delete stream;
+}
+
+void avf_stt_stream_reset(avf_stt_stream_t * stream) {
+    if (!stream) return;
+    stream->audio_window.clear();
+    stream->samples_since_last_step = 0;
+    stream->prev_words.clear();
+    stream->confirmed_text.clear();
+    stream->last_partial.clear();
+}
+
+avf_stt_stream_mode_t avf_stt_stream_active_mode(const avf_stt_stream_t * stream) {
+    return stream ? stream->active_mode : AVF_STT_STREAM_NONE;
+}
+
+avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
+                                     const float * samples_16k_f32,
+                                     size_t n_samples) {
+    if (!stream || (!samples_16k_f32 && n_samples > 0)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream or PCM");
+    }
+    if (n_samples == 0) return AVF_OK;
+
+    stream->audio_window.insert(stream->audio_window.end(),
+                                samples_16k_f32, samples_16k_f32 + n_samples);
+    stream->samples_since_last_step += n_samples;
+
+    const size_t step_samples = static_cast<size_t>(stream->step_ms) * 16;
+    if (stream->samples_since_last_step >= step_samples &&
+        stream->audio_window.size() >= 1600) {
+        stream->samples_since_last_step = 0;
+        stream->run_step(false);
+    }
+    return AVF_OK;
+}
+
+avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
+                                  avf_stt_result_t * out_final) {
+    if (!stream) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream");
+    if (!stream->audio_window.empty()) {
+        stream->run_step(true);
+    }
+    if (out_final) {
+        std::memset(out_final, 0, sizeof(*out_final));
+        out_final->text = dup_cstr(stream->confirmed_text);
+        if (stream->stt) {
+            std::snprintf(out_final->language, sizeof(out_final->language), "%s",
+                          stream->stt->language.c_str());
+        }
+    }
+    avf_stt_stream_reset(stream);
+    return AVF_OK;
+}
+
+} // extern "C"
