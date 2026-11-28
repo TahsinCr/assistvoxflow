@@ -97,8 +97,7 @@ struct avf_stt_stream {
         wparams.temperature = stt->temperature;
         wparams.suppress_blank = stt->suppress_blank;
         if (stt->beam_size > 1) wparams.beam_search.beam_size = stt->beam_size;
-        const std::string prompt = !confirmed_text.empty() ? confirmed_text : stt->initial_prompt;
-        if (!prompt.empty()) wparams.initial_prompt = prompt.c_str();
+        if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
         if (stt->language == "auto") {
             wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
         } else {
@@ -169,30 +168,18 @@ struct avf_stt_stream {
                 }
                 if (lcp > 0) {
                     newly_committed = join_words(cur_words, 0, lcp);
-                    commit_audio_ms = (window_ms * static_cast<int64_t>(lcp)) /
-                                      static_cast<int64_t>(std::max<size_t>(1, cur_words.size()));
                 }
                 trailing_partial = join_words(cur_words, lcp, cur_words.size());
                 prev_words = std::move(cur_words);
             }
         }
 
-        if (!newly_committed.empty()) {
-            if (!confirmed_text.empty() && newly_committed.front() != ' ') confirmed_text += ' ';
-            confirmed_text += newly_committed;
-        }
+        confirmed_text = newly_committed;
         last_partial = trailing_partial;
 
-        // Trim committed audio prefix immediately so confirmed words are never re-decoded
+        // Keep full utterance audio intact up to max_window_ms so we never slice mid-word
         const size_t max_samples = static_cast<size_t>(max_window_ms) * 16;
-        if (!is_final && commit_audio_ms > 200 && audio_window.size() > 3200) {
-            const size_t trim_samples = std::min(
-                audio_window.size() - 1600,
-                static_cast<size_t>(commit_audio_ms) * 16);
-            audio_window.erase(audio_window.begin(),
-                               audio_window.begin() + static_cast<std::ptrdiff_t>(trim_samples));
-            prev_words.clear();
-        } else if (audio_window.size() > max_samples) {
+        if (audio_window.size() > max_samples) {
             const size_t excess = audio_window.size() - max_samples;
             audio_window.erase(audio_window.begin(),
                                audio_window.begin() + static_cast<std::ptrdiff_t>(excess));
