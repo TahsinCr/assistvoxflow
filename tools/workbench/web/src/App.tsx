@@ -174,6 +174,7 @@ export default function App() {
   const [labRefText, setLabRefText] = useState('');
   const [labBenchModels, setLabBenchModels] = useState<string[]>([]);
   const [labBenchPresets, setLabBenchPresets] = useState<string[]>(['RAW', 'HPF+AGC2', 'HPF+GTCRN', 'HPF+AGC2+GTCRN']);
+  const [labBenchModes, setLabBenchModes] = useState<string[]>(['Normal', 'Live']);
   const [labBenchBusy, setLabBenchBusy] = useState(false);
   const [labBenchRes, setLabBenchRes] = useState<any>(null);
 
@@ -803,17 +804,22 @@ export default function App() {
   };
 
   const runAudioLabBench = async () => {
-    if (!labBlob || labBenchModels.length === 0 || labBenchPresets.length === 0) return;
+    if (!labBlob || labBenchModels.length === 0 || labBenchPresets.length === 0 || labBenchModes.length === 0) return;
     setLabBenchBusy(true);
-    addLog(`Audio Lab Benchmark started (${labBenchModels.length} models × ${labBenchPresets.length} DSP presets)...`);
+    addLog(`Audio Lab Benchmark started (${labBenchModels.length} models × ${labBenchPresets.length} DSP × ${labBenchModes.length} modes)...`);
     try {
       const fd = new FormData();
       fd.append('file', labBlob, 'lab_sample.wav');
       fd.append('models_json', JSON.stringify(labBenchModels));
       fd.append('presets_json', JSON.stringify(labBenchPresets));
+      fd.append('modes_json', JSON.stringify(labBenchModes));
       fd.append('reference_text', labRefText);
       fd.append('language', language);
       fd.append('backend', backend);
+      fd.append('stt_stream_mode', sttStreamMode);
+      fd.append('step_ms', String(stepMs));
+      fd.append('end_silence_ms', String(endSilenceMs));
+      fd.append('pre_roll_ms', String(preRollMs));
       fd.append('vad_threshold', String(vadThreshold));
       fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
       fd.append('agc2_headroom_db', String(agc2Headroom));
@@ -1873,12 +1879,38 @@ export default function App() {
                     </div>
                   </div>
 
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>3. Çalışma Modu (Normal Offline vs Live Streaming Sim):</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {['Normal', 'Live'].map((mLabel) => {
+                        const checked = labBenchModes.includes(mLabel);
+                        return (
+                          <label
+                            key={mLabel}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
+                              borderRadius: 6, border: `1px solid ${checked ? 'var(--warn)' : 'var(--border)'}`,
+                              background: checked ? 'rgba(245,158,11,0.12)' : 'var(--bg)', cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setLabBenchModes((prev) => e.target.checked ? [...prev, mLabel] : prev.filter((x) => x !== mLabel))}
+                            />
+                            <span>{mLabel === 'Normal' ? 'Normal (Offline WAV)' : 'Live (Streaming Sim)'}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <button
                     className="btn primary"
-                    disabled={!labBlob || labBenchBusy || labRecording || labBenchModels.length === 0 || labBenchPresets.length === 0}
+                    disabled={!labBlob || labBenchBusy || labRecording || labBenchModels.length === 0 || labBenchPresets.length === 0 || labBenchModes.length === 0}
                     onClick={runAudioLabBench}
                   >
-                    <Play size={13} /> {labBenchBusy ? 'Running Sequential Benchmark...' : `Run Benchmark (${labBenchModels.length} × ${labBenchPresets.length} = ${labBenchModels.length * labBenchPresets.length} tests)`}
+                    <Play size={13} /> {labBenchBusy ? 'Running Sequential Benchmark...' : `Run Benchmark (${labBenchModels.length} × ${labBenchPresets.length} × ${labBenchModes.length} = ${labBenchModels.length * labBenchPresets.length * labBenchModes.length} tests)`}
                   </button>
 
                   {labBenchRes && (
@@ -1891,6 +1923,7 @@ export default function App() {
                           <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--muted)' }}>
                             <th style={{ padding: '6px 8px' }}>#</th>
                             <th style={{ padding: '6px 8px' }}>Model</th>
+                            <th style={{ padding: '6px 8px' }}>Mod</th>
                             <th style={{ padding: '6px 8px' }}>DSP</th>
                             {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>Doğruluk</th>}
                             {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>WER / CER</th>}
@@ -1903,7 +1936,7 @@ export default function App() {
                         <tbody>
                           {(labBenchRes.results || []).map((r: any, idx: number) => (
                             <tr
-                              key={`${r.model}-${r.preset}-${idx}`}
+                              key={`${r.model}-${r.mode}-${r.preset}-${idx}`}
                               style={{
                                 borderBottom: '1px solid var(--border)',
                                 background: idx === 0 && !r.error ? 'rgba(34,197,94,0.08)' : undefined,
@@ -1911,6 +1944,7 @@ export default function App() {
                             >
                               <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>{idx + 1}</td>
                               <td style={{ padding: '6px 8px', fontWeight: idx === 0 ? 600 : 400 }}>{r.model}</td>
+                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>{r.mode}</td>
                               <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>{r.preset}</td>
                               {labBenchRes.has_reference && (
                                 <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', color: idx === 0 ? 'var(--ok)' : undefined, fontWeight: 600 }}>

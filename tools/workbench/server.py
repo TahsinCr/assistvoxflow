@@ -1810,9 +1810,14 @@ async def api_audio_lab_bench(
     file: UploadFile = File(...),
     models_json: str = Form("[]"),
     presets_json: str = Form('["RAW","HPF+AGC2+GTCRN"]'),
+    modes_json: str = Form('["Normal","Live"]'),
     reference_text: str = Form(""),
     language: str = Form("tr"),
     backend: str = Form("auto"),
+    stt_stream_mode: str = Form("auto"),
+    step_ms: int = Form(0),
+    end_silence_ms: int = Form(800),
+    pre_roll_ms: int = Form(350),
     vad_threshold: float = Form(0.5),
     agc2_fixed_gain_db: float = Form(0.0),
     agc2_headroom_db: float = Form(6.0),
@@ -1825,7 +1830,7 @@ async def api_audio_lab_bench(
     balbal_temperature: float = Form(1.0),
     balbal_blank_bias: float = Form(0.0),
 ) -> dict[str, Any]:
-    """Run sequential multi-model x multi-DSP benchmark on one WAV and rank by WER/accuracy."""
+    """Run sequential multi-model x multi-DSP x Normal/Live benchmark on one WAV and rank by WER/accuracy."""
     raw = await file.read()
     pcm_in, _ = _decode_wav_16k(raw)
     audio_sec = round(len(pcm_in) / 16000.0, 3)
@@ -1837,6 +1842,9 @@ async def api_audio_lab_bench(
     selected_presets: list[str] = [str(x) for x in json.loads(presets_json or "[]") if str(x).strip()]
     if not selected_presets:
         selected_presets = ["RAW"]
+    selected_modes: list[str] = [str(x) for x in json.loads(modes_json or "[]") if str(x).strip()]
+    if not selected_modes:
+        selected_modes = ["Normal"]
 
     temp_den: avf.Denoiser | None = None
     temp_vad: avf.VAD | None = None
@@ -1907,58 +1915,160 @@ async def api_audio_lab_bench(
 
         results: list[dict[str, Any]] = []
         has_ref = bool(reference_text.strip())
+        vad_path = _resolve_model("vad", "auto")
+        run_normal = any(m.lower() == "normal" for m in selected_modes)
+        run_live = any(m.lower() == "live" for m in selected_modes)
+
+        def _append_row(
+            model_name: str,
+            preset_name: str,
+            mode_label: str,
+            act_be: str,
+            load_ms: float,
+            stt_ms: float,
+            det_lang: str,
+            txt: str,
+            partials: int = 0,
+        ) -> None:
+            rtf = round((stt_ms / 1000.0) / max(audio_sec, 1e-6), 4)
+            row: dict[str, Any] = {
+                "model": model_name,
+                "preset": preset_name,
+                "mode": mode_label,
+                "active_backend": act_be,
+                "load_ms": load_ms,
+                "stt_ms": stt_ms,
+                "rtf": rtf,
+                "lang": det_lang,
+                "text": txt,
+                "partials": partials,
+                "error": None,
+            }
+            if has_ref:
+                m_wer = _wer_cer(reference_text, txt)
+                row.update({
+                    **m_wer,
+                    "accuracy_pct": round(max(0.0, 100.0 - m_wer["wer_pct"]), 2),
+                })
+            results.append(row)
+
         for m_name in selected_models:
             stt_path = _resolve_model("stt", m_name)
             if stt_path is None or not (stt_path.is_file() or _is_balbal_stt(stt_path)):
-                results.append({"model": m_name, "preset": "-", "error": f"Model not found: {m_name}"})
+                results.append({"model": m_name, "preset": "-", "mode": "-", "error": f"Model not found: {m_name}"})
                 continue
-            t_ld = time.perf_counter()
-            temp_stt: Any = None
-            try:
-                if _is_balbal_stt(stt_path):
-                    temp_stt = BalbalAsrEngine(model=stt_path)
-                elif _is_qwen_stt(stt_path):
-                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
-                else:
-                    temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
-                load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
-                act_be = getattr(temp_stt, "active_backend", "unknown")
 
-                for p_name in selected_presets:
-                    samples = preset_audio[p_name]
-                    t_s = time.perf_counter()
-                    if isinstance(temp_stt, BalbalAsrEngine):
-                        txt, det_lang = temp_stt.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
-                    elif isinstance(temp_stt, QwenAsrEngine):
-                        txt, det_lang = temp_stt.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
+            if run_normal:
+                t_ld = time.perf_counter()
+                temp_stt: Any = None
+                try:
+                    if _is_balbal_stt(stt_path):
+                        temp_stt = BalbalAsrEngine(model=stt_path)
+                    elif _is_qwen_stt(stt_path):
+                        temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
                     else:
-                        r = temp_stt.transcribe(samples)
-                        txt, det_lang = r.text.strip(), r.language
-                    stt_ms = round((time.perf_counter() - t_s) * 1000.0, 2)
-                    rtf = round((stt_ms / 1000.0) / max(audio_sec, 1e-6), 4)
-                    row: dict[str, Any] = {
-                        "model": stt_path.name,
-                        "preset": p_name,
-                        "active_backend": act_be,
-                        "load_ms": load_ms,
-                        "stt_ms": stt_ms,
-                        "rtf": rtf,
-                        "lang": det_lang,
-                        "text": txt,
-                        "error": None,
-                    }
-                    if has_ref:
-                        m_wer = _wer_cer(reference_text, txt)
-                        row.update({
-                            **m_wer,
-                            "accuracy_pct": round(max(0.0, 100.0 - m_wer["wer_pct"]), 2),
-                        })
-                    results.append(row)
-            except Exception as exc:
-                results.append({"model": m_name, "preset": "-", "error": str(exc)})
-            finally:
-                if temp_stt is not None:
-                    temp_stt.close()
+                        temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
+                    load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+                    act_be = getattr(temp_stt, "active_backend", "unknown")
+
+                    for p_name in selected_presets:
+                        samples = preset_audio[p_name]
+                        t_s = time.perf_counter()
+                        if isinstance(temp_stt, BalbalAsrEngine):
+                            txt, det_lang = temp_stt.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
+                        elif isinstance(temp_stt, QwenAsrEngine):
+                            txt, det_lang = temp_stt.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
+                        else:
+                            r = temp_stt.transcribe(samples)
+                            txt, det_lang = r.text.strip(), r.language
+                        stt_ms = round((time.perf_counter() - t_s) * 1000.0, 2)
+                        _append_row(stt_path.name, p_name, "Normal", act_be, load_ms, stt_ms, det_lang, txt)
+                except Exception as exc:
+                    results.append({"model": m_name, "preset": "-", "mode": "Normal", "error": str(exc)})
+                finally:
+                    if temp_stt is not None:
+                        temp_stt.close()
+
+            if run_live:
+                for p_name in selected_presets:
+                    live_sess: Any = None
+                    try:
+                        t_ld = time.perf_counter()
+                        utts: list[str] = []
+                        langs: list[str] = []
+                        part_cnt = [0]
+                        if _is_balbal_stt(stt_path) or _is_qwen_stt(stt_path):
+                            live_sess = _BufferedLiveSttSession(
+                                stt_path,
+                                vad_path,
+                                None,
+                                {
+                                    "language": language,
+                                    "backend": backend,
+                                    "denoise_mode": "off",
+                                    "agc2": False,
+                                    "high_pass_filter": False,
+                                    "vad_threshold": vad_threshold,
+                                    "step_ms": step_ms,
+                                    "end_silence_ms": end_silence_ms,
+                                    "pre_roll_ms": pre_roll_ms,
+                                    "qwen_context": qwen_context,
+                                    "qwen_max_tokens": qwen_max_tokens,
+                                    "qwen_top_p": qwen_top_p,
+                                    "qwen_ctx_size": qwen_ctx_size,
+                                    "balbal_itn": balbal_itn,
+                                    "balbal_temperature": balbal_temperature,
+                                    "balbal_blank_bias": balbal_blank_bias,
+                                },
+                            )
+                            act_be = getattr(live_sess.engine, "active_backend", "unknown")
+                        else:
+                            def _cfg_live(c: Any) -> None:
+                                c.stt_stream.step_ms = int(step_ms or 0)
+                                c.vad.threshold = float(vad_threshold or 0.5)
+                                c.pre_roll_ms = int(pre_roll_ms or 200)
+
+                            live_sess = avf.VoiceSession(
+                                stt_model=stt_path,
+                                tts_model=None,
+                                vad_model=vad_path,
+                                denoiser_model=None,
+                                language=language,
+                                backend=backend,
+                                stt_stream_mode=stt_stream_mode,
+                                denoise_mode="off",
+                                aec3=False,
+                                agc2=False,
+                                audio_io=False,
+                                end_silence_ms=end_silence_ms,
+                                configure=_cfg_live,
+                            )
+                            act_be = f"{backend} ({stt_stream_mode})"
+                        load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+                        live_sess.on_partial_transcript(lambda _t, _f: part_cnt.__setitem__(0, part_cnt[0] + 1))
+                        live_sess.on_utterance(lambda r: (utts.append(r.text.strip()), langs.append(r.language)))
+                        live_sess.start()
+
+                        samples = preset_audio[p_name]
+                        tail_pad = np.zeros(int((end_silence_ms + 300) * 16), dtype=np.float32)
+                        stream_pcm = np.concatenate([samples, tail_pad])
+                        t_s = time.perf_counter()
+                        for off in range(0, len(stream_pcm), 512):
+                            ch = stream_pcm[off : off + 512]
+                            if len(ch) < 512:
+                                pad = np.zeros(512, dtype=np.float32)
+                                pad[: len(ch)] = ch
+                                ch = pad
+                            live_sess.push_capture_pcm(ch)
+                        stt_ms = round((time.perf_counter() - t_s) * 1000.0, 2)
+                        txt = " ".join(u for u in utts if u).strip()
+                        det_lang = langs[0] if langs else language
+                        _append_row(stt_path.name, p_name, "Live", act_be, load_ms, stt_ms, det_lang, txt, partials=part_cnt[0])
+                    except Exception as exc:
+                        results.append({"model": m_name, "preset": p_name, "mode": "Live", "error": str(exc)})
+                    finally:
+                        if live_sess is not None:
+                            live_sess.close()
 
         results.sort(key=lambda r: (
             1 if r.get("error") else 0,
