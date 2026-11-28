@@ -38,11 +38,15 @@ struct avf_session {
     std::deque<float> pre_roll_ring;
     std::vector<float> utterance_buf;
     std::vector<float> denoise_scratch;
+    std::vector<float> pending_speech_buf;
     bool in_speech = false;
     int32_t silence_ms = 0;
     int32_t speech_ms = 0;
+    int32_t pending_speech_ms = 0;
+    int32_t silent_frames = 0;
     int32_t barge_in_speech_ms = 0;
     float base_vad_threshold = 0.5f;
+    std::atomic<float> last_vad_prob{0.0f};
 
     void process_10ms_frame(const float * frame_16k) {
         std::array<float, kFrame10ms> clean_frame{};
@@ -100,6 +104,7 @@ struct avf_session {
                 if (avf_vad_detect(vad, vad_in, eval_n, &is_speech) != AVF_OK) {
                     is_speech = false;
                 }
+                last_vad_prob.store(avf_vad_last_prob(vad), std::memory_order_relaxed);
             }
 
             const int32_t step_ms = static_cast<int32_t>((eval_n * 1000) / 16000);
@@ -125,23 +130,36 @@ struct avf_session {
             }
             const size_t max_pre_roll = static_cast<size_t>((cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16);
 
+            const int32_t min_speech_confirm_ms =
+                (cfg.vad.min_speech_ms > 0) ? std::min(cfg.vad.min_speech_ms, 64) : 64;
+
             if (is_speech) {
+                silent_frames = 0;
                 if (!in_speech) {
-                    in_speech = true;
-                    silence_ms = 0;
-                    speech_ms = 0;
-                    utterance_buf.assign(pre_roll_ring.begin(), pre_roll_ring.end());
-                    if (stt_stream && !utterance_buf.empty()) {
-                        avf_stt_stream_push_pcm(stt_stream, utterance_buf.data(), utterance_buf.size());
+                    pending_speech_buf.insert(pending_speech_buf.end(), stt_in, stt_in + stt_take);
+                    pending_speech_ms += step_ms;
+                    if (pending_speech_ms >= min_speech_confirm_ms) {
+                        in_speech = true;
+                        silence_ms = 0;
+                        speech_ms = pending_speech_ms;
+                        utterance_buf.assign(pre_roll_ring.begin(), pre_roll_ring.end());
+                        utterance_buf.insert(utterance_buf.end(),
+                                             pending_speech_buf.begin(), pending_speech_buf.end());
+                        pending_speech_buf.clear();
+                        pending_speech_ms = 0;
+                        if (stt_stream && !utterance_buf.empty()) {
+                            avf_stt_stream_push_pcm(stt_stream, utterance_buf.data(), utterance_buf.size());
+                        }
+                        if (cfg.on_speech_state) cfg.on_speech_state(true, cfg.user_data);
                     }
-                    if (cfg.on_speech_state) cfg.on_speech_state(true, cfg.user_data);
+                } else {
+                    utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
+                    if (stt_stream && stt_take > 0) {
+                        avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take);
+                    }
+                    speech_ms += step_ms;
+                    silence_ms = 0;
                 }
-                utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
-                if (stt_stream && stt_take > 0) {
-                    avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take);
-                }
-                speech_ms += step_ms;
-                silence_ms = 0;
             } else {
                 if (in_speech) {
                     utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
@@ -150,11 +168,22 @@ struct avf_session {
                     }
                     silence_ms += step_ms;
                 } else {
+                    if (!pending_speech_buf.empty()) {
+                        for (float s : pending_speech_buf) pre_roll_ring.push_back(s);
+                        pending_speech_buf.clear();
+                        pending_speech_ms = 0;
+                    }
                     for (size_t i = 0; i < stt_take; ++i) {
                         pre_roll_ring.push_back(stt_in[i]);
                     }
                     while (pre_roll_ring.size() > max_pre_roll) {
                         pre_roll_ring.pop_front();
+                    }
+                    ++silent_frames;
+                    // Reset Silero VAD internal state periodically during silence so detect_no_reset stays ~1ms
+                    if (vad && silent_frames >= 50) {
+                        avf_vad_reset(vad);
+                        silent_frames = 0;
                     }
                 }
             }
@@ -483,6 +512,9 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
     if (!session || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session or PCM");
     }
+    if (n_samples == 0) {
+        return AVF_OK;
+    }
     std::lock_guard<std::mutex> lk(session->proc_mutex);
     session->capture_fifo.insert(session->capture_fifo.end(), samples_16k_f32, samples_16k_f32 + n_samples);
 
@@ -496,6 +528,10 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                     session->capture_fifo.begin() + static_cast<std::ptrdiff_t>(offset));
     }
     return AVF_OK;
+}
+
+float avf_session_last_vad_prob(const avf_session_t * session) {
+    return session ? session->last_vad_prob.load(std::memory_order_relaxed) : 0.0f;
 }
 
 } // extern "C"

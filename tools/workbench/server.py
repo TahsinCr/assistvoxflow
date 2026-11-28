@@ -1307,14 +1307,33 @@ async def ws_duplex(ws: WebSocket) -> None:
         _stop_pcm_worker()
 
         def _worker() -> None:
+            last_vad_emit = 0.0
             while True:
                 item = pcm_queue.get()
                 if item is None:
                     break
+                batch = [item]
+                stop_after = False
+                while not pcm_queue.empty():
+                    try:
+                        nxt = pcm_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if nxt is None:
+                        stop_after = True
+                        break
+                    batch.append(nxt)
                 try:
-                    active_session.push_capture_pcm(item)
+                    merged = batch[0] if len(batch) == 1 else np.concatenate(batch)
+                    active_session.push_capture_pcm(merged)
+                    now = time.monotonic()
+                    if now - last_vad_emit >= 0.10:
+                        last_vad_emit = now
+                        send_evt({"type": "vad_level", "prob": round(active_session.last_vad_prob, 3)})
                 except Exception:
                     pass
+                if stop_after:
+                    break
 
         pcm_worker_thread = threading.Thread(target=_worker, daemon=True)
         pcm_worker_thread.start()

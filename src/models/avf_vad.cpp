@@ -3,11 +3,13 @@
 
 #include <whisper.h>
 #include <filesystem>
+#include <limits>
 #include <string>
 
 struct avf_vad {
     struct whisper_vad_context * vctx = nullptr;
     float threshold = 0.5f;
+    float last_prob = 0.0f;
 };
 
 extern "C" {
@@ -71,6 +73,7 @@ void avf_vad_free(avf_vad_t * vad) {
 void avf_vad_reset(avf_vad_t * vad) {
     if (vad && vad->vctx) {
         whisper_vad_reset_state(vad->vctx);
+        vad->last_prob = 0.0f;
     }
 }
 
@@ -78,6 +81,10 @@ void avf_vad_set_threshold(avf_vad_t * vad, float threshold) {
     if (vad) {
         vad->threshold = threshold;
     }
+}
+
+float avf_vad_last_prob(const avf_vad_t * vad) {
+    return vad ? vad->last_prob : 0.0f;
 }
 
 avf_status_t avf_vad_detect(avf_vad_t * vad,
@@ -88,7 +95,13 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid vad or out_is_speech");
     }
     *out_is_speech = false;
-    if (!samples_16k_f32 || n_samples == 0) {
+    if (!samples_16k_f32 && n_samples > 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM pointer is null for a non-empty input");
+    }
+    if (n_samples > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM input exceeds the maximum supported sample count");
+    }
+    if (n_samples == 0) {
         return AVF_OK;
     }
 
@@ -98,16 +111,14 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
 
     const int n_probs = whisper_vad_n_probs(vad->vctx);
     const float * probs = whisper_vad_probs(vad->vctx);
-    bool speech = false;
+    float max_prob = 0.0f;
     if (probs && n_probs > 0) {
         for (int i = 0; i < n_probs; ++i) {
-            if (probs[i] >= vad->threshold) {
-                speech = true;
-                break;
-            }
+            if (probs[i] > max_prob) max_prob = probs[i];
         }
     }
-    *out_is_speech = speech;
+    vad->last_prob = max_prob;
+    *out_is_speech = (max_prob >= vad->threshold);
     assistvoxflow::core::clear_last_error();
     return AVF_OK;
 }

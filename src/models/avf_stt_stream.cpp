@@ -39,18 +39,18 @@ std::string join_words(const std::vector<WordSpan> & words, size_t start, size_t
 avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_step_ms) {
     const std::string backend = avf_stt_active_backend(stt);
     if (backend == "CPU" || backend.empty()) {
-        if (out_step_ms <= 0) out_step_ms = 600;
+        if (out_step_ms <= 0) out_step_ms = 1400;
         return AVF_STT_STREAM_LOCAL_AGREEMENT;
     }
     const auto devs = assistvoxflow::backend::enumerate_devices();
     for (const auto & d : devs) {
         if (backend == d.name) {
             if (d.type == AVF_DEVICE_GPU || d.type == AVF_DEVICE_NPU) {
-                if (out_step_ms <= 0) out_step_ms = 400;
+                if (out_step_ms <= 0) out_step_ms = 450;
                 return AVF_STT_STREAM_ALIGN_ATT;
             }
             // iGPU: avoid cross-attention readback overhead over shared system RAM
-            if (out_step_ms <= 0) out_step_ms = 500;
+            if (out_step_ms <= 0) out_step_ms = 1000;
             return AVF_STT_STREAM_LOCAL_AGREEMENT;
         }
     }
@@ -80,9 +80,11 @@ struct avf_stt_stream {
     std::vector<WordSpan> prev_words;
     std::string confirmed_text;
     std::string last_partial;
+    std::string locked_language;
 
     void run_step(bool is_final) {
         if (!stt || !stt->ctx || audio_window.empty()) return;
+        if (!is_final && audio_window.size() < 12800) return; // wait for >=0.8s before first partial decode
 
         struct whisper_full_params wparams = whisper_full_default_params(
             stt->beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
@@ -97,7 +99,11 @@ struct avf_stt_stream {
         if (stt->beam_size > 1) wparams.beam_search.beam_size = stt->beam_size;
         const std::string prompt = !confirmed_text.empty() ? confirmed_text : stt->initial_prompt;
         if (!prompt.empty()) wparams.initial_prompt = prompt.c_str();
-        wparams.language = (stt->language == "auto") ? "auto" : stt->language.c_str();
+        if (stt->language == "auto") {
+            wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
+        } else {
+            wparams.language = stt->language.c_str();
+        }
         wparams.detect_language = false;
 
         if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
@@ -107,6 +113,13 @@ struct avf_stt_stream {
         if (whisper_full(stt->ctx, wparams, audio_window.data(),
                          static_cast<int>(audio_window.size())) != 0) {
             return;
+        }
+        if (stt->language == "auto" && locked_language.empty() && audio_window.size() >= 24000) {
+            const int lang_id = whisper_full_lang_id(stt->ctx);
+            const char * lang_s = (lang_id >= 0) ? whisper_lang_str(lang_id) : nullptr;
+            if (lang_s && lang_s[0]) {
+                locked_language = lang_s;
+            }
         }
 
         const int n_seg = whisper_full_n_segments(stt->ctx);
@@ -248,6 +261,7 @@ void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     stream->prev_words.clear();
     stream->confirmed_text.clear();
     stream->last_partial.clear();
+    stream->locked_language.clear();
 }
 
 avf_stt_stream_mode_t avf_stt_stream_active_mode(const avf_stt_stream_t * stream) {

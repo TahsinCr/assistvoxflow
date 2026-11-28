@@ -788,6 +788,12 @@ class VoiceSession:
         ptr, n, _keep = to_c_float_array(samples_16k)
         check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
 
+    @property
+    def last_vad_prob(self) -> float:
+        if getattr(self, "_handle", None) and self._handle.value:
+            return float(self._lib.avf_session_last_vad_prob(self._handle))
+        return 0.0
+
     def listen(self) -> Iterator[SttResult]:
         while self.is_running:
             item = self._utterances.get()

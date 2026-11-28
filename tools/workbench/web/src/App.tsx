@@ -26,6 +26,7 @@ import {
   encodeWav16k,
   listBrowserMicrophones,
 } from './audioUtils';
+import { AudioSpectrum } from './AudioSpectrum';
 import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from './types';
 
 function fmtMb(mb: number | null | undefined): string {
@@ -168,6 +169,7 @@ export default function App() {
   const [bargeVadThreshold, setBargeVadThreshold] = useState(0.75);
   const [duplexRunning, setDuplexRunning] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [vadProb, setVadProb] = useState(0);
   const [ttsActive, setTtsActive] = useState(false);
   const [micRms, setMicRms] = useState(0);
   const [duplexSpeakText, setDuplexSpeakText] = useState(
@@ -426,6 +428,8 @@ export default function App() {
     if (sttRecording) {
       setSttRecording(false);
       setMicRms(0);
+      setVadProb(0);
+      setIsSpeaking(false);
       if (sttMode === 'live_mic') {
         micRef.current?.stop();
         wsRef.current?.send(JSON.stringify({ cmd: 'stop' }));
@@ -488,6 +492,8 @@ export default function App() {
           }
         } else if (msg.type === 'speech_state') {
           setIsSpeaking(!!msg.speaking);
+        } else if (msg.type === 'vad_level') {
+          setVadProb(Number(msg.prob ?? 0));
         }
       };
       const mic = new BrowserMicStream();
@@ -737,6 +743,8 @@ export default function App() {
       } else if (msg.type === 'speech_state') {
         setIsSpeaking(!!msg.speaking);
         addLog(`VAD speaking=${msg.speaking} tts_active=${msg.tts_active}`);
+      } else if (msg.type === 'vad_level') {
+        setVadProb(Number(msg.prob ?? 0));
       } else if (msg.type === 'partial') {
         setSttLivePartial(msg.text || '');
       } else if (msg.type === 'utterance') {
@@ -1079,6 +1087,22 @@ export default function App() {
                 </div>
               )}
 
+              {tab === 'stt' && (
+                <div className="section">
+                  <div className="section-hdr">
+                    <span><Activity size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Live VAD &amp; Endpointing</span>
+                  </div>
+                  <div className="field">
+                    <label>VAD Threshold <span className="val">{vadThreshold.toFixed(2)}</span></label>
+                    <input type="range" min={0.1} max={0.95} step={0.05} value={vadThreshold} onChange={(e) => setVadThreshold(Number(e.target.value))} />
+                  </div>
+                  <div className="row-2">
+                    <div className="field"><label>End Silence (ms)</label><input type="number" min={150} step={50} value={endSilenceMs} onChange={(e) => setEndSilenceMs(Number(e.target.value))} /></div>
+                    <div className="field"><label>Min Speech (ms)</label><input type="number" min={50} step={25} value={minSpeechMs} onChange={(e) => setMinSpeechMs(Number(e.target.value))} /></div>
+                  </div>
+                </div>
+              )}
+
               {(tab === 'denoise' || tab === 'duplex') && (
                 <div className="section">
                   <div className="section-hdr">
@@ -1178,6 +1202,14 @@ export default function App() {
                       <input type="checkbox" checked={sttDenoise} onChange={(e) => setSttDenoise(e.target.checked)} /> GTCRN Denoise
                     </label>
                   </div>
+                  <AudioSpectrum
+                    analyser={micRef.current?.analyser ?? null}
+                    active={sttRecording}
+                    speaking={isSpeaking}
+                    vadProb={sttMode === 'live_mic' ? vadProb : null}
+                    vadThreshold={vadThreshold}
+                    label={sttMode === 'live_mic' ? 'Live Mic Spectrum & VAD' : 'Mic Capture Spectrum'}
+                  />
                 </div>
 
                 {sttRes && sttMode === 'normal' && (
@@ -1293,6 +1325,12 @@ export default function App() {
                         {ttsChunksLog.length} chunks · pace={ttsChunksLog[0]?.pace_mode}
                       </span>
                     </div>
+                    <AudioSpectrum
+                      analyser={livePlayerRef.current?.analyser ?? null}
+                      active={ttsBusy && ttsMode === 'live_stream'}
+                      speaking={ttsBusy && ttsMode === 'live_stream'}
+                      label="TTS Output Spectrum"
+                    />
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: 'var(--mono)', fontSize: 11 }}>
                       <thead>
                         <tr style={{ color: 'var(--muted)', textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
@@ -1385,6 +1423,15 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  <AudioSpectrum
+                    analyser={micRef.current?.analyser ?? null}
+                    active={duplexRunning && audioSource === 'browser'}
+                    speaking={isSpeaking}
+                    vadProb={duplexRunning ? vadProb : null}
+                    vadThreshold={vadThreshold}
+                    label="Duplex Mic Spectrum & VAD"
+                  />
 
                   <div className="row-2" style={{ marginBottom: 8 }}>
                     <div className="field">
