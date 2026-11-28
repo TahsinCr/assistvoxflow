@@ -144,6 +144,19 @@ export default function App() {
   const [denInUrl, setDenInUrl] = useState<string | null>(null);
   const [denOutUrl, setDenOutUrl] = useState<string | null>(null);
 
+  // Audio Lab (record raw mic + toggle HPF / AGC2 / GTCRN / VAD / STT combinations)
+  const [labRecording, setLabRecording] = useState(false);
+  const [labBlob, setLabBlob] = useState<Blob | null>(null);
+  const [labRawUrl, setLabRawUrl] = useState<string | null>(null);
+  const [labOutUrl, setLabOutUrl] = useState<string | null>(null);
+  const [labBusy, setLabBusy] = useState(false);
+  const [labRes, setLabRes] = useState<any>(null);
+  const [labUseHpf, setLabUseHpf] = useState(true);
+  const [labUseAgc2, setLabUseAgc2] = useState(true);
+  const [labUseGtcrn, setLabUseGtcrn] = useState(true);
+  const [labUseVad, setLabUseVad] = useState(true);
+  const [labRunStt, setLabRunStt] = useState(false);
+
   const [vadThreshold, setVadThreshold] = useState(0.5);
   const [minSpeechMs, setMinSpeechMs] = useState(250);
   const [minSilenceMs, setMinSilenceMs] = useState(100);
@@ -667,6 +680,66 @@ export default function App() {
     }
   };
 
+  // --- Audio Lab ---
+  const toggleLabRecord = async () => {
+    if (labRecording) {
+      setLabRecording(false);
+      setMicRms(0);
+      const pcm = micRef.current?.stop() ?? new Float32Array(0);
+      if (pcm.length > 0) {
+        const wav = encodeWav16k(pcm, 16000);
+        setLabBlob(wav);
+        if (labRawUrl) URL.revokeObjectURL(labRawUrl);
+        setLabRawUrl(URL.createObjectURL(wav));
+        setLabRes(null);
+        addLog(`Audio Lab recorded ${(pcm.length / 16000).toFixed(2)}s sample`, 'ok');
+      }
+      return;
+    }
+    const mic = new BrowserMicStream();
+    micRef.current = mic;
+    await mic.start((_c, rms) => setMicRms(rms), selectedMicId || undefined);
+    setLabRecording(true);
+    addLog('Audio Lab recording started...');
+  };
+
+  const runAudioLab = async () => {
+    if (!labBlob) return;
+    setLabBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', labBlob, 'lab_sample.wav');
+      fd.append('use_hpf', String(labUseHpf));
+      fd.append('use_agc2', String(labUseAgc2));
+      fd.append('use_gtcrn', String(labUseGtcrn));
+      fd.append('use_vad', String(labUseVad));
+      fd.append('vad_threshold', String(vadThreshold));
+      fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
+      fd.append('agc2_headroom_db', String(agc2Headroom));
+      fd.append('agc2_max_gain_db', String(agc2MaxGain));
+      fd.append('run_stt', String(labRunStt));
+      fd.append('stt_model', sttModel);
+      fd.append('language', language);
+      fd.append('backend', backend);
+      const r = await fetch('/api/audio-lab', { method: 'POST', body: fd });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || 'Audio Lab failed');
+      setLabRes(data);
+      if (labRawUrl) URL.revokeObjectURL(labRawUrl);
+      if (labOutUrl) URL.revokeObjectURL(labOutUrl);
+      setLabRawUrl(b64ToAudioUrl(data.input_wav_base64));
+      setLabOutUrl(b64ToAudioUrl(data.output_wav_base64));
+      addLog(
+        `Audio Lab [${data.applied.join('+') || 'RAW'}]: ${data.wall_ms} ms | ${data.in_rms_db} -> ${data.out_rms_db} dBFS`,
+        'ok',
+      );
+    } catch (e: any) {
+      addLog(`Audio Lab error: ${e.message}`, 'err');
+    } finally {
+      setLabBusy(false);
+    }
+  };
+
   // --- Duplex & Barge-in ---
   const startDuplex = async () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -863,6 +936,9 @@ export default function App() {
           <button className={`tab-btn ${tab === 'denoise' ? 'active' : ''}`} onClick={() => setTab('denoise')}>
             <AudioWaveform size={14} /> Denoise &amp; VAD
           </button>
+          <button className={`tab-btn ${tab === 'audiolab' ? 'active' : ''}`} onClick={() => setTab('audiolab')}>
+            <Sliders size={14} /> Audio Lab
+          </button>
           <button className={`tab-btn ${tab === 'duplex' ? 'active' : ''}`} onClick={() => setTab('duplex')}>
             <Radio size={14} /> Duplex &amp; Barge-in
           </button>
@@ -904,7 +980,7 @@ export default function App() {
               <aside className="inspector" style={{ width: inspectorWidth }}>
               {tab === 'stt' && renderLoadBar('stt')}
               {tab === 'tts' && renderLoadBar('tts')}
-              {tab === 'denoise' && (
+              {(tab === 'denoise' || tab === 'audiolab') && (
                 <>
                   {renderLoadBar('denoiser')}
                   {renderLoadBar('vad')}
@@ -1400,6 +1476,125 @@ export default function App() {
                     <div className="panel">
                       <div className="panel-title"><span>Denoised Output ({denRes.wall_ms} ms | RTF {denRes.rtf})</span></div>
                       {denOutUrl && <audio controls src={denOutUrl} />}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'audiolab' && (
+              <>
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Audio Lab — Record, Toggle FX Combinations &amp; Listen</span>
+                    <span className="vad-pill">
+                      {labRecording ? 'RECORDING' : labBlob ? 'SAMPLE READY' : 'NO SAMPLE'}
+                      {micRms > 0 && ` | RMS ${micRms.toFixed(3)}`}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+                    <button className={`btn ${labRecording ? 'danger' : 'primary'}`} onClick={toggleLabRecord}>
+                      {labRecording ? <Square size={13} /> : <Mic size={13} />}
+                      {labRecording ? 'Stop Recording' : 'Record Mic Sample'}
+                    </button>
+                    <label className="btn" style={{ cursor: 'pointer' }}>
+                      <Upload size={13} /> Upload WAV
+                      <input
+                        type="file"
+                        accept=".wav,audio/wav"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          setLabBlob(f);
+                          if (labRawUrl) URL.revokeObjectURL(labRawUrl);
+                          setLabRawUrl(URL.createObjectURL(f));
+                          setLabRes(null);
+                        }}
+                      />
+                    </label>
+                    <select style={{ width: 220 }} value={selectedMicId} onChange={(e) => setSelectedMicId(e.target.value)} disabled={labRecording}>
+                      <option value="">Default Browser Microphone</option>
+                      {browserMics.map((m) => (
+                        <option key={m.deviceId} value={m.deviceId}>{m.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <AudioSpectrum
+                    analyser={micRef.current?.analyser ?? null}
+                    active={labRecording}
+                    speaking={labRecording}
+                    label="Mic Capture Spectrum"
+                  />
+
+                  <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 12, padding: '10px 12px', background: 'var(--bg)', borderRadius: 6, border: '1px solid var(--border)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labUseHpf} onChange={(e) => setLabUseHpf(e.target.checked)} />
+                      High-Pass Filter (&lt;80 Hz)
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labUseAgc2} onChange={(e) => setLabUseAgc2(e.target.checked)} />
+                      WebRTC AGC2 (Gain)
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labUseGtcrn} onChange={(e) => setLabUseGtcrn(e.target.checked)} />
+                      GTCRN Neural Denoise
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labUseVad} onChange={(e) => setLabUseVad(e.target.checked)} />
+                      Silero VAD Check
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labRunStt} onChange={(e) => setLabRunStt(e.target.checked)} />
+                      Also Transcribe (STT)
+                    </label>
+                  </div>
+
+                  <div style={{ marginTop: 12 }}>
+                    <button className="btn primary" disabled={!labBlob || labBusy || labRecording} onClick={runAudioLab}>
+                      <Play size={13} /> {labBusy ? 'Processing...' : 'Process & Compare'}
+                    </button>
+                  </div>
+                </div>
+
+                {labRes && (
+                  <div className="metrics-grid">
+                    <div className="metric-card"><div className="k">Applied FX</div><div className="v" style={{ fontSize: 13 }}>{labRes.applied.length ? labRes.applied.join(' + ') : 'RAW (None)'}</div></div>
+                    <div className="metric-card"><div className="k">Wall Time</div><div className="v">{labRes.wall_ms} ms</div></div>
+                    <div className="metric-card"><div className="k">RMS Level</div><div className="v">{labRes.in_rms_db} → {labRes.out_rms_db} dB</div></div>
+                    <div className="metric-card"><div className="k">Peak Level</div><div className="v">{labRes.in_peak_db} → {labRes.out_peak_db} dB</div></div>
+                    {labRes.vad_speech !== null && (
+                      <div className="metric-card"><div className="k">VAD Speech</div><div className="v" style={{ color: labRes.vad_speech ? 'var(--ok)' : 'var(--warn)' }}>{labRes.vad_speech ? 'DETECTED' : 'SILENCE'}</div></div>
+                    )}
+                  </div>
+                )}
+
+                {(labRawUrl || labOutUrl) && (
+                  <div className="row-2">
+                    <div className="panel">
+                      <div className="panel-title">
+                        <span>1. Original Recording</span>
+                        {labRawUrl && <a className="btn sm" href={labRawUrl} download="original.wav" style={{ textDecoration: 'none' }}><Download size={12} /> WAV</a>}
+                      </div>
+                      {labRawUrl ? <audio controls src={labRawUrl} /> : <span style={{ color: 'var(--muted)' }}>No recording yet.</span>}
+                    </div>
+                    <div className="panel">
+                      <div className="panel-title">
+                        <span>2. Processed Output ({labRes?.applied?.join(' + ') || 'Waiting'})</span>
+                        {labOutUrl && <a className="btn sm" href={labOutUrl} download="processed.wav" style={{ textDecoration: 'none' }}><Download size={12} /> WAV</a>}
+                      </div>
+                      {labOutUrl ? <audio controls src={labOutUrl} /> : <span style={{ color: 'var(--muted)' }}>Click &quot;Process &amp; Compare&quot; to listen.</span>}
+                    </div>
+                  </div>
+                )}
+
+                {labRes?.stt_text !== null && labRes?.stt_text !== undefined && (
+                  <div className="panel">
+                    <div className="panel-title"><span>Processed Audio STT ({labRes.stt_lang})</span></div>
+                    <div className="transcript-box" style={{ minHeight: 80 }}>
+                      {labRes.stt_text || <span style={{ color: 'var(--muted)' }}>(Empty transcript)</span>}
                     </div>
                   </div>
                 )}
