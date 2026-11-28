@@ -1179,11 +1179,14 @@ def _dbfs(arr: np.ndarray) -> tuple[float, float]:
 @app.post("/api/audio-lab")
 async def api_audio_lab(
     file: UploadFile = File(...),
+    ref_file: UploadFile | None = File(None),
     use_hpf: bool = Form(True),
+    use_aec3: bool = Form(False),
     use_agc2: bool = Form(True),
     use_gtcrn: bool = Form(True),
     use_vad: bool = Form(True),
     vad_threshold: float = Form(0.5),
+    stream_delay_ms: int = Form(0),
     agc2_fixed_gain_db: float = Form(0.0),
     agc2_headroom_db: float = Form(6.0),
     agc2_max_gain_db: float = Form(30.0),
@@ -1194,6 +1197,11 @@ async def api_audio_lab(
 ) -> dict[str, Any]:
     raw = await file.read()
     pcm_in, _ = _decode_wav_16k(raw)
+    ref_pcm: np.ndarray | None = None
+    if ref_file is not None:
+        ref_raw = await ref_file.read()
+        if ref_raw:
+            ref_pcm, _ = _decode_wav_16k(ref_raw)
     in_rms_db, in_peak_db = _dbfs(pcm_in)
     pcm_out = np.ascontiguousarray(pcm_in, dtype=np.float32).copy()
 
@@ -1204,13 +1212,14 @@ async def api_audio_lab(
 
     t0 = time.perf_counter()
     try:
-        if use_hpf or use_agc2:
+        if use_hpf or use_agc2 or use_aec3:
             ap = avf.AudioProcessor(
                 sample_rate=16000,
                 channels=1,
-                aec3=False,
+                aec3=use_aec3,
                 agc2=use_agc2,
                 high_pass_filter=use_hpf,
+                stream_delay_ms=stream_delay_ms,
                 agc2_fixed_gain_db=agc2_fixed_gain_db,
                 agc2_headroom_db=agc2_headroom_db,
                 agc2_max_gain_db=agc2_max_gain_db,
@@ -1218,7 +1227,19 @@ async def api_audio_lab(
             try:
                 frames: list[np.ndarray] = []
                 n = len(pcm_out)
+                zero_ref = np.zeros(160, dtype=np.float32)
                 for off in range(0, n, 160):
+                    if use_aec3:
+                        if ref_pcm is not None and off < len(ref_pcm):
+                            r_chunk = ref_pcm[off : off + 160]
+                            if len(r_chunk) < 160:
+                                r_pad = np.zeros(160, dtype=np.float32)
+                                r_pad[: len(r_chunk)] = r_chunk
+                                ap.analyze_render(r_pad)
+                            else:
+                                ap.analyze_render(r_chunk)
+                        else:
+                            ap.analyze_render(zero_ref)
                     chunk = pcm_out[off : off + 160]
                     if len(chunk) < 160:
                         padded = np.zeros(160, dtype=np.float32)
@@ -1232,6 +1253,8 @@ async def api_audio_lab(
                 ap.close()
             if use_hpf:
                 applied.append("HPF")
+            if use_aec3:
+                applied.append("AEC3")
             if use_agc2:
                 applied.append("AGC2")
 
