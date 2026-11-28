@@ -458,6 +458,28 @@
       "download_size_mb": 900.0
     },
     {
+      "kind": "stt",
+      "name": "whisper-small-tr",
+      "quant": "f16",
+      "filename": "ggml-whisper-small-tr-f16.bin",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "min_vram_mb": 768,
+      "min_ram_mb": 1024,
+      "sha256": null,
+      "download_size_mb": 464.0
+    },
+    {
+      "kind": "stt",
+      "name": "whisper-small-tr",
+      "quant": "f32",
+      "filename": "ggml-whisper-small-tr.bin",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "min_vram_mb": 1280,
+      "min_ram_mb": 1536,
+      "sha256": null,
+      "download_size_mb": 924.0
+    },
+    {
       "kind": "vad",
       "name": "silero-v6.2.0",
       "quant": "f32",
