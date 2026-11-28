@@ -1,12 +1,32 @@
 {
   "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
   "configurePresets": [
     {
-      "name": "release-vulkan",
-      "displayName": "Release (Vulkan + NoBLAS CPU)",
+      "name": "default",
+      "displayName": "Release Shared (Vulkan + NoBLAS CPU + CLI + Node)",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_ENABLE_VULKAN": "ON",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_CLI": "ON",
+        "AVF_ENABLE_NODE_BINDING": "ON",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    },
+    {
+      "name": "release-vulkan",
+      "displayName": "Release Static (Vulkan + NoBLAS CPU)",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AVF_BUILD_SHARED": "OFF",
         "AVF_ENABLE_VULKAN": "ON",
         "AVF_ENABLE_CUDA": "OFF",
         "AVF_ENABLE_TESTS": "ON"
@@ -14,13 +34,74 @@
     },
     {
       "name": "release-cpu",
-      "displayName": "Release (CPU-only NoBLAS)",
+      "displayName": "Release Shared (CPU-only NoBLAS)",
       "binaryDir": "${sourceDir}/build-cpu",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "AVF_BUILD_SHARED": "ON",
         "AVF_ENABLE_VULKAN": "OFF",
         "AVF_ENABLE_CUDA": "OFF",
         "AVF_ENABLE_TESTS": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug Shared (Vulkan + NoBLAS CPU)",
+      "binaryDir": "${sourceDir}/build-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_ENABLE_VULKAN": "ON",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default"
+    },
+    {
+      "name": "release-vulkan",
+      "configurePreset": "release-vulkan"
+    },
+    {
+      "name": "release-cpu",
+      "configurePreset": "release-cpu"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release-vulkan",
+      "configurePreset": "release-vulkan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release-cpu",
+      "configurePreset": "release-cpu",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
       }
     }
   ]

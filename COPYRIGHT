@@ -1,0 +1,19 @@
+AssistVoxFlow (assistvoxflow.cpp)
+Copyright (C) 2026 AssistVoxFlow Contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 of the License only (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License in `LICENSE` for more details.
+
+Third-Party Copyrights & Licenses:
+AssistVoxFlow incorporates and adapts third-party open-source components
+(QVAC GGML, whisper.cpp, QVAC Speech / Supertonic 3, GTCRN / audio.cpp,
+miniaudio, and webrtc-audio-processing) under permissive licenses compatible
+with GPL-3.0-only. Complete attribution and license texts are provided in:
+  - NOTICE
+  - manifests/licenses/
