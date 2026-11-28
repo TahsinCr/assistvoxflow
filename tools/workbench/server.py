@@ -1913,7 +1913,7 @@ class _BufferedLiveSttSession:
             if outs:
                 arr = np.concatenate(outs)
         if self.denoiser is not None:
-            arr = np.asarray(self.denoiser.denoise_pcm(arr).samples, dtype=np.float32)
+            arr = np.asarray(self.denoiser.process_pcm(arr), dtype=np.float32)
         self._fifo = np.concatenate([self._fifo, arr])
         while len(self._fifo) >= 512:
             win = self._fifo[:512]
@@ -2144,7 +2144,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.audio_stream.playback_device_index = int(cfg_d.get("playback_device_index") if cfg_d.get("playback_device_index") is not None else -1)
                     c.pre_roll_ms = int(cfg_d.get("pre_roll_ms") or 200)
 
-                if duplex_mode == "stt_only" and (_is_qwen_stt(stt_path) or _is_balbal_stt(stt_path)):
+                if _is_qwen_stt(stt_path) or _is_balbal_stt(stt_path):
                     session = _BufferedLiveSttSession(stt_path, vad_path, den_path, cfg_d)
                 else:
                     session = avf.VoiceSession(
