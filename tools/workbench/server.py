@@ -185,6 +185,99 @@ def _is_qwen_stt(path: Path | None) -> bool:
     return bool(path and path.name.lower().startswith("qwen3-asr") and path.suffix.lower() == ".gguf")
 
 
+def _is_balbal_stt(path: Path | None) -> bool:
+    return bool(path and path.is_dir() and (path / "onnx" / "model-plain.onnx").is_file() and (path / "model.json").is_file())
+
+
+def _dir_size_mb(p: Path) -> float:
+    return round(sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / (1024 * 1024), 2)
+
+
+class _GreedyBalbalDecoder:
+    """Zero-build CTC greedy + SentencePiece decoder matching balbal's KenLMDecoder interface."""
+
+    def __init__(self, sp_model_path: Path, settings: dict[str, Any]) -> None:
+        import sentencepiece as spm  # type: ignore
+
+        self.sp = spm.SentencePieceProcessor(model_file=str(sp_model_path))
+        self.vocab_size = self.sp.vocab_size()
+        self.blank_id = self.vocab_size
+        self.settings = dict(settings)
+
+    def decode_words(self, log_probs: np.ndarray, hotwords: Any = None, offset_seconds: float = 0.0) -> dict[str, Any]:
+        from decoder import prepare  # type: ignore
+        from word_timing import token_spans, words_from_spans  # type: ignore
+
+        a = np.asarray(log_probs)
+        if a.ndim != 2 or a.shape[1] != self.vocab_size + 1 or not a.shape[0]:
+            return {"text": "", "words": []}
+        a, kept = prepare(a, self.settings)
+        path = np.argmax(a, axis=1).tolist()
+        spans = [(t, int(kept[f0]), int(kept[f1])) for t, f0, f1 in token_spans(path, self.vocab_size)]
+        return {
+            "text": self.sp.decode([t for t, _, _ in spans]),
+            "words": words_from_spans(spans, self.sp, offset_seconds),
+        }
+
+
+class BalbalAsrEngine:
+    """Minimal ONNX CPU wrapper around third_party/balbal (no C++ core changes)."""
+
+    def __init__(self, model: Path, threads: int = 0) -> None:
+        self.model_path = Path(model)
+        balbal_root = ROOT / "third_party" / "balbal"
+        balbal_inf = balbal_root / "inference"
+        for p_str in (str(balbal_root), str(balbal_inf)):
+            if p_str not in sys.path:
+                sys.path.insert(0, p_str)
+
+        import balbal.lang as balbal_lang  # type: ignore
+        import balbal.models as balbal_models  # type: ignore
+        import runtime as balbal_runtime  # type: ignore
+
+        self.threads = int(threads) if int(threads or 0) > 0 else min(8, os.cpu_count() or 4)
+        self.active_backend = f"ONNX CPU ({self.threads}T)"
+        self._req_lock = threading.Lock()
+
+        eng = object.__new__(balbal_runtime.Engine)
+        eng.model_dir = self.model_path
+        eng.runtime = "onnx"
+        eng.info = balbal_models.describe(self.model_path, None)
+        eng.model = eng.info["model"]
+        eng.name = eng.info["name"]
+        eng.languages = eng.info["languages"]
+        eng.language = balbal_lang.get(eng.languages[0])
+        eng.itn = balbal_lang.itn_functions(eng.info["itn"])
+        eng.threads = self.threads
+        eng.settings = dict(balbal_models.decoder_config(eng.model, self.model_path))
+        graph = self.model_path / "onnx" / "model-plain.onnx"
+        eng.session = balbal_runtime.ort_session(graph, self.threads, custom_ops=False)
+        eng.decoder = _GreedyBalbalDecoder(self.model_path / "tokenizer" / "tokenizer.model", eng.settings)
+        eng.forward(np.zeros(16000, np.float32))
+        self._engine = eng
+
+    def transcribe(
+        self,
+        pcm_16k: np.ndarray,
+        itn: bool = True,
+        temperature: float | None = None,
+        blank_bias: float | None = None,
+    ) -> tuple[str, str]:
+        if pcm_16k.size == 0 or self._engine is None:
+            return "", "tr"
+        with self._req_lock:
+            if temperature is not None and float(temperature) > 0:
+                self._engine.decoder.settings["temperature"] = float(temperature)
+            if blank_bias is not None:
+                self._engine.decoder.settings["blank_bias"] = float(blank_bias)
+            out = self._engine.transcribe(pcm_16k, itn=bool(itn))
+        lang = self._engine.languages[0] if self._engine.languages else "tr"
+        return str(out.get("text") or "").strip(), lang
+
+    def close(self) -> None:
+        self._engine = None
+
+
 class QwenAsrEngine:
     """Persistent llama-server wrapper for ggml-org/Qwen3-ASR-{0.6B,1.7B}-GGUF."""
 
@@ -386,10 +479,33 @@ class ModelManager:
     def load_stt(self, cfg: dict[str, Any]) -> dict[str, Any]:
         model = str(cfg.get("model") or "auto")
         path = _resolve_model("stt", model)
-        if path is None or not path.is_file():
+        if path is None or not (path.is_file() or _is_balbal_stt(path)):
             raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
         snap0 = _mem_snapshot()
         t0 = time.perf_counter()
+        if _is_balbal_stt(path):
+            with self._lock:
+                if self.stt is not None:
+                    self.stt.close()
+                    self.stt = None
+            inst_b = BalbalAsrEngine(model=path, threads=int(cfg.get("threads") or 0))
+            load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            mem = _mem_delta(snap0, _mem_snapshot())
+            with self._lock:
+                self.stt = inst_b
+                self.meta["stt"] = {
+                    "filename": path.name,
+                    "engine": "balbal-onnx",
+                    "active_backend": inst_b.active_backend,
+                    "load_ms": load_ms,
+                    "size_mb": _dir_size_mb(path),
+                    "language": "tr",
+                    **mem,
+                    **_threads_info(int(cfg.get("threads") or 0)),
+                    "loaded_at": time.time(),
+                    "load_cfg": dict(cfg),
+                }
+                return dict(self.meta["stt"] or {})
         if _is_qwen_stt(path):
             with self._lock:
                 if self.stt is not None:
@@ -606,7 +722,7 @@ def _resolve_model(kind: str, val: str | None) -> Path | None:
     if val == "auto":
         return avf.ModelRegistry(MODELS_DIR).resolve(kind, "auto", download=False)
     p = MODELS_DIR / val
-    return p if p.is_file() else Path(val)
+    return p if (p.is_file() or p.is_dir()) else Path(val)
 
 
 def _catalog_with_status() -> list[dict[str, Any]]:
@@ -618,10 +734,19 @@ def _catalog_with_status() -> list[dict[str, Any]]:
         seen.add(fn)
         p = MODELS_DIR / fn
         dl_st = DOWNLOAD_STATE.get(fn)
+        if m.get("extra_files"):
+            downloaded = p.is_dir() and all(
+                (p / ef["relpath"]).is_file() and (p / ef["relpath"]).stat().st_size > 0
+                for ef in m["extra_files"]
+            )
+            size_mb = _dir_size_mb(p) if p.is_dir() else None
+        else:
+            downloaded = p.is_file() and p.stat().st_size > 0
+            size_mb = round(p.stat().st_size / (1024 * 1024), 2) if p.is_file() else None
         items.append({
             **m,
-            "downloaded": p.is_file() and p.stat().st_size > 0,
-            "size_mb": round(p.stat().st_size / (1024 * 1024), 2) if p.is_file() else None,
+            "downloaded": downloaded,
+            "size_mb": size_mb,
             "download_state": dl_st,
         })
     if MODELS_DIR.is_dir():
@@ -864,7 +989,17 @@ def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
                                 DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": min(99, pct), "error": None}
                     tmp.replace(target)
 
-                if spec.get("mmproj_url") and spec.get("mmproj_filename"):
+                if spec.get("extra_files"):
+                    extra = spec["extra_files"]
+                    n_files = len(extra)
+                    for idx, ef in enumerate(extra):
+                        target = dest / ef["relpath"]
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        base_pct = int(idx * 100 / n_files)
+                        span_pct = max(1, int(100 / n_files))
+                        if not target.is_file() or target.stat().st_size == 0:
+                            _dl_file(ef["url"], target, base_pct, span_pct)
+                elif spec.get("mmproj_url") and spec.get("mmproj_filename"):
                     _dl_file(spec["url"], dest, 0, 75)
                     mm_dest = MODELS_DIR / spec["mmproj_filename"]
                     if not mm_dest.is_file() or mm_dest.stat().st_size == 0:
@@ -883,13 +1018,16 @@ def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
 def api_models_delete(payload: dict[str, Any]) -> dict[str, Any]:
     filename = str(payload.get("filename") or "").strip()
     p = (MODELS_DIR / filename).resolve()
-    if p.parent != MODELS_DIR.resolve() or not p.is_file():
+    if p.parent != MODELS_DIR.resolve() or not (p.is_file() or p.is_dir()):
         raise HTTPException(status_code=404, detail=f"Local model file not found: {filename}")
     for kind in ("stt", "tts", "vad", "denoiser"):
         meta = MANAGER.meta.get(kind)
         if meta and meta.get("filename") == filename:
             MANAGER.unload(kind)
-    p.unlink()
+    if p.is_dir():
+        shutil.rmtree(p)
+    else:
+        p.unlink()
     DOWNLOAD_STATE.pop(filename, None)
     return {"filename": filename, "deleted": True}
 
@@ -1216,6 +1354,9 @@ async def api_stt(
     qwen_max_tokens: int = Form(256),
     qwen_top_p: float = Form(0.95),
     qwen_ctx_size: int = Form(4096),
+    balbal_itn: bool = Form(True),
+    balbal_temperature: float = Form(1.0),
+    balbal_blank_bias: float = Form(0.0),
     use_loaded: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
@@ -1282,10 +1423,12 @@ async def api_stt(
             stt_inst = MANAGER.stt if (use_loaded and MANAGER.stt is not None) else None
         if stt_inst is None:
             path = _resolve_model("stt", model)
-            if path is None or not path.is_file():
+            if path is None or not (path.is_file() or _is_balbal_stt(path)):
                 raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
             t_ld = time.perf_counter()
-            if _is_qwen_stt(path):
+            if _is_balbal_stt(path):
+                temp_stt = BalbalAsrEngine(model=path, threads=threads)
+            elif _is_qwen_stt(path):
                 temp_stt = QwenAsrEngine(model=path, backend=backend, threads=threads, ctx_size=qwen_ctx_size)
             else:
                 temp_stt = avf.STT(
@@ -1306,7 +1449,16 @@ async def api_stt(
             stt_inst = temp_stt
 
         t0 = time.perf_counter()
-        if isinstance(stt_inst, QwenAsrEngine):
+        if isinstance(stt_inst, BalbalAsrEngine):
+            text_out, det_lang = stt_inst.transcribe(
+                pcm,
+                itn=balbal_itn,
+                temperature=balbal_temperature,
+                blank_bias=balbal_blank_bias,
+            )
+            wall_ms = (time.perf_counter() - t0) * 1000.0
+            segs_out: list[dict[str, Any]] = []
+        elif isinstance(stt_inst, QwenAsrEngine):
             text_out, det_lang = stt_inst.transcribe(
                 pcm,
                 language=language,
@@ -1316,7 +1468,7 @@ async def api_stt(
                 top_p=qwen_top_p,
             )
             wall_ms = (time.perf_counter() - t0) * 1000.0
-            segs_out: list[dict[str, Any]] = []
+            segs_out = []
         else:
             res = stt_inst.transcribe(pcm)
             wall_ms = (time.perf_counter() - t0) * 1000.0
@@ -1522,15 +1674,19 @@ async def api_audio_lab(
                 stt_inst = MANAGER.stt
             if stt_inst is None:
                 stt_path = _resolve_model("stt", stt_model)
-                if stt_path is None or not stt_path.is_file():
+                if stt_path is None or not (stt_path.is_file() or _is_balbal_stt(stt_path)):
                     raise HTTPException(status_code=404, detail=f"STT model not found: {stt_model}")
-                if _is_qwen_stt(stt_path):
+                if _is_balbal_stt(stt_path):
+                    temp_stt = BalbalAsrEngine(model=stt_path)
+                elif _is_qwen_stt(stt_path):
                     temp_stt = QwenAsrEngine(model=stt_path, backend=backend)
                 else:
                     temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
                 stt_inst = temp_stt
             t_stt = time.perf_counter()
-            if isinstance(stt_inst, QwenAsrEngine):
+            if isinstance(stt_inst, BalbalAsrEngine):
+                stt_text, stt_lang = stt_inst.transcribe(pcm_out)
+            elif isinstance(stt_inst, QwenAsrEngine):
                 stt_text, stt_lang = stt_inst.transcribe(pcm_out, language=language)
             else:
                 res = stt_inst.transcribe(pcm_out)
@@ -1666,8 +1822,8 @@ def _call_optional_llm(url: str, user_text: str) -> str:
     return data["choices"][0]["message"]["content"].strip()
 
 
-class _QwenLiveSession:
-    """Live VAD + WebRTC AP + GTCRN + Qwen3-ASR streaming adapter matching VoiceSession's ws_duplex API."""
+class _BufferedLiveSttSession:
+    """Live VAD + WebRTC AP + GTCRN + external STT (Qwen3-ASR / Balbal ONNX) adapter matching VoiceSession."""
 
     def __init__(self, stt_path: Path, vad_path: Path | None, den_path: Path | None, cfg_d: dict[str, Any]) -> None:
         self.cfg_d = cfg_d
@@ -1676,20 +1832,29 @@ class _QwenLiveSession:
         self.qwen_max_tokens = int(cfg_d.get("qwen_max_tokens") or 256)
         self.qwen_top_p = float(cfg_d.get("qwen_top_p") if cfg_d.get("qwen_top_p") is not None else 0.95)
         self.temperature = float(cfg_d.get("temperature") or 0.0)
+        self.balbal_itn = bool(cfg_d.get("balbal_itn", True))
+        self.balbal_temperature = float(cfg_d.get("balbal_temperature") if cfg_d.get("balbal_temperature") is not None else 1.0)
+        self.balbal_blank_bias = float(cfg_d.get("balbal_blank_bias") or 0.0)
         self.step_ms = max(400, int(cfg_d.get("step_ms") or 1200))
         self.end_silence_ms = max(200, int(cfg_d.get("end_silence_ms") or 800))
         self.pre_roll_samples = max(0, int(cfg_d.get("pre_roll_ms") or 350)) * 16
         self.den_mode = str(cfg_d.get("denoise_mode") or "off")
 
-        with MANAGER._lock:
-            existing = MANAGER.stt if (isinstance(MANAGER.stt, QwenAsrEngine) and MANAGER.stt.model_path == stt_path) else None
-        self._owns_qwen = existing is None
-        self.qwen = existing or QwenAsrEngine(
-            model=stt_path,
-            backend=str(cfg_d.get("backend") or "auto"),
-            threads=int(cfg_d.get("threads") or 0),
-            ctx_size=int(cfg_d.get("qwen_ctx_size") or 4096),
-        )
+        if _is_balbal_stt(stt_path):
+            with MANAGER._lock:
+                existing = MANAGER.stt if (isinstance(MANAGER.stt, BalbalAsrEngine) and MANAGER.stt.model_path == stt_path) else None
+            self._owns_engine = existing is None
+            self.engine: Any = existing or BalbalAsrEngine(model=stt_path, threads=int(cfg_d.get("threads") or 0))
+        else:
+            with MANAGER._lock:
+                existing = MANAGER.stt if (isinstance(MANAGER.stt, QwenAsrEngine) and MANAGER.stt.model_path == stt_path) else None
+            self._owns_engine = existing is None
+            self.engine = existing or QwenAsrEngine(
+                model=stt_path,
+                backend=str(cfg_d.get("backend") or "auto"),
+                threads=int(cfg_d.get("threads") or 0),
+                ctx_size=int(cfg_d.get("qwen_ctx_size") or 4096),
+            )
         self.vad = avf.VAD(vad_path, threshold=float(cfg_d.get("vad_threshold") or 0.35)) if vad_path else None
         self.denoiser = avf.Denoiser(den_path) if (den_path and self.den_mode != "off") else None
         use_agc2 = bool(cfg_d.get("agc2", True))
@@ -1732,6 +1897,11 @@ class _QwenLiveSession:
     def interrupt(self) -> None:
         pass
 
+    def _run_stt(self, full: np.ndarray) -> tuple[str, str]:
+        if isinstance(self.engine, BalbalAsrEngine):
+            return self.engine.transcribe(full, itn=self.balbal_itn, temperature=self.balbal_temperature, blank_bias=self.balbal_blank_bias)
+        return self.engine.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+
     def push_capture_pcm(self, pcm: np.ndarray) -> None:
         arr = np.asarray(pcm, dtype=np.float32)
         if arr.size == 0:
@@ -1767,7 +1937,7 @@ class _QwenLiveSession:
                     self._since_step_ms = 0
                     full = np.concatenate(self._utt_buf)
                     if len(full) >= 12800 and self._partial_cb:
-                        txt, _ = self.qwen.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+                        txt, _ = self._run_stt(full)
                         self._partial_cb(txt, False)
             elif self._in_speech:
                 self._utt_buf.append(win)
@@ -1780,7 +1950,7 @@ class _QwenLiveSession:
                     full = np.concatenate(self._utt_buf) if self._utt_buf else np.zeros(0, dtype=np.float32)
                     self._utt_buf = []
                     if len(full) >= 4800:
-                        txt, lang = self.qwen.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+                        txt, lang = self._run_stt(full)
                         if self._utt_cb:
                             self._utt_cb(avf.SttResult(text=txt, language=lang, segments=[]))
                     if self.vad is not None:
@@ -1800,8 +1970,8 @@ class _QwenLiveSession:
             self.denoiser.close()
         if self.vad is not None:
             self.vad.close()
-        if self._owns_qwen:
-            self.qwen.close()
+        if self._owns_engine:
+            self.engine.close()
 
 
 @app.websocket("/ws/duplex")
@@ -1974,8 +2144,8 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.audio_stream.playback_device_index = int(cfg_d.get("playback_device_index") if cfg_d.get("playback_device_index") is not None else -1)
                     c.pre_roll_ms = int(cfg_d.get("pre_roll_ms") or 200)
 
-                if duplex_mode == "stt_only" and _is_qwen_stt(stt_path):
-                    session = _QwenLiveSession(stt_path, vad_path, den_path, cfg_d)
+                if duplex_mode == "stt_only" and (_is_qwen_stt(stt_path) or _is_balbal_stt(stt_path)):
+                    session = _BufferedLiveSttSession(stt_path, vad_path, den_path, cfg_d)
                 else:
                     session = avf.VoiceSession(
                         stt_model=stt_path,

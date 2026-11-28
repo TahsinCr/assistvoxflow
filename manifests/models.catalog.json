@@ -417,6 +417,47 @@
       "download_size_mb": 4493.1
     },
     {
+      "kind": "stt",
+      "name": "balbal-v2-manas",
+      "quant": "onnx-fp32",
+      "filename": "balbal-v2-manas",
+      "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx",
+      "extra_files": [
+        {
+          "relpath": "onnx/model-plain.onnx",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx"
+        },
+        {
+          "relpath": "onnx/model-plain.onnx.data",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx.data"
+        },
+        {
+          "relpath": "model.json",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/model.json"
+        },
+        {
+          "relpath": "config.json",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/config.json"
+        },
+        {
+          "relpath": "tokenizer/tokenizer.model",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/tokenizer.model"
+        },
+        {
+          "relpath": "tokenizer/tokenizer.vocab",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/tokenizer.vocab"
+        },
+        {
+          "relpath": "tokenizer/vocab.txt",
+          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/vocab.txt"
+        }
+      ],
+      "min_vram_mb": 0,
+      "min_ram_mb": 2048,
+      "sha256": null,
+      "download_size_mb": 900.0
+    },
+    {
       "kind": "vad",
       "name": "silero-v6.2.0",
       "quant": "f32",
