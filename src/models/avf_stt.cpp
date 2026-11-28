@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -60,7 +61,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
 
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = dev.use_gpu;
-    cparams.flash_attn = config->flash_attn;
+    cparams.flash_attn = dev.use_gpu ? config->flash_attn : false;
     if (dev.use_gpu && dev.ggml_index >= 0) {
         cparams.gpu_device = dev.vulkan_index >= 0 ? dev.vulkan_index : dev.ggml_index;
     }
@@ -110,8 +111,14 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     if (!stt || !stt->ctx || !out_result) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or out_result");
     }
+    if (!samples_16k_f32 && n_samples > 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM pointer is null for a non-empty input");
+    }
+    if (n_samples > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM input exceeds the maximum supported sample count");
+    }
     std::memset(out_result, 0, sizeof(*out_result));
-    if (!samples_16k_f32 || n_samples == 0) {
+    if (n_samples == 0) {
         out_result->text = dup_cstr("");
         return AVF_OK;
     }
@@ -184,6 +191,7 @@ avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
     if (!stt || !audio_path || !out_result) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_stt_transcribe_file");
     }
+    std::memset(out_result, 0, sizeof(*out_result));
     avf_audio_buffer_t raw{};
     avf_status_t st = avf_audio_load_file(audio_path, 16000, 1, &raw);
     if (st != AVF_OK) return st;
@@ -205,8 +213,12 @@ avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
     if (optional_vad && pcm_len > 0) {
         bool has_speech = false;
         st = avf_vad_detect(optional_vad, pcm_ptr, pcm_len, &has_speech);
-        if (st == AVF_OK && !has_speech) {
-            std::memset(out_result, 0, sizeof(*out_result));
+        if (st != AVF_OK) {
+            avf_audio_buffer_free(&denoised);
+            avf_audio_buffer_free(&raw);
+            return st;
+        }
+        if (!has_speech) {
             out_result->text = dup_cstr("");
             avf_audio_buffer_free(&denoised);
             avf_audio_buffer_free(&raw);
