@@ -221,44 +221,54 @@ endif()
 # ----------------------------------------------------------------------------
 if (AVF_ENABLE_TESTS)
     enable_testing()
-    add_executable(avf_phase1_smoke tests/phase1_smoke.cpp)
-    target_link_libraries(avf_phase1_smoke PRIVATE assistvoxflow ggml whisper avf_supertonic)
-    target_compile_definitions(avf_phase1_smoke PRIVATE
+    add_executable(avf_backend_smoke_test tests/backend_smoke_test.cpp)
+    target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper avf_supertonic)
+    target_compile_definitions(avf_backend_smoke_test PRIVATE
         AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
     )
-    add_test(NAME avf_phase1_smoke COMMAND avf_phase1_smoke)
+    add_test(NAME avf_backend_smoke_test COMMAND avf_backend_smoke_test)
 
-    add_executable(avf_phase2_c_api_test tests/phase2_c_api_test.cpp)
-    target_link_libraries(avf_phase2_c_api_test PRIVATE assistvoxflow)
-    target_compile_definitions(avf_phase2_c_api_test PRIVATE
+    add_executable(avf_c_api_test tests/c_api_test.cpp)
+    target_link_libraries(avf_c_api_test PRIVATE assistvoxflow)
+    target_compile_definitions(avf_c_api_test PRIVATE
         AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
     )
-    add_test(NAME avf_phase2_c_api_test COMMAND avf_phase2_c_api_test)
+    add_test(NAME avf_c_api_test COMMAND avf_c_api_test)
+
+    add_executable(avf_session_test tests/session_test.cpp)
+    target_link_libraries(avf_session_test PRIVATE assistvoxflow)
+    target_compile_definitions(avf_session_test PRIVATE
+        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
+    )
+    add_test(NAME avf_session_test COMMAND avf_session_test)
+
+    if (AVF_ENABLE_STT)
+        add_executable(avf_balbal_stt_test tests/balbal_stt_test.cpp)
+        target_link_libraries(avf_balbal_stt_test PRIVATE assistvoxflow)
+        target_compile_definitions(avf_balbal_stt_test PRIVATE
+            AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
+            AVF_BALBAL_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
+        )
+        add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
+    endif()
 
     if (AVF_ENABLE_GTCRN)
-        add_executable(avf_phase3_gtcrn_test tests/phase3_gtcrn_test.cpp)
-        target_link_libraries(avf_phase3_gtcrn_test PRIVATE assistvoxflow)
-        add_test(NAME avf_phase3_gtcrn_test COMMAND avf_phase3_gtcrn_test)
+        add_executable(avf_gtcrn_denoiser_test tests/gtcrn_denoiser_test.cpp)
+        target_link_libraries(avf_gtcrn_denoiser_test PRIVATE assistvoxflow)
+        add_test(NAME avf_gtcrn_denoiser_test COMMAND avf_gtcrn_denoiser_test)
     endif()
 
     if (AVF_ENABLE_AUDIO_IO)
-        add_executable(avf_phase4_audio_io_test tests/phase4_audio_io_test.cpp)
-        target_link_libraries(avf_phase4_audio_io_test PRIVATE assistvoxflow)
-        add_test(NAME avf_phase4_audio_io_test COMMAND avf_phase4_audio_io_test)
+        add_executable(avf_audio_io_test tests/audio_io_test.cpp)
+        target_link_libraries(avf_audio_io_test PRIVATE assistvoxflow)
+        add_test(NAME avf_audio_io_test COMMAND avf_audio_io_test)
     endif()
 
     if (AVF_ENABLE_AEC3 AND AVF_ENABLE_AGC2)
-        add_executable(avf_phase5_webrtc_ap_test tests/phase5_webrtc_ap_test.cpp)
-        target_link_libraries(avf_phase5_webrtc_ap_test PRIVATE assistvoxflow)
-        add_test(NAME avf_phase5_webrtc_ap_test COMMAND avf_phase5_webrtc_ap_test)
+        add_executable(avf_webrtc_ap_test tests/webrtc_ap_test.cpp)
+        target_link_libraries(avf_webrtc_ap_test PRIVATE assistvoxflow)
+        add_test(NAME avf_webrtc_ap_test COMMAND avf_webrtc_ap_test)
     endif()
-
-    add_executable(avf_phase6_session_test tests/phase6_session_test.cpp)
-    target_link_libraries(avf_phase6_session_test PRIVATE assistvoxflow)
-    target_compile_definitions(avf_phase6_session_test PRIVATE
-        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
-    )
-    add_test(NAME avf_phase6_session_test COMMAND avf_phase6_session_test)
 endif()
 
 if (AVF_ENABLE_CLI)

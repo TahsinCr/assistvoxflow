@@ -10,7 +10,7 @@ import {
   VAD,
   VoiceSession,
   listDevices,
-} from '../../bindings/node/src/index.mjs';
+} from '../bindings/node/src/index.mjs';
 
 function readWav16k(filePath) {
   const buf = fs.readFileSync(filePath);
