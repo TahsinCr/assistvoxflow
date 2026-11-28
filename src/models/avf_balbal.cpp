@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -239,6 +240,19 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         fin.seekg(static_cast<std::streamoff>(off));
         fin.read(reinterpret_cast<char *>(tmp_buf.data()), static_cast<std::streamsize>(nb));
         if (!fin) return false;
+        if (std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0 && t->type == GGML_TYPE_F32) {
+            // Pre-normalize PKM keys once at load time (saves 3 GPU L2_NORM dispatches per utterance)
+            float * kp = reinterpret_cast<float *>(tmp_buf.data());
+            const int64_t kd_len = t->ne[0];
+            const int64_t n_vecs = ggml_nelements(t) / std::max<int64_t>(1, kd_len);
+            for (int64_t v = 0; v < n_vecs; ++v) {
+                float * vec = kp + v * kd_len;
+                double ss = 0.0;
+                for (int64_t d = 0; d < kd_len; ++d) ss += static_cast<double>(vec[d]) * vec[d];
+                const float inv = 1.0f / std::sqrt(static_cast<float>(ss) + 1e-6f);
+                for (int64_t d = 0; d < kd_len; ++d) vec[d] *= inv;
+            }
+        }
         ggml_backend_tensor_set(t, tmp_buf.data(), 0, nb);
         b.tensors[name] = t;
 
@@ -297,26 +311,68 @@ void compute_balbal_mel(
     std::vector<float> pow_spec(n_fft_bins);
     const float log_guard = std::ldexp(1.0f, -24);
 
+    // 512-point portable Radix-2 Cooley-Tukey FFT using Hann window from frontend.basis[0..511]
+    constexpr int32_t N = 512;
+    static const struct FftTables {
+        std::array<uint16_t, N> bitrev{};
+        std::array<float, N / 2> tw_re{};
+        std::array<float, N / 2> tw_im{};
+        FftTables() {
+            for (int32_t i = 0; i < N; ++i) {
+                uint32_t r = 0, x = static_cast<uint32_t>(i);
+                for (int32_t b = 0; b < 9; ++b) {
+                    r = (r << 1) | (x & 1u);
+                    x >>= 1;
+                }
+                bitrev[i] = static_cast<uint16_t>(r);
+            }
+            const double two_pi_n = -2.0 * 3.14159265358979323846 / static_cast<double>(N);
+            for (int32_t k = 0; k < N / 2; ++k) {
+                tw_re[k] = static_cast<float>(std::cos(two_pi_n * k));
+                tw_im[k] = static_cast<float>(std::sin(two_pi_n * k));
+            }
+        }
+    } fft_tbl;
+
+    const float * hann_win = b.basis_host.data(); // k=0 cosine row == Hann window
+    std::array<float, N> re_buf{};
+    std::array<float, N> im_buf{};
+
     for (int64_t t = 0; t < out_frames; ++t) {
         const float * frame = padded.data() + t * hop;
-        for (int32_t k = 0; k < n_fft_bins; ++k) {
-            const float * re_b = b.basis_host.data() + static_cast<size_t>(k) * win;
-            const float * im_b = b.basis_host.data() + static_cast<size_t>(k + n_fft_bins) * win;
-            double re = 0.0, im = 0.0;
-            for (int32_t n = 0; n < win; ++n) {
-                const double x = frame[n];
-                re += x * re_b[n];
-                im += x * im_b[n];
+        for (int32_t i = 0; i < N; ++i) {
+            const uint16_t j = fft_tbl.bitrev[i];
+            re_buf[i] = frame[j] * hann_win[j];
+            im_buf[i] = 0.0f;
+        }
+        for (int32_t len = 2; len <= N; len <<= 1) {
+            const int32_t half = len >> 1;
+            const int32_t step = N / len;
+            for (int32_t i = 0; i < N; i += len) {
+                for (int32_t j = 0; j < half; ++j) {
+                    const float wr = fft_tbl.tw_re[j * step];
+                    const float wi = fft_tbl.tw_im[j * step];
+                    const int32_t i1 = i + j;
+                    const int32_t i2 = i1 + half;
+                    const float tr = wr * re_buf[i2] - wi * im_buf[i2];
+                    const float ti = wr * im_buf[i2] + wi * re_buf[i2];
+                    re_buf[i2] = re_buf[i1] - tr;
+                    im_buf[i2] = im_buf[i1] - ti;
+                    re_buf[i1] += tr;
+                    im_buf[i1] += ti;
+                }
             }
-            pow_spec[k] = static_cast<float>(re * re + im * im);
+        }
+        for (int32_t k = 0; k < n_fft_bins; ++k) {
+            pow_spec[k] = re_buf[k] * re_buf[k] + im_buf[k] * im_buf[k];
         }
         for (int32_t m = 0; m < n_mels; ++m) {
             const float * fb_row = b.fb_host.data() + static_cast<size_t>(m) * n_fft_bins;
-            double s = 0.0;
+            float s = 0.0f;
             for (int32_t k = 0; k < n_fft_bins; ++k) {
-                s += static_cast<double>(pow_spec[k]) * fb_row[k];
+                s += pow_spec[k] * fb_row[k];
             }
-            out_mel[static_cast<size_t>(t) * n_mels + m] = std::log(static_cast<float>(s) + log_guard);
+            out_mel[static_cast<size_t>(t) * n_mels + m] = std::log(s + log_guard);
         }
     }
 
@@ -769,10 +825,14 @@ avf_status_t avf_balbal_transcribe(
     const int32_t kk = balbal->hp.pkm_top_k;
     const int32_t vd = balbal->hp.pkm_value_dim;
 
+    // Reusable scratch buffers across all refiner passes
+    std::vector<float> recalled_host(static_cast<size_t>(rw * T_enc));
+    std::vector<float> sl_host(has_pkm ? static_cast<size_t>(ks * T_enc * kh) : 0);
+    std::vector<float> sr_host(has_pkm ? static_cast<size_t>(ks * T_enc * kh) : 0);
+    std::vector<int32_t> pkm_indices_host(has_pkm ? static_cast<size_t>(kk * T_enc * kh) : 0);
+    std::vector<float> pkm_weights_host(has_pkm ? static_cast<size_t>(kk * T_enc * kh) : 0);
+
     for (int32_t pass = 0; pass < balbal->hp.refiner_loops; ++pass) {
-        std::vector<float> recalled_host(static_cast<size_t>(rw * T_enc));
-        std::vector<int32_t> pkm_indices_host;
-        std::vector<float> pkm_weights_host;
 
         // Subgraph A: recalled + PKM query & top-k candidate selection
         {
@@ -808,7 +868,7 @@ avf_status_t avf_balbal_transcribe(
                     ggml_sub(pctx, q_raw, balbal->get(qn + ".running_mean")),
                     balbal->get(qn + ".inv_std"));
                 struct ggml_tensor * q_5d = ggml_l2_norm(pctx, ggml_reshape_4d(pctx, q_norm, kd, 2, kh, T_enc), 1e-6f);
-                struct ggml_tensor * keys_n = ggml_l2_norm(pctx, balbal->get("ctc_extra.acoustic_memory.keys"), 1e-6f);
+                struct ggml_tensor * keys_n = balbal->get("ctc_extra.acoustic_memory.keys"); // pre-normalized at load
 
                 struct ggml_tensor * q_l = ggml_cont(pctx, ggml_permute(pctx, ggml_view_3d(pctx, q_5d, kd, kh, T_enc, q_5d->nb[2], q_5d->nb[3], 0), 0, 2, 1, 3));
                 struct ggml_tensor * q_r = ggml_cont(pctx, ggml_permute(pctx, ggml_view_3d(pctx, q_5d, kd, kh, T_enc, q_5d->nb[2], q_5d->nb[3], q_5d->nb[1]), 0, 2, 1, 3));
@@ -842,61 +902,73 @@ avf_status_t avf_balbal_transcribe(
             }
             ggml_backend_tensor_get(recalled, recalled_host.data(), 0, recalled_host.size() * sizeof(float));
             if (has_pkm) {
-                const size_t n_scores = static_cast<size_t>(ks * T_enc * kh);
-                std::vector<float> sl_host(n_scores), sr_host(n_scores);
+                const size_t n_scores = sl_host.size();
                 ggml_backend_tensor_get(s_l, sl_host.data(), 0, n_scores * sizeof(float));
                 ggml_backend_tensor_get(s_r, sr_host.data(), 0, n_scores * sizeof(float));
 
-                const size_t n_slots = static_cast<size_t>(kk * T_enc * kh);
-                pkm_indices_host.resize(n_slots);
-                pkm_weights_host.resize(n_slots);
-                std::vector<std::pair<float, int32_t>> l_top(ks), r_top(ks);
-                std::vector<std::pair<float, int32_t>> cands(kk * kk);
-                for (int32_t h = 0; h < kh; ++h) {
-                    const float inv_t = h < static_cast<int32_t>(balbal->inv_temp_host.size())
-                        ? balbal->inv_temp_host[h]
-                        : 10.0f;
-                    for (int64_t t = 0; t < T_enc; ++t) {
-                        const float * sl_row = sl_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
-                        const float * sr_row = sr_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
-                        for (int32_t i = 0; i < ks; ++i) {
-                            l_top[i] = {sl_row[i], i};
-                            r_top[i] = {sr_row[i], i};
-                        }
-                        std::partial_sort(l_top.begin(), l_top.begin() + kk, l_top.end(),
-                            [](const auto & a, const auto & b) { return a.first > b.first; });
-                        std::partial_sort(r_top.begin(), r_top.begin() + kk, r_top.end(),
-                            [](const auto & a, const auto & b) { return a.first > b.first; });
+                auto process_head = [&](int32_t h_begin, int32_t h_end) {
+                    std::vector<std::pair<float, int32_t>> l_top(ks), r_top(ks);
+                    std::vector<std::pair<float, int32_t>> cands(kk * kk);
+                    for (int32_t h = h_begin; h < h_end; ++h) {
+                        const float inv_t = h < static_cast<int32_t>(balbal->inv_temp_host.size())
+                            ? balbal->inv_temp_host[h]
+                            : 10.0f;
+                        for (int64_t t = 0; t < T_enc; ++t) {
+                            const float * sl_row = sl_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
+                            const float * sr_row = sr_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
+                            for (int32_t i = 0; i < ks; ++i) {
+                                l_top[i] = {sl_row[i], i};
+                                r_top[i] = {sr_row[i], i};
+                            }
+                            std::partial_sort(l_top.begin(), l_top.begin() + kk, l_top.end(),
+                                [](const auto & a, const auto & b) { return a.first > b.first; });
+                            std::partial_sort(r_top.begin(), r_top.begin() + kk, r_top.end(),
+                                [](const auto & a, const auto & b) { return a.first > b.first; });
 
-                        for (int32_t il = 0; il < kk; ++il) {
-                            for (int32_t ir = 0; ir < kk; ++ir) {
-                                cands[il * kk + ir] = {
-                                    l_top[il].first + r_top[ir].first,
-                                    l_top[il].second * ks + r_top[ir].second
-                                };
+                            for (int32_t il = 0; il < kk; ++il) {
+                                for (int32_t ir = 0; ir < kk; ++ir) {
+                                    cands[il * kk + ir] = {
+                                        l_top[il].first + r_top[ir].first,
+                                        l_top[il].second * ks + r_top[ir].second
+                                    };
+                                }
+                            }
+                            std::partial_sort(cands.begin(), cands.begin() + kk, cands.end(),
+                                [](const auto & a, const auto & b) { return a.first > b.first; });
+
+                            const size_t base = static_cast<size_t>((t * kh + h) * kk);
+                            float max_s = -std::numeric_limits<float>::infinity();
+                            for (int32_t k = 0; k < kk; ++k) {
+                                pkm_indices_host[base + k] = cands[k].second;
+                                const float sc = cands[k].first * inv_t;
+                                pkm_weights_host[base + k] = sc;
+                                if (sc > max_s) max_s = sc;
+                            }
+                            float sum_e = 0.0f;
+                            for (int32_t k = 0; k < kk; ++k) {
+                                pkm_weights_host[base + k] = std::exp(pkm_weights_host[base + k] - max_s);
+                                sum_e += pkm_weights_host[base + k];
+                            }
+                            const float inv_sum = sum_e > 0.0f ? 1.0f / sum_e : 0.0f;
+                            for (int32_t k = 0; k < kk; ++k) {
+                                pkm_weights_host[base + k] *= inv_sum;
                             }
                         }
-                        std::partial_sort(cands.begin(), cands.begin() + kk, cands.end(),
-                            [](const auto & a, const auto & b) { return a.first > b.first; });
-
-                        const size_t base = static_cast<size_t>((t * kh + h) * kk);
-                        float max_s = -std::numeric_limits<float>::infinity();
-                        for (int32_t k = 0; k < kk; ++k) {
-                            pkm_indices_host[base + k] = cands[k].second;
-                            const float sc = cands[k].first * inv_t;
-                            pkm_weights_host[base + k] = sc;
-                            if (sc > max_s) max_s = sc;
-                        }
-                        float sum_e = 0.0f;
-                        for (int32_t k = 0; k < kk; ++k) {
-                            pkm_weights_host[base + k] = std::exp(pkm_weights_host[base + k] - max_s);
-                            sum_e += pkm_weights_host[base + k];
-                        }
-                        const float inv_sum = sum_e > 0.0f ? 1.0f / sum_e : 0.0f;
-                        for (int32_t k = 0; k < kk; ++k) {
-                            pkm_weights_host[base + k] *= inv_sum;
-                        }
                     }
+                };
+
+                const int32_t n_workers = (T_enc >= 16 && balbal->threads > 1) ? std::min(balbal->threads, kh) : 1;
+                if (n_workers <= 1) {
+                    process_head(0, kh);
+                } else {
+                    std::vector<std::thread> pool;
+                    pool.reserve(n_workers);
+                    for (int32_t w = 0; w < n_workers; ++w) {
+                        const int32_t h0 = (w * kh) / n_workers;
+                        const int32_t h1 = ((w + 1) * kh) / n_workers;
+                        if (h0 < h1) pool.emplace_back(process_head, h0, h1);
+                    }
+                    for (auto & th : pool) th.join();
                 }
             }
             ggml_backend_sched_reset(balbal->sched);
