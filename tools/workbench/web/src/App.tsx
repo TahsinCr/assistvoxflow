@@ -169,7 +169,9 @@ export default function App() {
   const [labUseAgc2, setLabUseAgc2] = useState(true);
   const [labUseGtcrn, setLabUseGtcrn] = useState(true);
   const [labUseVad, setLabUseVad] = useState(true);
-  const [labRunStt, setLabRunStt] = useState(false);
+  const [labRunStt, setLabRunStt] = useState(true);
+  const [labCompareRaw, setLabCompareRaw] = useState(true);
+  const [labRefText, setLabRefText] = useState('');
 
   const [vadThreshold, setVadThreshold] = useState(0.35);
   const [minSpeechMs, setMinSpeechMs] = useState(250);
@@ -772,6 +774,8 @@ export default function App() {
       fd.append('balbal_temperature', String(balbalTemp));
       fd.append('balbal_blank_bias', String(balbalBlankBias));
       fd.append('run_stt', String(labRunStt));
+      fd.append('compare_raw_stt', String(labCompareRaw));
+      fd.append('reference_text', labRefText);
       fd.append('stt_model', sttModel);
       fd.append('language', language);
       fd.append('backend', backend);
@@ -1672,7 +1676,25 @@ export default function App() {
                       <input type="checkbox" checked={labRunStt} onChange={(e) => setLabRunStt(e.target.checked)} />
                       Also Transcribe (STT)
                     </label>
+                    {labRunStt && (
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={labCompareRaw} onChange={(e) => setLabCompareRaw(e.target.checked)} />
+                        Compare Raw vs DSP
+                      </label>
+                    )}
                   </div>
+
+                  {labRunStt && (
+                    <div className="field" style={{ marginTop: 10 }}>
+                      <label>Reference Text (Söylediğin metin — WER / CER ve hata analizi için)</label>
+                      <textarea
+                        rows={2}
+                        placeholder="Örn: Bugün hava çok güzel, dışarı çıkıp biraz yürüyüş yapalım."
+                        value={labRefText}
+                        onChange={(e) => setLabRefText(e.target.value)}
+                      />
+                    </div>
+                  )}
 
                   <div style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                     <button className="btn primary" disabled={!labBlob || labBusy || labRecording} onClick={runAudioLab}>
@@ -1719,10 +1741,34 @@ export default function App() {
                 )}
 
                 {labRes?.stt_text !== null && labRes?.stt_text !== undefined && (
-                  <div className="panel">
-                    <div className="panel-title"><span>Processed Audio STT ({labRes.stt_lang})</span></div>
-                    <div className="transcript-box" style={{ minHeight: 80 }}>
-                      {labRes.stt_text || <span style={{ color: 'var(--muted)' }}>(Empty transcript)</span>}
+                  <div className={labRes.raw_stt_text !== null && labRes.raw_stt_text !== undefined ? 'row-2' : ''}>
+                    {labRes.raw_stt_text !== null && labRes.raw_stt_text !== undefined && (
+                      <div className="panel">
+                        <div className="panel-title">
+                          <span>RAW Audio STT ({labRes.raw_stt_lang})</span>
+                          {labRes.raw_stt_metrics && (
+                            <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--accent)' }}>
+                              WER {labRes.raw_stt_metrics.wer_pct}% · CER {labRes.raw_stt_metrics.cer_pct}% (Sub:{labRes.raw_stt_metrics.subs} Del:{labRes.raw_stt_metrics.dels} Ins:{labRes.raw_stt_metrics.ins})
+                            </span>
+                          )}
+                        </div>
+                        <div className="transcript-box" style={{ minHeight: 80 }}>
+                          {labRes.raw_stt_text || <span style={{ color: 'var(--muted)' }}>(Empty transcript)</span>}
+                        </div>
+                      </div>
+                    )}
+                    <div className="panel">
+                      <div className="panel-title">
+                        <span>{labRes.applied?.length ? `Processed Audio STT (${labRes.stt_lang})` : `STT Output (${labRes.stt_lang})`}</span>
+                        {labRes.stt_metrics && (
+                          <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--ok)' }}>
+                            WER {labRes.stt_metrics.wer_pct}% · CER {labRes.stt_metrics.cer_pct}% (Sub:{labRes.stt_metrics.subs} Del:{labRes.stt_metrics.dels} Ins:{labRes.stt_metrics.ins})
+                          </span>
+                        )}
+                      </div>
+                      <div className="transcript-box" style={{ minHeight: 80 }}>
+                        {labRes.stt_text || <span style={{ color: 'var(--muted)' }}>(Empty transcript)</span>}
+                      </div>
                     </div>
                   </div>
                 )}

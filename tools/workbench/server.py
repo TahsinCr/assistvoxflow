@@ -1569,6 +1569,53 @@ def _dbfs(arr: np.ndarray) -> tuple[float, float]:
     return rms_db, peak_db
 
 
+def _wer_cer(ref: str, hyp: str) -> dict[str, Any]:
+    """Compute normalized WER/CER plus substitution/deletion/insertion counts."""
+    import re
+
+    def _norm(s: str) -> str:
+        s = s.replace("İ", "i").replace("I", "ı").lower()
+        s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
+        return " ".join(s.split())
+
+    def _edit_ops(a: list[str], b: list[str]) -> tuple[int, int, int, int]:
+        n, m = len(a), len(b)
+        dp = [[(0, 0, 0, 0) for _ in range(m + 1)] for _ in range(n + 1)]
+        for i in range(1, n + 1):
+            dp[i][0] = (i, 0, i, 0)
+        for j in range(1, m + 1):
+            dp[0][j] = (j, 0, 0, j)
+        for i in range(1, n + 1):
+            for j in range(1, m + 1):
+                if a[i - 1] == b[j - 1]:
+                    dp[i][j] = dp[i - 1][j - 1]
+                else:
+                    sub = dp[i - 1][j - 1]
+                    dlt = dp[i - 1][j]
+                    ins = dp[i][j - 1]
+                    c_sub = (sub[0] + 1, sub[1] + 1, sub[2], sub[3])
+                    c_del = (dlt[0] + 1, dlt[1], dlt[2] + 1, dlt[3])
+                    c_ins = (ins[0] + 1, ins[1], ins[2], ins[3] + 1)
+                    dp[i][j] = min(c_sub, c_del, c_ins, key=lambda x: x[0])
+        return dp[n][m]
+
+    rn, hn = _norm(ref), _norm(hyp)
+    rw, hw = rn.split(), hn.split()
+    w_dist, subs, dels, ins = _edit_ops(rw, hw)
+    c_dist, _, _, _ = _edit_ops(list(rn.replace(" ", "")), list(hn.replace(" ", "")))
+    rc_len = max(1, len(rn.replace(" ", "")))
+    rw_len = max(1, len(rw))
+    return {
+        "wer_pct": round((w_dist / rw_len) * 100.0, 2) if rw else 0.0,
+        "cer_pct": round((c_dist / rc_len) * 100.0, 2) if rn else 0.0,
+        "subs": subs,
+        "dels": dels,
+        "ins": ins,
+        "ref_words": len(rw),
+        "hyp_words": len(hw),
+    }
+
+
 @app.post("/api/audio-lab")
 async def api_audio_lab(
     file: UploadFile = File(...),
@@ -1584,9 +1631,18 @@ async def api_audio_lab(
     agc2_headroom_db: float = Form(6.0),
     agc2_max_gain_db: float = Form(30.0),
     run_stt: bool = Form(False),
+    compare_raw_stt: bool = Form(True),
+    reference_text: str = Form(""),
     stt_model: str = Form("auto"),
     language: str = Form("tr"),
     backend: str = Form("auto"),
+    qwen_context: str = Form(""),
+    qwen_max_tokens: int = Form(256),
+    qwen_top_p: float = Form(0.95),
+    qwen_ctx_size: int = Form(4096),
+    balbal_itn: bool = Form(True),
+    balbal_temperature: float = Form(1.0),
+    balbal_blank_bias: float = Form(0.0),
 ) -> dict[str, Any]:
     raw = await file.read()
     pcm_in, _ = _decode_wav_16k(raw)
@@ -1684,6 +1740,10 @@ async def api_audio_lab(
 
         stt_text = None
         stt_lang = None
+        stt_metrics = None
+        raw_stt_text = None
+        raw_stt_lang = None
+        raw_stt_metrics = None
         if run_stt:
             with MANAGER._lock:
                 stt_inst = MANAGER.stt
@@ -1694,21 +1754,29 @@ async def api_audio_lab(
                 if _is_balbal_stt(stt_path):
                     temp_stt = BalbalAsrEngine(model=stt_path)
                 elif _is_qwen_stt(stt_path):
-                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend)
+                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
                 else:
                     temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
                 stt_inst = temp_stt
+
+            def _exec_stt(samples: np.ndarray) -> tuple[str, str]:
+                if isinstance(stt_inst, BalbalAsrEngine):
+                    return stt_inst.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
+                if isinstance(stt_inst, QwenAsrEngine):
+                    return stt_inst.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
+                r = stt_inst.transcribe(samples)
+                return r.text.strip(), r.language
+
             t_stt = time.perf_counter()
-            if isinstance(stt_inst, BalbalAsrEngine):
-                stt_text, stt_lang = stt_inst.transcribe(pcm_out)
-            elif isinstance(stt_inst, QwenAsrEngine):
-                stt_text, stt_lang = stt_inst.transcribe(pcm_out, language=language)
-            else:
-                res = stt_inst.transcribe(pcm_out)
-                stt_text = res.text.strip()
-                stt_lang = res.language
+            stt_text, stt_lang = _exec_stt(pcm_out)
             if temp_stt is None:
                 MANAGER.record_use("stt", (time.perf_counter() - t_stt) * 1000.0)
+            if reference_text.strip():
+                stt_metrics = _wer_cer(reference_text, stt_text)
+            if compare_raw_stt and applied:
+                raw_stt_text, raw_stt_lang = _exec_stt(pcm_in)
+                if reference_text.strip():
+                    raw_stt_metrics = _wer_cer(reference_text, raw_stt_text)
 
         return {
             "audio_sec": round(len(pcm_in) / 16000.0, 3),
@@ -1721,6 +1789,10 @@ async def api_audio_lab(
             "vad_speech": vad_speech,
             "stt_text": stt_text,
             "stt_lang": stt_lang,
+            "stt_metrics": stt_metrics,
+            "raw_stt_text": raw_stt_text,
+            "raw_stt_lang": raw_stt_lang,
+            "raw_stt_metrics": raw_stt_metrics,
             "input_wav_base64": base64.b64encode(_encode_wav_bytes(pcm_in, 16000)).decode("ascii"),
             "output_wav_base64": base64.b64encode(_encode_wav_bytes(pcm_out, 16000)).decode("ascii"),
         }
