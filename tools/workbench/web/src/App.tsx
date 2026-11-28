@@ -139,6 +139,8 @@ export default function App() {
   const [bargeBenchBusy, setBargeBenchBusy] = useState(false);
   const [bargeBenchRows, setBargeBenchRows] = useState<any[]>([]);
   const [modelBusy, setModelBusy] = useState<string | null>(null);
+  const [catalogFilter, setCatalogFilter] = useState<'all' | 'stt' | 'tts' | 'vad' | 'denoiser'>('all');
+  const [catalogSearch, setCatalogSearch] = useState('');
 
   const micRef = useRef<BrowserMicStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -1251,8 +1253,26 @@ export default function App() {
             {tab === 'models' && (
               <div className="panel">
                 <div className="panel-title">
-                  <span>Model Catalog &amp; Memory Manager (shared `data/models/`)</span>
-                  <button className="btn sm" onClick={() => void refreshInfo()}>Refresh</button>
+                  <span>Official Model Catalog &amp; Memory Manager (shared `data/models/`)</span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    {(['all', 'stt', 'tts', 'vad', 'denoiser'] as const).map((f) => (
+                      <button
+                        key={f}
+                        className={`btn sm ${catalogFilter === f ? 'primary' : ''}`}
+                        onClick={() => setCatalogFilter(f)}
+                      >
+                        {f.toUpperCase()}
+                      </button>
+                    ))}
+                    <input
+                      type="text"
+                      placeholder="Filter..."
+                      style={{ width: 150 }}
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                    />
+                    <button className="btn sm" onClick={() => void refreshInfo()}>Refresh</button>
+                  </div>
                 </div>
                 <table className="bench">
                   <thead>
@@ -1267,7 +1287,10 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {info?.catalog.map((m) => {
+                    {info?.catalog
+                      .filter((m) => (catalogFilter === 'all' || m.kind === catalogFilter))
+                      .filter((m) => !catalogSearch.trim() || m.filename.toLowerCase().includes(catalogSearch.toLowerCase()))
+                      .map((m) => {
                       const loaded = info.loaded_models?.[m.kind]?.filename === m.filename;
                       const dl = m.download_state;
                       return (

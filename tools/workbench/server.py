@@ -380,17 +380,20 @@ def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
     def _worker() -> None:
         try:
             MODELS_DIR.mkdir(parents=True, exist_ok=True)
-            if filename.startswith("supertonic-3-") and filename.endswith(".gguf"):
-                ftype = "f16" if "f16" in filename else "q8_0"
+            if filename.startswith(("supertonic-3-", "supertonic-2-")) and filename.endswith(".gguf"):
+                arch = "supertonic3" if filename.startswith("supertonic-3-") else "supertonic2"
+                repo_id = "Supertone/supertonic-3" if arch == "supertonic3" else "Supertone/supertonic-2"
+                raw_dir = ROOT / "data" / (f"{arch}_raw")
+                ftype = "f32" if "f32" in filename else ("f16" if "f16" in filename else "q8_0")
                 py = str(VENV_PYTHON if VENV_PYTHON.is_file() else sys.executable)
                 DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": 25, "error": None}
                 proc = subprocess.run(
                     [
                         py,
                         str(CONVERTER_SCRIPT),
-                        "--arch", "supertonic3",
-                        "--repo-id", "Supertone/supertonic-3",
-                        "--download-dir", str(ROOT / "data" / "supertonic3_raw"),
+                        "--arch", arch,
+                        "--repo-id", repo_id,
+                        "--download-dir", str(raw_dir),
                         "--out", str(dest),
                         "--ftype", ftype,
                         "--validate",
