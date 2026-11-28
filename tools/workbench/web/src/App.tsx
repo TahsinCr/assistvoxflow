@@ -103,13 +103,13 @@ export default function App() {
   const [ttsTolerancePct, setTtsTolerancePct] = useState(20);
   const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
   const [ttsTailTrimDb, setTtsTailTrimDb] = useState(-42);
-  const [ttsJitWaitPct, setTtsJitWaitPct] = useState(35);
+  const [ttsLookaheadSec, setTtsLookaheadSec] = useState(2.0);
   const [ttsPrewarm, setTtsPrewarm] = useState(true);
   const [ttsMode, setTtsMode] = useState<'normal' | 'live_stream'>('live_stream');
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsRes, setTtsRes] = useState<any>(null);
   const [ttsChunksLog, setTtsChunksLog] = useState<
-    Array<{ index: number; elapsed_ms: number; audio_sec: number; chunk_wall_ms: number; chunk_rtf: number; trimmed_ms: number; pace_mode: string }>
+    Array<{ index: number; elapsed_ms: number; audio_sec: number; chunk_wall_ms: number; chunk_rtf: number; trimmed_ms: number; buffered_ahead_sec: number; pace_mode: string }>
   >([]);
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
 
@@ -496,8 +496,9 @@ export default function App() {
     setTtsBusy(true);
     setTtsRes(null);
     setTtsChunksLog([]);
-    addLog(`TTS Live Stream started (${ttsLang}, chunk=${ttsChunkTokens}, first=${ttsFirstChunkTokens}, pace=${ttsPaceMode})...`);
+    addLog(`TTS Live Stream started (${ttsLang}, chunk=${ttsChunkTokens}, first=${ttsFirstChunkTokens}, pace=${ttsPaceMode}, buffer=${ttsLookaheadSec}s)...`);
     const player = new LivePcmPlayer();
+    player.warmUp(44100);
     livePlayerRef.current = player;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws/tts-live`);
@@ -522,7 +523,7 @@ export default function App() {
         pace_mode: ttsPaceMode,
         trim_tail_db: ttsTailTrimDb,
         trim_keep_ms: 40,
-        jit_wait_pct: ttsJitWaitPct,
+        jit_lookahead_sec: ttsLookaheadSec,
         prewarm: ttsPrewarm,
         backend,
         device_index: deviceIndex,
@@ -543,6 +544,7 @@ export default function App() {
               chunk_wall_ms: msg.chunk_wall_ms ?? msg.elapsed_ms,
               chunk_rtf: msg.chunk_rtf ?? 0,
               trimmed_ms: msg.trimmed_ms ?? 0,
+              buffered_ahead_sec: msg.buffered_ahead_sec ?? 0,
               pace_mode: msg.pace_mode ?? ttsPaceMode,
             },
           ]);
@@ -998,8 +1000,8 @@ export default function App() {
                       <input type="number" min={-80} max={0} step={2} value={ttsTailTrimDb} onChange={(e) => setTtsTailTrimDb(Number(e.target.value))} />
                     </div>
                     <div className="field">
-                      <label>JIT Wait % (0-80)</label>
-                      <input type="number" min={0} max={80} step={5} value={ttsJitWaitPct} onChange={(e) => setTtsJitWaitPct(Number(e.target.value))} />
+                      <label>Buffer Ahead (s)</label>
+                      <input type="number" min={0} max={10} step={0.5} value={ttsLookaheadSec} onChange={(e) => setTtsLookaheadSec(Number(e.target.value))} />
                     </div>
                   </div>
                   <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
@@ -1229,6 +1231,7 @@ export default function App() {
                           <th style={{ padding: '4px 6px' }}>Synth Wall</th>
                           <th style={{ padding: '4px 6px' }}>Chunk RTF</th>
                           <th style={{ padding: '4px 6px' }}>Tail Trim</th>
+                          <th style={{ padding: '4px 6px' }}>Buffer</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1240,6 +1243,7 @@ export default function App() {
                             <td style={{ padding: '4px 6px' }}>{c.chunk_wall_ms} ms</td>
                             <td style={{ padding: '4px 6px' }}>{c.chunk_rtf}</td>
                             <td style={{ padding: '4px 6px' }}>{c.trimmed_ms} ms</td>
+                            <td style={{ padding: '4px 6px' }}>{c.buffered_ahead_sec}s</td>
                           </tr>
                         ))}
                       </tbody>
