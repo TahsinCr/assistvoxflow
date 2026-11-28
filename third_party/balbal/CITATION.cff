@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use balbal in your work, please cite it as below."
+title: "balbal: Turkish Speech Recognition Models"
+authors:
+  - family-names: "Yapağcı"
+    given-names: "Eray"
+date-released: 2026-10-28
+version: "2"
+url: "https://erayy.com/balbal-blog"
+repository-code: "https://github.com/erayyap/balbal"
+license: Apache-2.0
+type: software

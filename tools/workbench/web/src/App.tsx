@@ -105,7 +105,12 @@ export default function App() {
   const [qwenMaxTokens, setQwenMaxTokens] = useState(256);
   const [qwenTopP, setQwenTopP] = useState(0.95);
   const [qwenCtxSize, setQwenCtxSize] = useState(4096);
+  // Balbal ONNX params
+  const [balbalItn, setBalbalItn] = useState(true);
+  const [balbalTemp, setBalbalTemp] = useState(1.0);
+  const [balbalBlankBias, setBalbalBlankBias] = useState(0.0);
   const isQwenStt = sttModel.toLowerCase().includes('qwen3-asr');
+  const isBalbalStt = sttModel.toLowerCase().includes('balbal');
 
   // STT state
   const [sttMode, setSttMode] = useState<'normal' | 'live_mic' | 'live_file'>('normal');
@@ -441,6 +446,9 @@ export default function App() {
       fd.append('qwen_max_tokens', String(qwenMaxTokens));
       fd.append('qwen_top_p', String(qwenTopP));
       fd.append('qwen_ctx_size', String(qwenCtxSize));
+      fd.append('balbal_itn', String(balbalItn));
+      fd.append('balbal_temperature', String(balbalTemp));
+      fd.append('balbal_blank_bias', String(balbalBlankBias));
       const r = await fetch('/api/stt', { method: 'POST', body: fd });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'STT failed');
@@ -515,6 +523,9 @@ export default function App() {
             qwen_max_tokens: qwenMaxTokens,
             qwen_top_p: qwenTopP,
             qwen_ctx_size: qwenCtxSize,
+            balbal_itn: balbalItn,
+            balbal_temperature: balbalTemp,
+            balbal_blank_bias: balbalBlankBias,
           },
         }));
       };
@@ -757,6 +768,9 @@ export default function App() {
       fd.append('qwen_max_tokens', String(qwenMaxTokens));
       fd.append('qwen_top_p', String(qwenTopP));
       fd.append('qwen_ctx_size', String(qwenCtxSize));
+      fd.append('balbal_itn', String(balbalItn));
+      fd.append('balbal_temperature', String(balbalTemp));
+      fd.append('balbal_blank_bias', String(balbalBlankBias));
       fd.append('run_stt', String(labRunStt));
       fd.append('stt_model', sttModel);
       fd.append('language', language);
@@ -1065,7 +1079,7 @@ export default function App() {
               {(tab === 'stt' || tab === 'duplex') && (
                 <div className="section">
                   <div className="section-hdr">
-                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isQwenStt ? 'Qwen3-ASR Tuning' : 'Whisper STT Tuning'}</span>
+                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isBalbalStt ? 'Balbal ONNX Tuning' : isQwenStt ? 'Qwen3-ASR Tuning' : 'Whisper STT Tuning'}</span>
                   </div>
                   <div className="field">
                     <label>Model</label>
@@ -1077,7 +1091,25 @@ export default function App() {
                     </select>
                   </div>
 
-                  {!isQwenStt ? (
+                  {isBalbalStt ? (
+                    <>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Temperature <span className="val">{balbalTemp.toFixed(2)}</span></label>
+                          <input type="range" min={0.5} max={2.0} step={0.05} value={balbalTemp} onChange={(e) => setBalbalTemp(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>Blank Bias <span className="val">{balbalBlankBias.toFixed(2)}</span></label>
+                          <input type="range" min={-2.0} max={2.0} step={0.1} value={balbalBlankBias} onChange={(e) => setBalbalBlankBias(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>Live Step ms (0=1200ms)</label>
+                        <input type="number" min={0} step={100} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
+                      </div>
+                      <div className="check-row"><span>ITN Digits (sayı → rakam)</span><input type="checkbox" checked={balbalItn} onChange={(e) => setBalbalItn(e.target.checked)} /></div>
+                    </>
+                  ) : !isQwenStt ? (
                     <>
                       <div className="row-2">
                         <div className="field">
