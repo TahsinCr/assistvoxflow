@@ -41,6 +41,8 @@ struct avf_session {
     bool in_speech = false;
     int32_t silence_ms = 0;
     int32_t speech_ms = 0;
+    int32_t barge_in_speech_ms = 0;
+    float base_vad_threshold = 0.5f;
 
     void process_10ms_frame(const float * frame_16k) {
         std::array<float, kFrame10ms> clean_frame{};
@@ -89,17 +91,38 @@ struct avf_session {
             const float * stt_in = stt_take > 0 ? stt_fifo.data() : vad_in;
 
             bool is_speech = true;
+            const bool speaking_now = tts_speaking.load(std::memory_order_acquire);
             if (vad) {
+                if (cfg.enable_barge_in && cfg.barge_in_strategy == AVF_BARGE_IN_HIGH_THRESHOLD) {
+                    const float hi_thr = (cfg.barge_in_vad_threshold > 0.0f) ? cfg.barge_in_vad_threshold : 0.75f;
+                    avf_vad_set_threshold(vad, speaking_now ? hi_thr : base_vad_threshold);
+                }
                 if (avf_vad_detect(vad, vad_in, eval_n, &is_speech) != AVF_OK) {
                     is_speech = false;
                 }
             }
 
-            if (cfg.enable_barge_in && is_speech && tts_speaking.load(std::memory_order_acquire)) {
-                avf_session_interrupt(this);
-            }
-
             const int32_t step_ms = static_cast<int32_t>((eval_n * 1000) / 16000);
+            if (cfg.enable_barge_in && speaking_now) {
+                if (is_speech) {
+                    barge_in_speech_ms += step_ms;
+                    if (cfg.barge_in_strategy == AVF_BARGE_IN_IMMEDIATE ||
+                        cfg.barge_in_strategy == AVF_BARGE_IN_HIGH_THRESHOLD) {
+                        avf_session_interrupt(this);
+                        barge_in_speech_ms = 0;
+                    } else if (cfg.barge_in_strategy == AVF_BARGE_IN_SUSTAINED) {
+                        const int32_t min_ms = (cfg.barge_in_min_speech_ms > 0) ? cfg.barge_in_min_speech_ms : 180;
+                        if (barge_in_speech_ms >= min_ms) {
+                            avf_session_interrupt(this);
+                            barge_in_speech_ms = 0;
+                        }
+                    }
+                } else {
+                    barge_in_speech_ms = 0;
+                }
+            } else {
+                barge_in_speech_ms = 0;
+            }
             const size_t max_pre_roll = static_cast<size_t>((cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16);
 
             if (is_speech) {
@@ -285,6 +308,9 @@ avf_session_config_t avf_session_config_default(void) {
     cfg.end_silence_ms = 450;
     cfg.max_utterance_ms = 15000;
     cfg.pre_roll_ms = 200;
+    cfg.barge_in_strategy = AVF_BARGE_IN_IMMEDIATE;
+    cfg.barge_in_min_speech_ms = 180;
+    cfg.barge_in_vad_threshold = 0.75f;
     return cfg;
 }
 
@@ -298,6 +324,7 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
 
     auto * s = new avf_session();
     s->cfg = *config;
+    s->base_vad_threshold = (config->vad.threshold > 0.0f) ? config->vad.threshold : 0.5f;
 
     avf_status_t st = AVF_OK;
     if (s->cfg.enable_stt && s->cfg.stt.model_path && s->cfg.stt.model_path[0]) {
@@ -311,8 +338,25 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         if (smode != AVF_STT_STREAM_NONE) {
             avf_stt_stream_config_t sc = s->cfg.stt_stream;
             sc.mode = smode;
-            if (!sc.on_transcript) sc.on_transcript = s->cfg.on_partial_transcript;
-            if (!sc.user_data) sc.user_data = s->cfg.user_data;
+            if (s->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED && s->cfg.enable_barge_in) {
+                sc.user_data = s;
+                sc.on_transcript = [](const char * confirmed, const char * partial, bool is_final, void * ud) {
+                    auto * sess = static_cast<avf_session *>(ud);
+                    if (!sess) return;
+                    const bool has_text = (confirmed && confirmed[0] != '\0') || (partial && partial[0] != '\0');
+                    if (has_text && sess->cfg.enable_barge_in &&
+                        sess->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED &&
+                        sess->tts_speaking.load(std::memory_order_acquire)) {
+                        avf_session_interrupt(sess);
+                    }
+                    if (sess->cfg.on_partial_transcript) {
+                        sess->cfg.on_partial_transcript(confirmed, partial, is_final, sess->cfg.user_data);
+                    }
+                };
+            } else {
+                if (!sc.on_transcript) sc.on_transcript = s->cfg.on_partial_transcript;
+                if (!sc.user_data) sc.user_data = s->cfg.user_data;
+            }
             st = avf_stt_stream_create(s->stt, &sc, &s->stt_stream);
             if (st != AVF_OK) { avf_session_free(s); return st; }
         }

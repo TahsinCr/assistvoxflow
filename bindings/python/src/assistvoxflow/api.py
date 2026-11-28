@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._compat import (
+    BARGE_IN_STRATEGY_MAP,
     DENOISE_MODE_MAP,
     DEVICE_TYPE_NAMES,
     STT_STREAM_MODE_MAP,
@@ -577,7 +578,11 @@ class VoiceSession:
         agc2: bool = True,
         audio_io: bool = True,
         barge_in: bool = True,
+        barge_in_strategy: str = "immediate",
+        barge_in_min_speech_ms: int = 180,
+        barge_in_vad_threshold: float = 0.75,
         end_silence_ms: int = 450,
+        configure: Callable[[object], None] | None = None,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
         self._lib = get_lib()
@@ -615,9 +620,14 @@ class VoiceSession:
         cfg.enable_audio_proc = aec3 or agc2
         cfg.enable_audio_io = audio_io
         cfg.enable_barge_in = barge_in
+        cfg.barge_in_strategy = BARGE_IN_STRATEGY_MAP.get(barge_in_strategy.lower(), 0)
+        cfg.barge_in_min_speech_ms = barge_in_min_speech_ms
+        cfg.barge_in_vad_threshold = barge_in_vad_threshold
         cfg.stt_stream_mode = STT_STREAM_MODE_MAP.get(stt_stream_mode.lower(), 0)
         cfg.denoise_mode = DENOISE_MODE_MAP.get(denoise_mode.lower(), 0)
         cfg.end_silence_ms = end_silence_ms
+        if configure is not None:
+            configure(cfg)
 
         self._utterances: queue.Queue[SttResult | None] = queue.Queue()
         self._speech_cb: Callable[[bool], None] | None = None
@@ -646,9 +656,12 @@ class VoiceSession:
                     self._utterance_cb(res)
 
         @SESSION_PARTIAL_CB
-        def _on_partial(text_ptr, is_final, _ud):
-            if self._partial_cb and text_ptr:
-                self._partial_cb(text_ptr.decode("utf-8", errors="replace"), bool(is_final))
+        def _on_partial(confirmed_ptr, partial_ptr, is_final, _ud):
+            if self._partial_cb:
+                conf = confirmed_ptr.decode("utf-8", errors="replace") if confirmed_ptr else ""
+                part = partial_ptr.decode("utf-8", errors="replace") if partial_ptr else ""
+                joined = f"{conf} {part}".strip() if (conf and part) else (conf or part)
+                self._partial_cb(joined, bool(is_final))
 
         @SESSION_SPEECH_CB
         def _on_speech(speaking, _ud):

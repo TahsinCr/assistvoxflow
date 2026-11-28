@@ -29,7 +29,7 @@ CMAKE_COMMON_FLAGS := \
 	-DAVF_ENABLE_TESTS=ON
 
 .PHONY: help all build shared static cpu debug cli node \
-        test test-python test-node validate download-models e2e install \
+        test test-python test-node validate download-models e2e workbench install \
         check-updates clean distclean
 
 help: ## Show available build, test, and maintenance targets
@@ -87,6 +87,10 @@ e2e: ## Run full real-model E2E & benchmark suite (Python + Node.js + CLI) and a
 		python3 tools/e2e/run_e2e.py
 	env -u VK_LOADER_DRIVERS_DISABLE node tools/e2e/run_e2e.mjs
 	env -u VK_LOADER_DRIVERS_DISABLE bash tools/e2e/run_cli_e2e.sh
+
+workbench: ## Launch AssistVoxFlow Engineering Workbench UI on http://127.0.0.1:8765
+	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
+		data/.venv/bin/uvicorn tools.workbench.server:app --host 127.0.0.1 --port 8765
 
 install: ## Install AssistVoxFlow headers, libraries, CMake config, and CLI to $(PREFIX)
 	cmake --install $(BUILD_DIR) --prefix $(PREFIX)

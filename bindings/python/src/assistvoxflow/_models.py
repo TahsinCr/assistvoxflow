@@ -182,6 +182,9 @@ class ModelRegistry:
             return Path(model_or_path)
 
         spec = self.recommend(kind, model=str(model_or_path), quant=quant)
+        flat = self.cache_dir / spec.filename
+        if flat.is_file():
+            return flat
         dest = self.cache_dir / spec.kind / spec.filename
         if dest.is_file():
             return dest
