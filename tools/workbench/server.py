@@ -1805,6 +1805,181 @@ async def api_audio_lab(
             temp_stt.close()
 
 
+@app.post("/api/audio-lab-bench")
+async def api_audio_lab_bench(
+    file: UploadFile = File(...),
+    models_json: str = Form("[]"),
+    presets_json: str = Form('["RAW","HPF+AGC2+GTCRN"]'),
+    reference_text: str = Form(""),
+    language: str = Form("tr"),
+    backend: str = Form("auto"),
+    vad_threshold: float = Form(0.5),
+    agc2_fixed_gain_db: float = Form(0.0),
+    agc2_headroom_db: float = Form(6.0),
+    agc2_max_gain_db: float = Form(30.0),
+    qwen_context: str = Form(""),
+    qwen_max_tokens: int = Form(256),
+    qwen_top_p: float = Form(0.95),
+    qwen_ctx_size: int = Form(4096),
+    balbal_itn: bool = Form(True),
+    balbal_temperature: float = Form(1.0),
+    balbal_blank_bias: float = Form(0.0),
+) -> dict[str, Any]:
+    """Run sequential multi-model x multi-DSP benchmark on one WAV and rank by WER/accuracy."""
+    raw = await file.read()
+    pcm_in, _ = _decode_wav_16k(raw)
+    audio_sec = round(len(pcm_in) / 16000.0, 3)
+    in_rms_db, in_peak_db = _dbfs(pcm_in)
+
+    selected_models: list[str] = [str(x) for x in json.loads(models_json or "[]") if str(x).strip()]
+    if not selected_models:
+        selected_models = ["auto"]
+    selected_presets: list[str] = [str(x) for x in json.loads(presets_json or "[]") if str(x).strip()]
+    if not selected_presets:
+        selected_presets = ["RAW"]
+
+    temp_den: avf.Denoiser | None = None
+    temp_vad: avf.VAD | None = None
+    try:
+        with MANAGER._lock:
+            den_inst = MANAGER.denoiser
+            vad_inst = MANAGER.vad
+        if den_inst is None and any("GTCRN" in p.upper() for p in selected_presets):
+            dp = MODELS_DIR / "gtcrn_streaming.safetensors"
+            if dp.is_file():
+                temp_den = avf.Denoiser(dp)
+                den_inst = temp_den
+        if vad_inst is None:
+            vp = MODELS_DIR / "ggml-silero-v6.2.0.bin"
+            if vp.is_file():
+                temp_vad = avf.VAD(vp, threshold=vad_threshold)
+                vad_inst = temp_vad
+
+        preset_audio: dict[str, np.ndarray] = {}
+        preset_stats: list[dict[str, Any]] = []
+        for p_name in selected_presets:
+            tokens = {t.strip().upper() for t in p_name.split("+") if t.strip()}
+            u_hpf = "HPF" in tokens
+            u_agc2 = "AGC2" in tokens
+            u_gtcrn = "GTCRN" in tokens
+            t_d = time.perf_counter()
+            pcm_p = np.ascontiguousarray(pcm_in, dtype=np.float32).copy()
+            if u_hpf or u_agc2:
+                ap = avf.AudioProcessor(
+                    sample_rate=16000,
+                    channels=1,
+                    aec3=False,
+                    agc2=u_agc2,
+                    high_pass_filter=u_hpf,
+                    agc2_fixed_gain_db=agc2_fixed_gain_db,
+                    agc2_headroom_db=agc2_headroom_db,
+                    agc2_max_gain_db=agc2_max_gain_db,
+                )
+                try:
+                    frames = []
+                    for off in range(0, len(pcm_p), 160):
+                        ch = pcm_p[off : off + 160]
+                        if len(ch) < 160:
+                            pad = np.zeros(160, dtype=np.float32)
+                            pad[: len(ch)] = ch
+                            frames.append(np.asarray(ap.process_capture(pad), dtype=np.float32)[: len(ch)])
+                        else:
+                            frames.append(np.asarray(ap.process_capture(ch), dtype=np.float32))
+                    pcm_p = np.concatenate(frames) if frames else pcm_p
+                finally:
+                    ap.close()
+            if u_gtcrn and den_inst is not None:
+                pcm_p = np.asarray(den_inst.denoise_offline(pcm_p).samples, dtype=np.float32)
+            dsp_ms = round((time.perf_counter() - t_d) * 1000.0, 2)
+            o_rms, o_peak = _dbfs(pcm_p)
+            v_spk = None
+            if vad_inst is not None:
+                vad_inst.reset()
+                v_spk = vad_inst.detect(pcm_p)
+            preset_audio[p_name] = pcm_p
+            preset_stats.append({
+                "preset": p_name,
+                "dsp_ms": dsp_ms,
+                "out_rms_db": o_rms,
+                "out_peak_db": o_peak,
+                "vad_speech": v_spk,
+            })
+
+        results: list[dict[str, Any]] = []
+        has_ref = bool(reference_text.strip())
+        for m_name in selected_models:
+            stt_path = _resolve_model("stt", m_name)
+            if stt_path is None or not (stt_path.is_file() or _is_balbal_stt(stt_path)):
+                results.append({"model": m_name, "preset": "-", "error": f"Model not found: {m_name}"})
+                continue
+            t_ld = time.perf_counter()
+            temp_stt: Any = None
+            try:
+                if _is_balbal_stt(stt_path):
+                    temp_stt = BalbalAsrEngine(model=stt_path)
+                elif _is_qwen_stt(stt_path):
+                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend, ctx_size=qwen_ctx_size)
+                else:
+                    temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
+                load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+                act_be = getattr(temp_stt, "active_backend", "unknown")
+
+                for p_name in selected_presets:
+                    samples = preset_audio[p_name]
+                    t_s = time.perf_counter()
+                    if isinstance(temp_stt, BalbalAsrEngine):
+                        txt, det_lang = temp_stt.transcribe(samples, itn=balbal_itn, temperature=balbal_temperature, blank_bias=balbal_blank_bias)
+                    elif isinstance(temp_stt, QwenAsrEngine):
+                        txt, det_lang = temp_stt.transcribe(samples, language=language, context=qwen_context, max_tokens=qwen_max_tokens, top_p=qwen_top_p)
+                    else:
+                        r = temp_stt.transcribe(samples)
+                        txt, det_lang = r.text.strip(), r.language
+                    stt_ms = round((time.perf_counter() - t_s) * 1000.0, 2)
+                    rtf = round((stt_ms / 1000.0) / max(audio_sec, 1e-6), 4)
+                    row: dict[str, Any] = {
+                        "model": stt_path.name,
+                        "preset": p_name,
+                        "active_backend": act_be,
+                        "load_ms": load_ms,
+                        "stt_ms": stt_ms,
+                        "rtf": rtf,
+                        "lang": det_lang,
+                        "text": txt,
+                        "error": None,
+                    }
+                    if has_ref:
+                        m_wer = _wer_cer(reference_text, txt)
+                        row.update({
+                            **m_wer,
+                            "accuracy_pct": round(max(0.0, 100.0 - m_wer["wer_pct"]), 2),
+                        })
+                    results.append(row)
+            except Exception as exc:
+                results.append({"model": m_name, "preset": "-", "error": str(exc)})
+            finally:
+                if temp_stt is not None:
+                    temp_stt.close()
+
+        results.sort(key=lambda r: (
+            1 if r.get("error") else 0,
+            r.get("wer_pct", 0.0) if has_ref else 0.0,
+            r.get("stt_ms", 1e9),
+        ))
+        return {
+            "audio_sec": audio_sec,
+            "in_rms_db": in_rms_db,
+            "in_peak_db": in_peak_db,
+            "has_reference": has_ref,
+            "preset_stats": preset_stats,
+            "results": results,
+        }
+    finally:
+        if temp_den is not None:
+            temp_den.close()
+        if temp_vad is not None:
+            temp_vad.close()
+
+
 @app.post("/api/barge-in-benchmark")
 def api_barge_in_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
     """Run deterministic A/B comparison across all 4 barge-in strategies."""
