@@ -172,6 +172,10 @@ export default function App() {
   const [labRunStt, setLabRunStt] = useState(true);
   const [labCompareRaw, setLabCompareRaw] = useState(true);
   const [labRefText, setLabRefText] = useState('');
+  const [labBenchModels, setLabBenchModels] = useState<string[]>([]);
+  const [labBenchPresets, setLabBenchPresets] = useState<string[]>(['RAW', 'HPF+AGC2', 'HPF+GTCRN', 'HPF+AGC2+GTCRN']);
+  const [labBenchBusy, setLabBenchBusy] = useState(false);
+  const [labBenchRes, setLabBenchRes] = useState<any>(null);
 
   const [vadThreshold, setVadThreshold] = useState(0.35);
   const [minSpeechMs, setMinSpeechMs] = useState(250);
@@ -795,6 +799,41 @@ export default function App() {
       addLog(`Audio Lab error: ${e.message}`, 'err');
     } finally {
       setLabBusy(false);
+    }
+  };
+
+  const runAudioLabBench = async () => {
+    if (!labBlob || labBenchModels.length === 0 || labBenchPresets.length === 0) return;
+    setLabBenchBusy(true);
+    addLog(`Audio Lab Benchmark started (${labBenchModels.length} models × ${labBenchPresets.length} DSP presets)...`);
+    try {
+      const fd = new FormData();
+      fd.append('file', labBlob, 'lab_sample.wav');
+      fd.append('models_json', JSON.stringify(labBenchModels));
+      fd.append('presets_json', JSON.stringify(labBenchPresets));
+      fd.append('reference_text', labRefText);
+      fd.append('language', language);
+      fd.append('backend', backend);
+      fd.append('vad_threshold', String(vadThreshold));
+      fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
+      fd.append('agc2_headroom_db', String(agc2Headroom));
+      fd.append('agc2_max_gain_db', String(agc2MaxGain));
+      fd.append('qwen_context', qwenContext);
+      fd.append('qwen_max_tokens', String(qwenMaxTokens));
+      fd.append('qwen_top_p', String(qwenTopP));
+      fd.append('qwen_ctx_size', String(qwenCtxSize));
+      fd.append('balbal_itn', String(balbalItn));
+      fd.append('balbal_temperature', String(balbalTemp));
+      fd.append('balbal_blank_bias', String(balbalBlankBias));
+      const r = await fetch('/api/audio-lab-bench', { method: 'POST', body: fd });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || 'Audio Lab Benchmark failed');
+      setLabBenchRes(data);
+      addLog(`Audio Lab Benchmark done: ${data.results?.length || 0} runs ranked.`, 'ok');
+    } catch (e: any) {
+      addLog(`Audio Lab Benchmark error: ${e.message}`, 'err');
+    } finally {
+      setLabBenchBusy(false);
     }
   };
 
@@ -1772,6 +1811,136 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Multi-Model &amp; DSP Matrix Benchmark</span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button className="btn sm" onClick={() => setLabBenchModels((info?.models.stt || []).map((m) => m.filename))}>Tümünü Seç</button>
+                      <button className="btn sm" onClick={() => setLabBenchModels([])}>Temizle</button>
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: 10 }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>1. Karşılaştırılacak STT Modelleri ({labBenchModels.length} seçili):</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(info?.models.stt || []).map((m) => {
+                        const checked = labBenchModels.includes(m.filename);
+                        return (
+                          <label
+                            key={m.filename}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
+                              borderRadius: 6, border: `1px solid ${checked ? 'var(--accent)' : 'var(--border)'}`,
+                              background: checked ? 'rgba(99,102,241,0.12)' : 'var(--bg)', cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setLabBenchModels((prev) => e.target.checked ? [...prev, m.filename] : prev.filter((x) => x !== m.filename))}
+                            />
+                            <span>{m.filename}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>2. Ses İyileştirme Kombinasyonları ({labBenchPresets.length} seçili):</div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {['RAW', 'HPF', 'HPF+AGC2', 'HPF+GTCRN', 'AGC2+GTCRN', 'HPF+AGC2+GTCRN'].map((pName) => {
+                        const checked = labBenchPresets.includes(pName);
+                        return (
+                          <label
+                            key={pName}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
+                              borderRadius: 6, border: `1px solid ${checked ? 'var(--ok)' : 'var(--border)'}`,
+                              background: checked ? 'rgba(34,197,94,0.12)' : 'var(--bg)', cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => setLabBenchPresets((prev) => e.target.checked ? [...prev, pName] : prev.filter((x) => x !== pName))}
+                            />
+                            <span>{pName}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    className="btn primary"
+                    disabled={!labBlob || labBenchBusy || labRecording || labBenchModels.length === 0 || labBenchPresets.length === 0}
+                    onClick={runAudioLabBench}
+                  >
+                    <Play size={13} /> {labBenchBusy ? 'Running Sequential Benchmark...' : `Run Benchmark (${labBenchModels.length} × ${labBenchPresets.length} = ${labBenchModels.length * labBenchPresets.length} tests)`}
+                  </button>
+
+                  {labBenchRes && (
+                    <div style={{ marginTop: 14, overflowX: 'auto' }}>
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>
+                        Audio: {labBenchRes.audio_sec}s · Raw RMS {labBenchRes.in_rms_db} dB · Peak {labBenchRes.in_peak_db} dB
+                      </div>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                        <thead>
+                          <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--muted)' }}>
+                            <th style={{ padding: '6px 8px' }}>#</th>
+                            <th style={{ padding: '6px 8px' }}>Model</th>
+                            <th style={{ padding: '6px 8px' }}>DSP</th>
+                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>Doğruluk</th>}
+                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>WER / CER</th>}
+                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>S / D / I</th>}
+                            <th style={{ padding: '6px 8px' }}>STT ms (RTF)</th>
+                            <th style={{ padding: '6px 8px' }}>Backend</th>
+                            <th style={{ padding: '6px 8px' }}>Transkript</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(labBenchRes.results || []).map((r: any, idx: number) => (
+                            <tr
+                              key={`${r.model}-${r.preset}-${idx}`}
+                              style={{
+                                borderBottom: '1px solid var(--border)',
+                                background: idx === 0 && !r.error ? 'rgba(34,197,94,0.08)' : undefined,
+                              }}
+                            >
+                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>{idx + 1}</td>
+                              <td style={{ padding: '6px 8px', fontWeight: idx === 0 ? 600 : 400 }}>{r.model}</td>
+                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>{r.preset}</td>
+                              {labBenchRes.has_reference && (
+                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', color: idx === 0 ? 'var(--ok)' : undefined, fontWeight: 600 }}>
+                                  {r.accuracy_pct !== undefined ? `${r.accuracy_pct}%` : '-'}
+                                </td>
+                              )}
+                              {labBenchRes.has_reference && (
+                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>
+                                  {r.wer_pct !== undefined ? `${r.wer_pct}% / ${r.cer_pct}%` : '-'}
+                                </td>
+                              )}
+                              {labBenchRes.has_reference && (
+                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>
+                                  {r.subs !== undefined ? `${r.subs} / ${r.dels} / ${r.ins}` : '-'}
+                                </td>
+                              )}
+                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>
+                                {r.error ? 'ERR' : `${r.stt_ms} (${r.rtf})`}
+                              </td>
+                              <td style={{ padding: '6px 8px', fontSize: 11, color: 'var(--muted)' }}>{r.active_backend || '-'}</td>
+                              <td style={{ padding: '6px 8px', maxWidth: 340 }}>
+                                {r.error ? <span style={{ color: 'var(--err)' }}>{r.error}</span> : (r.text || <span style={{ color: 'var(--muted)' }}>(boş)</span>)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
