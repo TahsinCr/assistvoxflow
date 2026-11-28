@@ -1307,7 +1307,9 @@ export default function App() {
                             ) : dl?.status === 'error' ? (
                               <span style={{ color: 'var(--err)' }}>ERR: {dl.error}</span>
                             ) : (
-                              <span style={{ color: 'var(--muted)' }}>MISSING</span>
+                              <span style={{ color: 'var(--muted)' }}>
+                                MISSING{m.download_size_mb ? ` (${m.download_size_mb} MB)` : ''}
+                              </span>
                             )}
                           </td>
                           <td>

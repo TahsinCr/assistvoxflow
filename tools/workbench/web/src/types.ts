@@ -14,6 +14,7 @@ export interface CatalogModel {
   min_ram_mb: number;
   downloaded: boolean;
   size_mb: number | null;
+  download_size_mb?: number | null;
   download_state?: { status: string; pct: number; error: string | null } | null;
 }
 
