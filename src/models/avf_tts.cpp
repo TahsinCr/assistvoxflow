@@ -30,8 +30,11 @@ avf_tts_config_t avf_tts_config_default(void) {
     cfg.backend = AVF_BACKEND_AUTO;
     cfg.device_index = -1;
     cfg.threads = 0;
-    cfg.stream_chunk_tokens = 300;
+    cfg.stream_chunk_tokens = 80;
     cfg.prewarm = false;
+    cfg.stream_first_chunk_tokens = 45;
+    cfg.stream_min_chunk_tokens = 30;
+    cfg.stream_chunk_tolerance_pct = 20;
     return cfg;
 }
 
@@ -63,6 +66,9 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
         opts.seed = config->seed;
         opts.n_threads = config->threads; // 0 => QVAC optimal auto NoBLAS policy
         opts.stream_chunk_tokens = config->stream_chunk_tokens > 0 ? config->stream_chunk_tokens : 0;
+        opts.stream_first_chunk_tokens = config->stream_first_chunk_tokens > 0 ? config->stream_first_chunk_tokens : 0;
+        opts.stream_min_chunk_tokens = config->stream_min_chunk_tokens > 0 ? config->stream_min_chunk_tokens : 30;
+        opts.stream_chunk_tolerance_pct = config->stream_chunk_tolerance_pct > 0 ? config->stream_chunk_tolerance_pct : 20;
 
         if (dev.use_gpu) {
             opts.n_gpu_layers = 999;

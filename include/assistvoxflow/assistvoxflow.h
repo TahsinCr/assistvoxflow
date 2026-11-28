@@ -134,8 +134,11 @@ typedef struct avf_tts_config_t {
     avf_backend_mode_t backend;
     int32_t device_index;        /* -1 => auto-select best matching device */
     int32_t threads;             /* 0 => auto (optimal NoBLAS CPU auto-policy) */
-    int32_t stream_chunk_tokens; /* default 300 to avoid duration_predictor saturation; 0 = single pass */
+    int32_t stream_chunk_tokens; /* default 80 (~1.5-3s per chunk); 0 = single pass */
     bool prewarm;                /* warm up shader/graph caches on creation */
+    int32_t stream_first_chunk_tokens;  /* default 45 for low TTFA; 0 = same as stream_chunk_tokens */
+    int32_t stream_min_chunk_tokens;    /* default 30 hard floor to prevent phoneme glitches */
+    int32_t stream_chunk_tolerance_pct; /* default 20 boundary-snap window (%) */
 } avf_tts_config_t;
 
 AVF_API avf_tts_config_t avf_tts_config_default(void);

@@ -497,7 +497,10 @@ class TTS:
         backend: str | int = "auto",
         device_index: int = -1,
         threads: int = 0,
-        stream_chunk_tokens: int = 300,
+        stream_chunk_tokens: int = 80,
+        stream_first_chunk_tokens: int = 45,
+        stream_min_chunk_tokens: int = 30,
+        stream_chunk_tolerance_pct: int = 20,
         prewarm: bool = True,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
@@ -514,6 +517,9 @@ class TTS:
         cfg.device_index = device_index
         cfg.threads = threads
         cfg.stream_chunk_tokens = stream_chunk_tokens
+        cfg.stream_first_chunk_tokens = stream_first_chunk_tokens
+        cfg.stream_min_chunk_tokens = stream_min_chunk_tokens
+        cfg.stream_chunk_tolerance_pct = stream_chunk_tolerance_pct
         cfg.prewarm = prewarm
         self._handle = ctypes.c_void_p()
         check(self._lib.avf_tts_create(ctypes.byref(cfg), ctypes.byref(self._handle)))

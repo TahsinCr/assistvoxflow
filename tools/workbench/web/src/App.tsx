@@ -85,6 +85,7 @@ export default function App() {
   const [sttRes, setSttRes] = useState<any>(null);
   const [sttLivePartial, setSttLivePartial] = useState('');
   const [sttLiveFinal, setSttLiveFinal] = useState<string[]>([]);
+  const [sttStreamStats, setSttStreamStats] = useState<{ step: number; stepMs: number; mode: string } | null>(null);
 
   // TTS params & state
   const [ttsModel, setTtsModel] = useState('auto');
@@ -96,11 +97,18 @@ export default function App() {
   const [ttsSteps, setTtsSteps] = useState(0);
   const [ttsSpeed, setTtsSpeed] = useState(0.0);
   const [ttsSeed, setTtsSeed] = useState(42);
-  const [ttsChunkTokens, setTtsChunkTokens] = useState(300);
+  const [ttsChunkTokens, setTtsChunkTokens] = useState(80);
+  const [ttsFirstChunkTokens, setTtsFirstChunkTokens] = useState(45);
+  const [ttsMinChunkTokens, setTtsMinChunkTokens] = useState(30);
+  const [ttsTolerancePct, setTtsTolerancePct] = useState(20);
+  const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
   const [ttsPrewarm, setTtsPrewarm] = useState(true);
   const [ttsMode, setTtsMode] = useState<'normal' | 'live_stream'>('live_stream');
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsRes, setTtsRes] = useState<any>(null);
+  const [ttsChunksLog, setTtsChunksLog] = useState<
+    Array<{ index: number; elapsed_ms: number; audio_sec: number; chunk_wall_ms: number; chunk_rtf: number; pace_mode: string }>
+  >([]);
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
 
   // Denoise & VAD
@@ -243,6 +251,9 @@ export default function App() {
           speed: ttsSpeed,
           seed: ttsSeed,
           stream_chunk_tokens: ttsChunkTokens,
+          stream_first_chunk_tokens: ttsFirstChunkTokens,
+          stream_min_chunk_tokens: ttsMinChunkTokens,
+          stream_chunk_tolerance_pct: ttsTolerancePct,
           prewarm: ttsPrewarm,
         });
       } else if (kind === 'vad') {
@@ -370,6 +381,7 @@ export default function App() {
       wsRef.current = ws;
       setSttLivePartial('');
       setSttLiveFinal([]);
+      setSttStreamStats({ step: 0, stepMs: 0, mode: sttStreamMode });
       ws.onopen = () => {
         ws.send(JSON.stringify({
           cmd: 'start',
@@ -395,9 +407,15 @@ export default function App() {
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'status' && msg.state === 'running') {
-          addLog(`Live STT session ready in ${msg.init_ms} ms`, 'ok');
+          setSttStreamStats({ step: 0, stepMs: 0, mode: msg.stt_stream_mode || sttStreamMode });
+          addLog(`Live STT session ready in ${msg.init_ms} ms (mode=${msg.stt_stream_mode || sttStreamMode})`, 'ok');
         } else if (msg.type === 'partial') {
           setSttLivePartial(msg.text || '');
+          setSttStreamStats({
+            step: msg.step ?? 0,
+            stepMs: msg.step_elapsed_ms ?? 0,
+            mode: msg.stream_mode || sttStreamMode,
+          });
         } else if (msg.type === 'utterance') {
           setSttLivePartial('');
           if (msg.text) {
@@ -444,6 +462,9 @@ export default function App() {
             speed: ttsSpeed,
             seed: ttsSeed,
             stream_chunk_tokens: ttsChunkTokens,
+            stream_first_chunk_tokens: ttsFirstChunkTokens,
+            stream_min_chunk_tokens: ttsMinChunkTokens,
+            stream_chunk_tolerance_pct: ttsTolerancePct,
             prewarm: ttsPrewarm,
             backend,
             device_index: deviceIndex,
@@ -454,6 +475,7 @@ export default function App() {
         const data = await r.json();
         if (!r.ok) throw new Error(data.detail || 'TTS failed');
         setTtsRes(data);
+        setTtsChunksLog([]);
         if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
         setTtsAudioUrl(b64ToAudioUrl(data.wav_base64));
         addLog(
@@ -471,7 +493,8 @@ export default function App() {
     // Live Streaming TTS over WebSocket -> real-time WebAudio chunk playback!
     setTtsBusy(true);
     setTtsRes(null);
-    addLog(`TTS Live Stream started (${ttsLang}, chunk_tokens=${ttsChunkTokens})...`);
+    setTtsChunksLog([]);
+    addLog(`TTS Live Stream started (${ttsLang}, chunk=${ttsChunkTokens}, first=${ttsFirstChunkTokens}, pace=${ttsPaceMode})...`);
     const player = new LivePcmPlayer();
     livePlayerRef.current = player;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -491,6 +514,10 @@ export default function App() {
         speed: ttsSpeed,
         seed: ttsSeed,
         stream_chunk_tokens: ttsChunkTokens,
+        stream_first_chunk_tokens: ttsFirstChunkTokens,
+        stream_min_chunk_tokens: ttsMinChunkTokens,
+        stream_chunk_tolerance_pct: ttsTolerancePct,
+        pace_mode: ttsPaceMode,
         prewarm: ttsPrewarm,
         backend,
         device_index: deviceIndex,
@@ -502,7 +529,18 @@ export default function App() {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'chunk_meta') {
           lastMetaSr = msg.sample_rate;
-          addLog(`TTS chunk #${msg.index} arrived at ${msg.elapsed_ms} ms (${msg.n_samples} samples)`);
+          setTtsChunksLog((prev) => [
+            ...prev,
+            {
+              index: msg.index,
+              elapsed_ms: msg.elapsed_ms,
+              audio_sec: msg.audio_sec ?? 0,
+              chunk_wall_ms: msg.chunk_wall_ms ?? msg.elapsed_ms,
+              chunk_rtf: msg.chunk_rtf ?? 0,
+              pace_mode: msg.pace_mode ?? ttsPaceMode,
+            },
+          ]);
+          addLog(`TTS chunk #${msg.index} at ${msg.elapsed_ms} ms (${msg.audio_sec ?? '?'}s, RTF=${msg.chunk_rtf ?? '?'})`);
         } else if (msg.type === 'done') {
           setTtsRes(msg);
           const blob = player.getCombinedWavBlob();
@@ -601,6 +639,9 @@ export default function App() {
           tts_language: ttsLang,
           tts_seed: ttsSeed,
           stream_chunk_tokens: ttsChunkTokens,
+          stream_first_chunk_tokens: ttsFirstChunkTokens,
+          stream_min_chunk_tokens: ttsMinChunkTokens,
+          stream_chunk_tolerance_pct: ttsTolerancePct,
           prewarm: ttsPrewarm,
           beam_size: beamSize,
           temperature,
@@ -701,6 +742,7 @@ export default function App() {
         {loaded && (
           <div style={{ fontFamily: 'var(--mono)', fontSize: 11, color: '#a1a1aa', marginBottom: 8 }}>
             {loaded.filename} · {loaded.active_backend}
+            {loaded.size_mb ? ` · ${loaded.size_mb} MB` : ''}
           </div>
         )}
         <div className="row-2">
@@ -754,7 +796,9 @@ export default function App() {
         <div className="hw-strip">
           {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) =>
             info?.loaded_models?.[k] ? (
-              <span key={k} className="chip loaded">{k.toUpperCase()}: ON</span>
+              <span key={k} className="chip loaded">
+                {k.toUpperCase()}: ON{info.loaded_models[k]?.size_mb ? ` (${info.loaded_models[k]?.size_mb} MB)` : ''}
+              </span>
             ) : null,
           )}
           {info?.compute_devices.map((d) => (
@@ -915,8 +959,31 @@ export default function App() {
                       <input type="number" value={ttsSeed} onChange={(e) => setTtsSeed(Number(e.target.value))} />
                     </div>
                     <div className="field">
-                      <label>Chunk Tokens</label>
-                      <input type="number" min={0} step={50} value={ttsChunkTokens} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
+                      <label>Chunk Tokens (80)</label>
+                      <input type="number" min={0} step={10} value={ttsChunkTokens} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>First Chunk (45)</label>
+                      <input type="number" min={0} step={5} value={ttsFirstChunkTokens} onChange={(e) => setTtsFirstChunkTokens(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Min Chunk (30)</label>
+                      <input type="number" min={0} step={5} value={ttsMinChunkTokens} onChange={(e) => setTtsMinChunkTokens(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Tolerance % (20)</label>
+                      <input type="number" min={0} max={100} step={5} value={ttsTolerancePct} onChange={(e) => setTtsTolerancePct(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Stream Pacing</label>
+                      <select value={ttsPaceMode} onChange={(e) => setTtsPaceMode(e.target.value as any)}>
+                        <option value="just_in_time">Just-in-Time (Low CPU/GPU)</option>
+                        <option value="burst">Burst (Max Throughput)</option>
+                      </select>
                     </div>
                   </div>
                   <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
@@ -1036,7 +1103,14 @@ export default function App() {
                 )}
 
                 <div className="panel" style={{ flex: 1 }}>
-                  <div className="panel-title"><span>Transcript Output</span></div>
+                  <div className="panel-title">
+                    <span>Transcript Output</span>
+                    {sttMode === 'live_mic' && sttStreamStats && (
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
+                        mode={sttStreamStats.mode} · step #{sttStreamStats.step} · {sttStreamStats.stepMs} ms
+                      </span>
+                    )}
+                  </div>
                   <div className="transcript-box" style={{ minHeight: 170 }}>
                     {sttMode === 'live_mic' ? (
                       <>
@@ -1088,7 +1162,18 @@ export default function App() {
                       <Play size={13} /> {ttsBusy ? 'Streaming / Synthesizing...' : ttsMode === 'live_stream' ? 'Stream & Play Live' : 'Synthesize WAV'}
                     </button>
                     {ttsBusy && ttsMode === 'live_stream' && (
-                      <button className="btn danger" onClick={() => { livePlayerRef.current?.stop(); ttsWsRef.current?.close(); setTtsBusy(false); }}>
+                      <button
+                        className="btn danger"
+                        onClick={() => {
+                          if (ttsWsRef.current?.readyState === WebSocket.OPEN) {
+                            ttsWsRef.current.send(JSON.stringify({ cmd: 'stop' }));
+                          }
+                          livePlayerRef.current?.stop();
+                          ttsWsRef.current?.close();
+                          setTtsBusy(false);
+                          addLog('TTS stream stopped & cancelled by user', 'warn');
+                        }}
+                      >
                         <Square size={13} /> Stop Playback
                       </button>
                     )}
@@ -1108,6 +1193,39 @@ export default function App() {
                     <div className="metric-card"><div className="k">Total Wall</div><div className="v">{ttsRes.wall_ms} ms</div></div>
                     <div className="metric-card"><div className="k">RTF</div><div className="v">{ttsRes.rtf}</div></div>
                     <div className="metric-card"><div className="k">Audio / Chunks</div><div className="v">{ttsRes.audio_sec}s / {ttsRes.chunks}</div></div>
+                  </div>
+                )}
+
+                {ttsChunksLog.length > 0 && (
+                  <div className="panel">
+                    <div className="panel-title">
+                      <span>Live Chunk Timeline</span>
+                      <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
+                        {ttsChunksLog.length} chunks · pace={ttsChunksLog[0]?.pace_mode}
+                      </span>
+                    </div>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: 'var(--mono)', fontSize: 11 }}>
+                      <thead>
+                        <tr style={{ color: 'var(--muted)', textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+                          <th style={{ padding: '4px 6px' }}>#</th>
+                          <th style={{ padding: '4px 6px' }}>Arrived</th>
+                          <th style={{ padding: '4px 6px' }}>Audio</th>
+                          <th style={{ padding: '4px 6px' }}>Synth Wall</th>
+                          <th style={{ padding: '4px 6px' }}>Chunk RTF</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ttsChunksLog.map((c) => (
+                          <tr key={c.index} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                            <td style={{ padding: '4px 6px' }}>{c.index}</td>
+                            <td style={{ padding: '4px 6px' }}>{c.elapsed_ms} ms</td>
+                            <td style={{ padding: '4px 6px' }}>{c.audio_sec}s</td>
+                            <td style={{ padding: '4px 6px' }}>{c.chunk_wall_ms} ms</td>
+                            <td style={{ padding: '4px 6px' }}>{c.chunk_rtf}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
 
