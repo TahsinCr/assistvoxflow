@@ -152,6 +152,8 @@ export default function App() {
   const [labBusy, setLabBusy] = useState(false);
   const [labRes, setLabRes] = useState<any>(null);
   const [labUseHpf, setLabUseHpf] = useState(true);
+  const [labUseAec3, setLabUseAec3] = useState(false);
+  const [labRefFile, setLabRefFile] = useState<File | null>(null);
   const [labUseAgc2, setLabUseAgc2] = useState(true);
   const [labUseGtcrn, setLabUseGtcrn] = useState(true);
   const [labUseVad, setLabUseVad] = useState(true);
@@ -709,7 +711,10 @@ export default function App() {
     try {
       const fd = new FormData();
       fd.append('file', labBlob, 'lab_sample.wav');
+      if (labUseAec3 && labRefFile) fd.append('ref_file', labRefFile);
       fd.append('use_hpf', String(labUseHpf));
+      fd.append('use_aec3', String(labUseAec3));
+      fd.append('stream_delay_ms', String(streamDelayMs));
       fd.append('use_agc2', String(labUseAgc2));
       fd.append('use_gtcrn', String(labUseGtcrn));
       fd.append('use_vad', String(labUseVad));
@@ -1535,6 +1540,10 @@ export default function App() {
                       High-Pass Filter (&lt;80 Hz)
                     </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                      <input type="checkbox" checked={labUseAec3} onChange={(e) => setLabUseAec3(e.target.checked)} />
+                      WebRTC AEC3 (Echo)
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
                       <input type="checkbox" checked={labUseAgc2} onChange={(e) => setLabUseAgc2(e.target.checked)} />
                       WebRTC AGC2 (Gain)
                     </label>
@@ -1552,10 +1561,16 @@ export default function App() {
                     </label>
                   </div>
 
-                  <div style={{ marginTop: 12 }}>
+                  <div style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                     <button className="btn primary" disabled={!labBlob || labBusy || labRecording} onClick={runAudioLab}>
                       <Play size={13} /> {labBusy ? 'Processing...' : 'Process & Compare'}
                     </button>
+                    {labUseAec3 && (
+                      <label className="btn sm" style={{ cursor: 'pointer' }}>
+                        <Upload size={12} /> {labRefFile ? `Ref: ${labRefFile.name}` : 'Optional Echo Ref WAV'}
+                        <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setLabRefFile(e.target.files?.[0] || null)} />
+                      </label>
+                    )}
                   </div>
                 </div>
 
