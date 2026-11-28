@@ -134,7 +134,7 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     wparams.suppress_blank = stt->suppress_blank;
     wparams.temperature = stt->temperature;
     if (stt->beam_size > 1) {
-        wparams.beam_search.beam_size = stt->beam_size;
+        wparams.beam_search.beam_size = std::min<int32_t>(stt->beam_size, 8);
     }
     if (!stt->initial_prompt.empty()) {
         wparams.initial_prompt = stt->initial_prompt.c_str();

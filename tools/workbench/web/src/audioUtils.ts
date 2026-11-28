@@ -74,8 +74,8 @@ export class BrowserMicStream {
     this.chunks = [];
     const audioConstraint: MediaTrackConstraints = {
       echoCancellation: false,
-      noiseSuppression: true,
-      autoGainControl: true,
+      noiseSuppression: false,
+      autoGainControl: false,
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });

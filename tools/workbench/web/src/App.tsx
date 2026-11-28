@@ -87,7 +87,7 @@ export default function App() {
 
   // STT params
   const [sttModel, setSttModel] = useState('auto');
-  const [beamSize, setBeamSize] = useState(0);
+  const [beamSize, setBeamSize] = useState(5);
   const [temperature, setTemperature] = useState(0.0);
   const [initialPrompt, setInitialPrompt] = useState('');
   const [flashAttn, setFlashAttn] = useState(true);
@@ -160,12 +160,12 @@ export default function App() {
   const [labUseVad, setLabUseVad] = useState(true);
   const [labRunStt, setLabRunStt] = useState(false);
 
-  const [vadThreshold, setVadThreshold] = useState(0.5);
+  const [vadThreshold, setVadThreshold] = useState(0.35);
   const [minSpeechMs, setMinSpeechMs] = useState(250);
   const [minSilenceMs, setMinSilenceMs] = useState(100);
   const [speechPadMs, setSpeechPadMs] = useState(30);
   const [endSilenceMs, setEndSilenceMs] = useState(800);
-  const [preRollMs, setPreRollMs] = useState(200);
+  const [preRollMs, setPreRollMs] = useState(350);
   const [denoiseMode, setDenoiseMode] = useState('full');
   const [aec3, setAec3] = useState(true);
   const [agc2, setAgc2] = useState(true);
@@ -485,9 +485,10 @@ export default function App() {
             max_window_ms: maxWindowMs,
             align_att_tail_frames: alignAttTail,
             denoise_mode: sttDenoise ? 'stt_only' : 'off',
-            aec3,
+            aec3: false,
             agc2,
             high_pass_filter: hpf,
+            pre_roll_ms: preRollMs,
             stream_delay_ms: streamDelayMs,
             agc2_fixed_gain_db: agc2FixedGain,
             agc2_headroom_db: agc2Headroom,
@@ -1066,8 +1067,8 @@ export default function App() {
                       </select>
                     </div>
                     <div className="field">
-                      <label>Beam Size (0=greedy)</label>
-                      <input type="number" min={0} max={10} value={beamSize} onChange={(e) => setBeamSize(Number(e.target.value))} />
+                      <label>Beam Size (0=greedy, max 8)</label>
+                      <input type="number" min={0} max={8} value={beamSize} onChange={(e) => setBeamSize(Math.min(8, Math.max(0, Number(e.target.value))))} />
                     </div>
                   </div>
                   <div className="row-2">

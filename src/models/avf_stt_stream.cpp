@@ -107,7 +107,7 @@ struct avf_stt_stream {
             const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
             wparams.audio_ctx = std::min(1500, std::max(256, rounded));
         }
-        if (stt->beam_size > 1) wparams.beam_search.beam_size = stt->beam_size;
+        if (stt->beam_size > 1) wparams.beam_search.beam_size = std::min<int32_t>(stt->beam_size, 8);
         if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
         if (stt->language == "auto") {
             wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
