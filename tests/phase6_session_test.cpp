@@ -23,6 +23,7 @@ int main() {
     // 2. Layer 2 Session (Headless PCM injection + AEC3 + AGC2 + Silero VAD)
     avf_session_config_t scfg = avf_session_config_default();
     scfg.vad.model_path = AVF_SILERO_TEST_MODEL;
+    scfg.vad.threshold = 0.25f;
     scfg.enable_audio_io = false; // deterministic headless test
     scfg.end_silence_ms = 250;
 
@@ -40,19 +41,21 @@ int main() {
     session.start();
     AVF_CHECK(session.is_running());
 
-    // Feed 600 ms speech-like harmonics + 400 ms silence @ 16 kHz in 10 ms chunks
+    // Feed 800 ms speech-like 4 Hz syllable-modulated harmonics + 500 ms silence @ 16 kHz in 10 ms chunks
     std::vector<float> speech_chunk(160);
-    for (int f = 0; f < 60; ++f) {
+    for (int f = 0; f < 80; ++f) {
         for (size_t i = 0; i < 160; ++i) {
             const float t = static_cast<float>(static_cast<size_t>(f) * 160 + i) / 16000.0f;
-            speech_chunk[i] = 0.5f * std::sin(2.0f * 3.14159265f * 200.0f * t) +
-                              0.25f * std::sin(2.0f * 3.14159265f * 450.0f * t) +
-                              0.15f * std::sin(2.0f * 3.14159265f * 1200.0f * t);
+            const float env = 0.4f + 0.4f * std::sin(2.0f * 3.14159265f * 4.0f * t);
+            speech_chunk[i] = env * (0.45f * std::sin(2.0f * 3.14159265f * 150.0f * t) +
+                                     0.30f * std::sin(2.0f * 3.14159265f * 300.0f * t) +
+                                     0.20f * std::sin(2.0f * 3.14159265f * 600.0f * t) +
+                                     0.10f * std::sin(2.0f * 3.14159265f * 1200.0f * t));
         }
         session.push_capture_pcm(speech_chunk.data(), speech_chunk.size());
     }
     std::vector<float> silence_chunk(160, 0.0f);
-    for (int f = 0; f < 40; ++f) {
+    for (int f = 0; f < 50; ++f) {
         session.push_capture_pcm(silence_chunk.data(), silence_chunk.size());
     }
 
