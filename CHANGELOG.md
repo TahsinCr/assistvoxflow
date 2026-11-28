@@ -13,3 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add single-engine `QVAC GGML v0.27.0` inference foundation (`Vulkan` + `NoBLAS` CPU default, `GGML_LLAMAFILE=ON`).
 - Add modular C99 ABI (`include/assistvoxflow/types.h`, `include/assistvoxflow/assistvoxflow.h`) with `avf_` prefix, capability discovery (`avf_get_capabilities`), and hardware auto-selection policy (`NPU > GPU > iGPU > CPU` with zero silent CPU fallback).
 - Add modular CMake build system (`CMakeLists.txt`) with `AVF_ENABLE_*` feature toggles and `GNUInstallDirs` install targets.
+- Integrate pruned `whisper.cpp v1.9.4` (preserving QVAC mobile/GPU patches) for `avf_stt_t` (Whisper STT + file transcription + beam/temperature/prompt tuning) and `avf_vad_t` (Silero VAD).
+- Integrate pruned `qvac-speech` Supertonic 3 engine (`avf_tts_t` with `stream_chunk_tokens=300` adaptive text chunking, `prewarm`, and `NoBLAS` CPU auto-policy, excluding LavaSR).
+- Port minimal `audio.cpp` GTCRN neural denoiser closure (`third_party/gtcrn` + `avf_gtcrn_shim.cpp`) onto `QVAC GGML v0.27.0` with stateful STFT (`avf_denoiser_process_stft_frame`), streaming 16 kHz PCM (`avf_denoiser_process_pcm`), and offline denoising (`avf_denoiser_denoise_offline`).
+- Add Phase 1–3 CTest suites (`phase1_smoke.cpp`, `phase2_c_api_test.cpp`, `phase3_gtcrn_test.cpp`).

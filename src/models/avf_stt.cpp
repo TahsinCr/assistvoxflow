@@ -1,0 +1,223 @@
+#include "assistvoxflow/assistvoxflow.h"
+#include "backend/avf_device_policy.hpp"
+#include "core/avf_error.hpp"
+#include "models/avf_stt_internal.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+char * dup_cstr(const std::string & s) {
+    char * p = static_cast<char *>(std::malloc(s.size() + 1));
+    if (p) std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
+}
+} // namespace
+
+extern "C" {
+
+avf_stt_config_t avf_stt_config_default(void) {
+    avf_stt_config_t cfg{};
+    cfg.struct_size = sizeof(avf_stt_config_t);
+    cfg.model_path = nullptr;
+    cfg.language = "auto";
+    cfg.backend = AVF_BACKEND_AUTO;
+    cfg.device_index = -1;
+    cfg.threads = 0;
+    cfg.translate = false;
+    cfg.flash_attn = true;
+    cfg.beam_size = 0;
+    cfg.temperature = 0.0f;
+    cfg.initial_prompt = nullptr;
+    cfg.no_timestamps = false;
+    cfg.suppress_blank = true;
+    return cfg;
+}
+
+avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_stt) {
+    if (!config || !out_stt || config->struct_size < sizeof(avf_stt_config_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_stt_config_t or out_stt");
+    }
+    *out_stt = nullptr;
+    if (!config->model_path || !config->model_path[0]) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
+    }
+    if (!std::filesystem::exists(config->model_path)) {
+        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
+                                         std::string("STT model not found: ") + config->model_path);
+    }
+
+    assistvoxflow::backend::ResolvedDevice dev;
+    const avf_status_t st = assistvoxflow::backend::resolve_device(
+        config->backend, config->device_index, dev);
+    if (st != AVF_OK) return st;
+
+    struct whisper_context_params cparams = whisper_context_default_params();
+    cparams.use_gpu = dev.use_gpu;
+    cparams.flash_attn = config->flash_attn;
+    if (dev.use_gpu && dev.ggml_index >= 0) {
+        cparams.gpu_device = dev.vulkan_index >= 0 ? dev.vulkan_index : dev.ggml_index;
+    }
+
+    struct whisper_context * ctx = whisper_init_from_file_with_params(config->model_path, cparams);
+    if (!ctx) {
+        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED,
+                                         std::string("Failed to load Whisper model: ") + config->model_path);
+    }
+
+    auto * handle = new avf_stt();
+    handle->ctx = ctx;
+    handle->language = (config->language && config->language[0]) ? config->language : "auto";
+    if (config->threads > 0) {
+        handle->threads = config->threads;
+    } else {
+        const unsigned hc = std::thread::hardware_concurrency();
+        handle->threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 6u)));
+    }
+    handle->translate = config->translate;
+    handle->beam_size = config->beam_size;
+    handle->temperature = config->temperature;
+    handle->initial_prompt = (config->initial_prompt && config->initial_prompt[0]) ? config->initial_prompt : "";
+    handle->no_timestamps = config->no_timestamps;
+    handle->suppress_blank = config->suppress_blank;
+    handle->active_backend = dev.backend_label;
+
+    assistvoxflow::core::clear_last_error();
+    *out_stt = handle;
+    return AVF_OK;
+}
+
+void avf_stt_free(avf_stt_t * stt) {
+    if (!stt) return;
+    if (stt->ctx) whisper_free(stt->ctx);
+    delete stt;
+}
+
+const char * avf_stt_active_backend(const avf_stt_t * stt) {
+    return stt ? stt->active_backend.c_str() : "";
+}
+
+avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
+                                    const float * samples_16k_f32,
+                                    size_t n_samples,
+                                    avf_stt_result_t * out_result) {
+    if (!stt || !stt->ctx || !out_result) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or out_result");
+    }
+    std::memset(out_result, 0, sizeof(*out_result));
+    if (!samples_16k_f32 || n_samples == 0) {
+        out_result->text = dup_cstr("");
+        return AVF_OK;
+    }
+
+    struct whisper_full_params wparams = whisper_full_default_params(
+        stt->beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+    wparams.print_progress = false;
+    wparams.print_special = false;
+    wparams.print_realtime = false;
+    wparams.print_timestamps = false;
+    wparams.translate = stt->translate;
+    wparams.no_timestamps = stt->no_timestamps;
+    wparams.suppress_blank = stt->suppress_blank;
+    wparams.temperature = stt->temperature;
+    if (stt->beam_size > 1) {
+        wparams.beam_search.beam_size = stt->beam_size;
+    }
+    if (!stt->initial_prompt.empty()) {
+        wparams.initial_prompt = stt->initial_prompt.c_str();
+    }
+    wparams.n_threads = stt->threads;
+    if (stt->language == "auto") {
+        wparams.language = "auto";
+        wparams.detect_language = false;
+    } else {
+        wparams.language = stt->language.c_str();
+    }
+
+    const int rc = whisper_full(stt->ctx, wparams, samples_16k_f32, static_cast<int>(n_samples));
+    if (rc != 0) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME,
+                                         "whisper_full failed with code " + std::to_string(rc));
+    }
+
+    const int n_seg = whisper_full_n_segments(stt->ctx);
+    out_result->n_segments = static_cast<size_t>(std::max(0, n_seg));
+    if (out_result->n_segments > 0) {
+        out_result->segments = static_cast<avf_stt_segment_t *>(
+            std::calloc(out_result->n_segments, sizeof(avf_stt_segment_t)));
+    }
+
+    std::string full_text;
+    for (int i = 0; i < n_seg; ++i) {
+        const char * stxt = whisper_full_get_segment_text(stt->ctx, i);
+        const std::string seg_str = stxt ? stxt : "";
+        full_text += seg_str;
+        if (out_result->segments) {
+            out_result->segments[i].t0_ms = whisper_full_get_segment_t0(stt->ctx, i) * 10;
+            out_result->segments[i].t1_ms = whisper_full_get_segment_t1(stt->ctx, i) * 10;
+            out_result->segments[i].text = dup_cstr(seg_str);
+        }
+    }
+    out_result->text = dup_cstr(full_text);
+
+    const int lang_id = whisper_full_lang_id(stt->ctx);
+    const char * lang_str = (lang_id >= 0) ? whisper_lang_str(lang_id) : stt->language.c_str();
+    if (lang_str) {
+        std::snprintf(out_result->language, sizeof(out_result->language), "%s", lang_str);
+    }
+
+    assistvoxflow::core::clear_last_error();
+    return AVF_OK;
+}
+
+avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
+                                     const char * audio_path,
+                                     avf_denoiser_t * optional_denoiser,
+                                     avf_vad_t * optional_vad,
+                                     avf_stt_result_t * out_result) {
+    if (!stt || !audio_path || !out_result) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_stt_transcribe_file");
+    }
+    avf_audio_buffer_t raw{};
+    avf_status_t st = avf_audio_load_file(audio_path, 16000, 1, &raw);
+    if (st != AVF_OK) return st;
+
+    const float * pcm_ptr = raw.samples;
+    size_t pcm_len = raw.n_samples;
+    avf_audio_buffer_t denoised{};
+
+    if (optional_denoiser && pcm_len > 0) {
+        st = avf_denoiser_denoise_offline(optional_denoiser, raw.samples, raw.n_samples, &denoised);
+        if (st != AVF_OK) {
+            avf_audio_buffer_free(&raw);
+            return st;
+        }
+        pcm_ptr = denoised.samples;
+        pcm_len = denoised.n_samples;
+    }
+
+    if (optional_vad && pcm_len > 0) {
+        bool has_speech = false;
+        st = avf_vad_detect(optional_vad, pcm_ptr, pcm_len, &has_speech);
+        if (st == AVF_OK && !has_speech) {
+            std::memset(out_result, 0, sizeof(*out_result));
+            out_result->text = dup_cstr("");
+            avf_audio_buffer_free(&denoised);
+            avf_audio_buffer_free(&raw);
+            return AVF_OK;
+        }
+    }
+
+    st = avf_stt_transcribe_pcm(stt, pcm_ptr, pcm_len, out_result);
+    avf_audio_buffer_free(&denoised);
+    avf_audio_buffer_free(&raw);
+    return st;
+}
+
+} // extern "C"
