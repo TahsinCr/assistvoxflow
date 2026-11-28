@@ -79,12 +79,16 @@ export class BrowserMicStream {
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-    this.ctx = new AudioContext();
+    try {
+      this.ctx = new AudioContext({ sampleRate: 16000 });
+    } catch {
+      this.ctx = new AudioContext();
+    }
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.72;
-    this.proc = this.ctx.createScriptProcessor(2048, 1, 1);
+    this.proc = this.ctx.createScriptProcessor(1024, 1, 1);
     const sr = this.ctx.sampleRate;
     this.proc.onaudioprocess = (ev) => {
       const mono = ev.inputBuffer.getChannelData(0);
