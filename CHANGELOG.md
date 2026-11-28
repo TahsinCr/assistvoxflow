@@ -27,3 +27,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add Node.js 18+ / TypeScript N-API bindings (`bindings/node/`) with zero-dependency C11 `avf_napi.c`, thread-safe session callbacks, `Float32Array` zero-copy views, `index.d.ts`, and shared `ModelRegistry` (`_models.mjs`).
 - Add project `README.md` with badges, architecture table, modular CMake flags, and C99/C++17/CLI/Python/Node.js quick-start examples.
 - Add `tools/upstream/check_updates.py`, `tools/upstream/sync_upstream.py`, and `tools/validation/run_all.sh` for manifest-driven upstream update checking, staged syncing, and full C/C++/Python/Node.js regression validation.
+- Add root `COPYRIGHT`, developer `Makefile`, `.editorconfig`, and full `CMakePresets.json` (`configurePresets`, `buildPresets`, `testPresets`), and silence CMake deprecation warning in `third_party/whisper.cpp/CMakeLists.txt`.
