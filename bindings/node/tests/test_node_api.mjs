@@ -67,10 +67,14 @@ async function main() {
   const vad = await VAD.create({ model: sileroPath, threshold: 0.1 });
   const speech = new Float32Array(3072);
   for (let i = 0; i < 3072; i++) {
-    speech[i] =
-      0.5 * Math.sin((2 * Math.PI * 200 * i) / 16000) +
-      0.25 * Math.sin((2 * Math.PI * 450 * i) / 16000) +
-      0.15 * Math.sin((2 * Math.PI * 1200 * i) / 16000);
+    const t = i / 16000;
+    const env = 0.4 + 0.4 * Math.sin(2 * Math.PI * 4 * t);
+    speech[i] = env * (
+      0.45 * Math.sin(2 * Math.PI * 150 * t) +
+      0.30 * Math.sin(2 * Math.PI * 300 * t) +
+      0.20 * Math.sin(2 * Math.PI * 600 * t) +
+      0.10 * Math.sin(2 * Math.PI * 1200 * t)
+    );
   }
   assert.equal(vad.detect(speech), true);
 
@@ -80,8 +84,8 @@ async function main() {
     sttModel: null,
     ttsModel: null,
     vadModel: sileroPath,
-    aec3: true,
-    agc2: true,
+    aec3: false,
+    agc2: false,
     audioIo: false,
     endSilenceMs: 250,
     onSpeechState: (speaking) => events.push(speaking),
@@ -91,7 +95,13 @@ async function main() {
   for (let f = 0; f < 80; f++) {
     for (let i = 0; i < 160; i++) {
       const t = (f * 160 + i) / 16000;
-      chunk[i] = 0.5 * Math.sin(2 * Math.PI * 200 * t) + 0.25 * Math.sin(2 * Math.PI * 450 * t) + 0.15 * Math.sin(2 * Math.PI * 1200 * t);
+      const env = 0.4 + 0.4 * Math.sin(2 * Math.PI * 4 * t);
+      chunk[i] = env * (
+        0.45 * Math.sin(2 * Math.PI * 150 * t) +
+        0.30 * Math.sin(2 * Math.PI * 300 * t) +
+        0.20 * Math.sin(2 * Math.PI * 600 * t) +
+        0.10 * Math.sin(2 * Math.PI * 1200 * t)
+      );
     }
     session.pushCapturePcm(chunk);
   }

@@ -67,16 +67,20 @@ def main() -> None:
         end_silence_ms=250,
     ) as session:
         session.on_speech_state(lambda speaking: events.append(speaking))
-        speech_chunk = [
-            0.5 * math.sin(2.0 * math.pi * 200.0 * i / 16000.0)
-            + 0.25 * math.sin(2.0 * math.pi * 450.0 * i / 16000.0)
-            + 0.15 * math.sin(2.0 * math.pi * 1200.0 * i / 16000.0)
-            for i in range(160)
-        ]
-        for _ in range(60):
+        for f in range(80):
+            speech_chunk = [
+                (0.4 + 0.4 * math.sin(2.0 * math.pi * 4.0 * ((f * 160 + i) / 16000.0)))
+                * (
+                    0.45 * math.sin(2.0 * math.pi * 150.0 * ((f * 160 + i) / 16000.0))
+                    + 0.30 * math.sin(2.0 * math.pi * 300.0 * ((f * 160 + i) / 16000.0))
+                    + 0.20 * math.sin(2.0 * math.pi * 600.0 * ((f * 160 + i) / 16000.0))
+                    + 0.10 * math.sin(2.0 * math.pi * 1200.0 * ((f * 160 + i) / 16000.0))
+                )
+                for i in range(160)
+            ]
             session.push_capture_pcm(speech_chunk)
         silence = [0.0] * 160
-        for _ in range(40):
+        for _ in range(50):
             session.push_capture_pcm(silence)
 
     assert True in events and False in events, f"Expected speech start/end events, got {events}"

@@ -22,7 +22,7 @@ avf_vad_config_t avf_vad_config_default(void) {
     cfg.min_silence_ms = wp.min_silence_duration_ms;
     cfg.max_speech_s = wp.max_speech_duration_s;
     cfg.speech_pad_ms = wp.speech_pad_ms;
-    cfg.threads = 2;
+    cfg.threads = 1;
     return cfg;
 }
 
@@ -40,7 +40,7 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
     }
 
     auto vparams = whisper_vad_default_context_params();
-    vparams.n_threads = config->threads > 0 ? config->threads : 2;
+    vparams.n_threads = config->threads > 0 ? config->threads : 1;
     vparams.use_gpu = false; // Lightweight Silero VAD defaults to CPU
 
     struct whisper_vad_context * vctx =
@@ -49,6 +49,9 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED,
                                          std::string("Failed to load Silero VAD model: ") + config->model_path);
     }
+    whisper_vad_reset_state(vctx);
+    // Zero-initialize LSTM hidden/cell state buffer before streaming no-reset detection
+    whisper_vad_reset_state(vctx);
 
     auto * handle = new avf_vad();
     handle->vctx = vctx;
