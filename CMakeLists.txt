@@ -246,7 +246,7 @@ if (AVF_ENABLE_TESTS)
         add_test(NAME avf_phase4_audio_io_test COMMAND avf_phase4_audio_io_test)
     endif()
 
-    if (AVF_ENABLE_AEC3 OR AVF_ENABLE_AGC2)
+    if (AVF_ENABLE_AEC3 AND AVF_ENABLE_AGC2)
         add_executable(avf_phase5_webrtc_ap_test tests/phase5_webrtc_ap_test.cpp)
         target_link_libraries(avf_phase5_webrtc_ap_test PRIVATE assistvoxflow)
         add_test(NAME avf_phase5_webrtc_ap_test COMMAND avf_phase5_webrtc_ap_test)

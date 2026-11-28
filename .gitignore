@@ -15,6 +15,7 @@ dist/
 *.lib
 *.exe
 *.node
+.serena/
 
 # Python
 __pycache__/

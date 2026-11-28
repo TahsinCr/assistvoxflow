@@ -79,6 +79,34 @@ int cmd_info() {
     return 0;
 }
 
+std::string json_escape(const std::string & value) {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string escaped;
+    escaped.reserve(value.size());
+    for (const char raw : value) {
+        const auto ch = static_cast<unsigned char>(raw);
+        switch (ch) {
+        case '"': escaped += "\\\""; break;
+        case '\\': escaped += "\\\\"; break;
+        case '\b': escaped += "\\b"; break;
+        case '\f': escaped += "\\f"; break;
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
+        default:
+            if (ch < 0x20) {
+                escaped += "\\u00";
+                escaped.push_back(hex[ch >> 4]);
+                escaped.push_back(hex[ch & 0x0f]);
+            } else {
+                escaped.push_back(raw);
+            }
+            break;
+        }
+    }
+    return escaped;
+}
+
 int cmd_stt(int argc, char ** argv) {
     avf_stt_config_t cfg = avf_stt_config_default();
     std::string input_path, vad_path, denoise_path;
@@ -110,8 +138,11 @@ int cmd_stt(int argc, char ** argv) {
 
     const auto res = stt.transcribe_file(input_path, denoiser.get(), vad.get());
     if (json_out) {
+        const std::string backend = json_escape(stt.active_backend());
+        const std::string language = json_escape(res.language);
+        const std::string text = json_escape(res.text);
         std::printf("{\"backend\":\"%s\",\"language\":\"%s\",\"text\":\"%s\"}\n",
-                    stt.active_backend().c_str(), res.language.c_str(), res.text.c_str());
+                    backend.c_str(), language.c_str(), text.c_str());
     } else {
         std::printf("[%s | %s] %s\n", stt.active_backend().c_str(), res.language.c_str(), res.text.c_str());
     }
