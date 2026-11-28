@@ -163,7 +163,7 @@ export default function App() {
   const [minSpeechMs, setMinSpeechMs] = useState(250);
   const [minSilenceMs, setMinSilenceMs] = useState(100);
   const [speechPadMs, setSpeechPadMs] = useState(30);
-  const [endSilenceMs, setEndSilenceMs] = useState(450);
+  const [endSilenceMs, setEndSilenceMs] = useState(800);
   const [preRollMs, setPreRollMs] = useState(200);
   const [denoiseMode, setDenoiseMode] = useState('full');
   const [aec3, setAec3] = useState(true);
