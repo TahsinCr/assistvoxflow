@@ -17,3 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Integrate pruned `qvac-speech` Supertonic 3 engine (`avf_tts_t` with `stream_chunk_tokens=300` adaptive text chunking, `prewarm`, and `NoBLAS` CPU auto-policy, excluding LavaSR).
 - Port minimal `audio.cpp` GTCRN neural denoiser closure (`third_party/gtcrn` + `avf_gtcrn_shim.cpp`) onto `QVAC GGML v0.27.0` with stateful STFT (`avf_denoiser_process_stft_frame`), streaming 16 kHz PCM (`avf_denoiser_process_pcm`), and offline denoising (`avf_denoiser_denoise_offline`).
 - Add Phase 1–3 CTest suites (`phase1_smoke.cpp`, `phase2_c_api_test.cpp`, `phase3_gtcrn_test.cpp`).
+- Integrate `miniaudio v0.11.24` (`third_party/miniaudio/miniaudio.h`) in `src/audio/avf_audio_io.cpp` for zero-allocation real-time capture/playback/duplex audio streams, lock-free SPSC ring buffers, resampling (`avf_resampler_t`), and WAV/MP3/FLAC file I/O.
+- Integrate `webrtc-audio-processing v2.1` (`third_party/webrtc-ap`) via pure CMake (`avf_webrtc_ap`) in `src/audio/avf_webrtc_ap.cpp` for `10 ms` frame-aligned High-Pass Filter, AEC3 echo cancellation, and AGC2 adaptive gain control.
+- Add Phase 4–5 CTest suites (`phase4_audio_io_test.cpp`, `phase5_webrtc_ap_test.cpp`).

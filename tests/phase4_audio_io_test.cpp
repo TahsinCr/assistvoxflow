@@ -1,0 +1,126 @@
+#include "assistvoxflow/assistvoxflow.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#include <vector>
+
+#define AVF_CHECK(cond)                                                               \
+    do {                                                                              \
+        if (!(cond)) {                                                                \
+            std::fprintf(stderr, "FAIL (%s:%d): %s\n", __FILE__, __LINE__, #cond);    \
+            std::exit(1);                                                             \
+        }                                                                             \
+    } while (0)
+
+int main() {
+    // 1. Capabilities check
+    avf_capabilities_t caps{};
+    caps.struct_size = sizeof(caps);
+    AVF_CHECK(avf_get_capabilities(&caps) == AVF_OK);
+    AVF_CHECK(caps.audio_io_enabled);
+
+    // 2. Device enumeration (works even with 0 physical devices via null backend)
+    size_t cap_count = 0;
+    size_t pb_count = 0;
+    AVF_CHECK(avf_audio_list_devices(true, nullptr, 0, &cap_count) == AVF_OK);
+    AVF_CHECK(avf_audio_list_devices(false, nullptr, 0, &pb_count) == AVF_OK);
+    std::printf("Audio devices: capture=%zu playback=%zu\n", cap_count, pb_count);
+
+    std::vector<avf_audio_device_info_t> cap_devs(cap_count > 0 ? cap_count : 1);
+    if (cap_count > 0) {
+        size_t got = 0;
+        AVF_CHECK(avf_audio_list_devices(true, cap_devs.data(), cap_devs.size(), &got) == AVF_OK);
+        AVF_CHECK(got == cap_count);
+        std::printf("  Default/First Capture: [%d] %s (default=%d)\n",
+                    cap_devs[0].index, cap_devs[0].name, cap_devs[0].is_default ? 1 : 0);
+    }
+
+    // 3. Standalone Resampler (48 kHz -> 16 kHz) accuracy & speed check
+    avf_resampler_config_t rcfg = avf_resampler_config_default();
+    rcfg.in_sample_rate = 48000;
+    rcfg.out_sample_rate = 16000;
+    rcfg.in_channels = 1;
+    rcfg.out_channels = 1;
+    rcfg.quality = AVF_RESAMPLE_SINC;
+
+    avf_resampler_t * resampler = nullptr;
+    AVF_CHECK(avf_resampler_create(&rcfg, &resampler) == AVF_OK);
+    AVF_CHECK(resampler != nullptr);
+
+    constexpr size_t kInFrames = 48000; // 1.0 sec @ 48 kHz
+    std::vector<float> in_48k(kInFrames);
+    for (size_t i = 0; i < kInFrames; ++i) {
+        in_48k[i] = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+    }
+    std::vector<float> out_16k(17000, 0.0f);
+    size_t out_written = 0;
+
+    auto t0 = std::chrono::steady_clock::now();
+    AVF_CHECK(avf_resampler_process(resampler, in_48k.data(), kInFrames,
+                                    out_16k.data(), out_16k.size(), &out_written) == AVF_OK);
+    auto t1 = std::chrono::steady_clock::now();
+    double resample_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    AVF_CHECK(out_written >= 15900 && out_written <= 16100);
+    std::printf("Resampler 48k->16k (1.0s SINC): %zu frames in %.3f ms\n", out_written, resample_ms);
+    avf_resampler_free(resampler);
+
+    // 4. WAV Save + Load + Resample round-trip
+    const char * tmp_wav = "/tmp/avf_phase4_test.wav";
+    avf_audio_buffer_t save_buf{};
+    save_buf.samples = out_16k.data();
+    save_buf.n_samples = out_written;
+    save_buf.sample_rate = 16000;
+    save_buf.channels = 1;
+    save_buf.duration_s = static_cast<float>(out_written) / 16000.0f;
+    AVF_CHECK(avf_audio_save_wav(tmp_wav, &save_buf) == AVF_OK);
+
+    avf_audio_buffer_t loaded{};
+    AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_OK);
+    AVF_CHECK(loaded.sample_rate == 16000);
+    AVF_CHECK(loaded.channels == 1);
+    AVF_CHECK(loaded.n_samples == out_written);
+    avf_audio_buffer_free(&loaded);
+    std::remove(tmp_wav);
+
+    // 5. Real-time Duplex Stream create / write_playback / start / stop / clear_playback
+    avf_audio_stream_config_t scfg = avf_audio_stream_config_default();
+    scfg.mode = AVF_AUDIO_DUPLEX;
+    scfg.capture_sample_rate = 16000;
+    scfg.playback_sample_rate = 48000;
+    scfg.period_size_ms = 10;
+    scfg.ring_buffer_ms = 500;
+
+    avf_audio_stream_t * stream = nullptr;
+    AVF_CHECK(avf_audio_stream_create(&scfg, &stream) == AVF_OK);
+    AVF_CHECK(stream != nullptr);
+    AVF_CHECK(!avf_audio_stream_is_running(stream));
+
+    std::vector<float> silence_48k(4800, 0.0f); // 100ms
+    size_t pb_written = 0;
+    AVF_CHECK(avf_audio_stream_write_playback(stream, silence_48k.data(), silence_48k.size(), &pb_written) == AVF_OK);
+    AVF_CHECK(pb_written == 4800);
+
+    AVF_CHECK(avf_audio_stream_start(stream) == AVF_OK);
+    AVF_CHECK(avf_audio_stream_is_running(stream));
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+    // Instant barge-in playback clear while running
+    avf_audio_stream_clear_playback(stream);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    std::vector<float> cap_buf(4096, 0.0f);
+    size_t cap_read = 0;
+    AVF_CHECK(avf_audio_stream_read_capture(stream, cap_buf.data(), cap_buf.size(), &cap_read) == AVF_OK);
+    std::printf("Duplex stream ran 60ms: capture_read=%zu frames, avail=%zu\n",
+                cap_read, avf_audio_stream_capture_available(stream));
+
+    AVF_CHECK(avf_audio_stream_stop(stream) == AVF_OK);
+    AVF_CHECK(!avf_audio_stream_is_running(stream));
+    avf_audio_stream_free(stream);
+
+    std::printf("Phase 4 Miniaudio I/O + Resampler tests PASSED.\n");
+    return 0;
+}
