@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "kind": "stt",
+      "name": "tiny",
+      "quant": "f16",
+      "filename": "ggml-tiny.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+      "min_vram_mb": 256,
+      "min_ram_mb": 512,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "base",
+      "quant": "q5_1",
+      "filename": "ggml-base-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+      "min_vram_mb": 256,
+      "min_ram_mb": 512,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "base",
+      "quant": "f16",
+      "filename": "ggml-base.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "min_vram_mb": 512,
+      "min_ram_mb": 1024,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "small",
+      "quant": "q5_1",
+      "filename": "ggml-small-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+      "min_vram_mb": 512,
+      "min_ram_mb": 1024,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "small",
+      "quant": "f16",
+      "filename": "ggml-small.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+      "min_vram_mb": 1024,
+      "min_ram_mb": 2048,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "medium",
+      "quant": "q5_0",
+      "filename": "ggml-medium-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
+      "min_vram_mb": 1536,
+      "min_ram_mb": 3072,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "large-v3-turbo",
+      "quant": "q5_0",
+      "filename": "ggml-large-v3-turbo-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+      "min_vram_mb": 2048,
+      "min_ram_mb": 4096,
+      "sha256": null
+    },
+    {
+      "kind": "stt",
+      "name": "large-v3-turbo",
+      "quant": "f16",
+      "filename": "ggml-large-v3-turbo.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+      "min_vram_mb": 4096,
+      "min_ram_mb": 6144,
+      "sha256": null
+    },
+    {
+      "kind": "vad",
+      "name": "silero-v6.2.0",
+      "quant": "f32",
+      "filename": "ggml-silero-v6.2.0.bin",
+      "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+      "min_vram_mb": 0,
+      "min_ram_mb": 128,
+      "sha256": null
+    },
+    {
+      "kind": "tts",
+      "name": "supertonic-3",
+      "quant": "q8_0",
+      "filename": "supertonic-3-q8_0.gguf",
+      "url": "https://huggingface.co/tetherto/qvac-supertonic-3-gguf/resolve/main/supertonic-3-q8_0.gguf",
+      "min_vram_mb": 512,
+      "min_ram_mb": 1024,
+      "sha256": null
+    },
+    {
+      "kind": "tts",
+      "name": "supertonic-3",
+      "quant": "f16",
+      "filename": "supertonic-3-f16.gguf",
+      "url": "https://huggingface.co/tetherto/qvac-supertonic-3-gguf/resolve/main/supertonic-3-f16.gguf",
+      "min_vram_mb": 1024,
+      "min_ram_mb": 2048,
+      "sha256": null
+    },
+    {
+      "kind": "denoiser",
+      "name": "gtcrn-streaming",
+      "quant": "f32",
+      "filename": "gtcrn_streaming.safetensors",
+      "url": "https://huggingface.co/0xShug0/gtcrn-streaming/resolve/main/gtcrn_streaming.safetensors",
+      "min_vram_mb": 0,
+      "min_ram_mb": 128,
+      "sha256": null
+    }
+  ]
+}

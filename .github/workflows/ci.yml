@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux-build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libabsl-dev python3 python3-numpy nodejs libnode-dev
+
+      - name: Configure and build AssistVoxFlow (Shared + CLI + Node N-API)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAVF_BUILD_SHARED=ON \
+            -DAVF_ENABLE_CLI=ON \
+            -DAVF_ENABLE_NODE_BINDING=ON \
+            -DAVF_ENABLE_STT=ON \
+            -DAVF_ENABLE_TTS=ON \
+            -DAVF_ENABLE_VAD=ON \
+            -DAVF_ENABLE_GTCRN=ON \
+            -DAVF_ENABLE_AEC3=ON \
+            -DAVF_ENABLE_AGC2=ON \
+            -DAVF_ENABLE_AUDIO_IO=ON \
+            -DAVF_ENABLE_VULKAN=OFF
+          cmake --build build -j"$(nproc)"
+          cmake --build build --target assistvoxflow_node -j"$(nproc)"
+
+      - name: Run C/C++ CTest suite
+        run: ctest --test-dir build --output-on-failure -V
+
+      - name: Verify native CLI info
+        run: ./build/assistvoxflow info
+
+      - name: Run Python 3.10+ binding tests
+        env:
+          ASSISTVOXFLOW_LIB: ${{ github.workspace }}/build/libassistvoxflow.so
+        run: python3 bindings/python/tests/test_python_api.py
+
+      - name: Run Node.js N-API binding tests
+        run: node bindings/node/tests/test_node_api.mjs

@@ -1,0 +1,36 @@
+# Build outputs
+build/
+out/
+dist/
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.lib
+*.exe
+*.node
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Node.js
+node_modules/
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Downloaded models & test artifacts
+models/*.bin
+models/*.gguf
+models/*.safetensors
+!third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin

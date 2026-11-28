@@ -1,0 +1,60 @@
+{
+  "project": "assistvoxflow.cpp",
+  "upstreams": {
+    "qvac-ggml": {
+      "repository": "https://github.com/tetherto/qvac-fabric-llm.cpp",
+      "commit": "9bc53fb4203230f13fa240012c955cde5f33ff15",
+      "ci_pin": "3cefcca8107194a372f015b13f27cd1aac301b67",
+      "version": "0.27.0",
+      "subtree": "ggml",
+      "license": "MIT",
+      "target_path": "third_party/qvac-ggml",
+      "status": "integrated"
+    },
+    "whisper.cpp": {
+      "repository": "https://github.com/ggml-org/whisper.cpp",
+      "version": "1.9.4",
+      "upstream_pin": "927cfce3",
+      "patches": "third_party/whisper.cpp/PATCHES.md (QVAC mobile/GPU patches)",
+      "license": "MIT",
+      "target_path": "third_party/whisper.cpp",
+      "status": "integrated"
+    },
+    "qvac-speech": {
+      "repository": "https://github.com/tetherto/qvac-fabric-speech.cpp",
+      "commit": "931b63be72e825671e3adc996139dd3a755d39a6",
+      "license": "MIT",
+      "target_path": "third_party/qvac-speech",
+      "status": "integrated",
+      "included_components": [
+        "engines/whisper-gpu-picker.h",
+        "engines/tts (Supertonic 3 + shared runtime helpers, NoBLAS default, LavaSR excluded)"
+      ]
+    },
+    "audio-cpp-gtcrn": {
+      "repository": "https://github.com/0xShug0/audio.cpp",
+      "commit": "f4e28c7",
+      "license": "Apache-2.0",
+      "target_path": "third_party/gtcrn",
+      "status": "integrated",
+      "modifications": [
+        "third_party/gtcrn/include/avf_ggml_compat.h",
+        "src/models/avf_gtcrn_shim.cpp"
+      ]
+    },
+    "miniaudio": {
+      "repository": "https://github.com/mackron/miniaudio",
+      "version": "0.11.24",
+      "license": "Public Domain / MIT-0",
+      "target_path": "third_party/miniaudio/miniaudio.h",
+      "status": "integrated"
+    },
+    "webrtc-audio-processing": {
+      "repository": "https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git",
+      "version": "2.1",
+      "license": "BSD-3-Clause",
+      "target_path": "third_party/webrtc-ap",
+      "status": "integrated"
+    }
+  }
+}
