@@ -11,6 +11,7 @@ if [ -d /tmp/qvac_spike/spirv-install/include ]; then
 fi
 
 cmake -B build \
+  -Wno-deprecated \
   -DCMAKE_BUILD_TYPE=Release \
   -DAVF_BUILD_SHARED=ON \
   -DAVF_ENABLE_CLI=ON \

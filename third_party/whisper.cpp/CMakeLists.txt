@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10) # updated from 3.5 to avoid CMake deprecation warning
+cmake_minimum_required(VERSION 3.5) # for add_link_options and implicit target directories.
 project("whisper.cpp" C CXX)
 include(CheckIncludeFileCXX)
 

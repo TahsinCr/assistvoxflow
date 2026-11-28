@@ -10,6 +10,9 @@
       "name": "default",
       "displayName": "Release Shared (Vulkan + NoBLAS CPU + CLI + Node)",
       "binaryDir": "${sourceDir}/build",
+      "warnings": {
+        "deprecated": false
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "AVF_BUILD_SHARED": "ON",
