@@ -182,75 +182,45 @@ def _threads_info(requested: int) -> dict[str, Any]:
 
 
 def _is_balbal_stt(path: Path | None) -> bool:
-    return bool(path and path.is_dir() and (path / "onnx" / "model-plain.onnx").is_file() and (path / "model.json").is_file())
+    if path is None:
+        return False
+    if path.is_file() and path.name.startswith("balbal-") and path.suffix == ".gguf":
+        return True
+    return bool(path.is_dir() and (path / "onnx" / "model-plain.onnx").is_file() and (path / "model.json").is_file())
 
 
 def _dir_size_mb(p: Path) -> float:
+    if p.is_file():
+        return round(p.stat().st_size / (1024 * 1024), 2)
     return round(sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / (1024 * 1024), 2)
 
 
-class _GreedyBalbalDecoder:
-    """Zero-build CTC greedy + SentencePiece decoder matching balbal's KenLMDecoder interface."""
-
-    def __init__(self, sp_model_path: Path, settings: dict[str, Any]) -> None:
-        import sentencepiece as spm  # type: ignore
-
-        self.sp = spm.SentencePieceProcessor(model_file=str(sp_model_path))
-        self.vocab_size = self.sp.vocab_size()
-        self.blank_id = self.vocab_size
-        self.settings = dict(settings)
-
-    def decode_words(self, log_probs: np.ndarray, hotwords: Any = None, offset_seconds: float = 0.0) -> dict[str, Any]:
-        from decoder import prepare  # type: ignore
-        from word_timing import token_spans, words_from_spans  # type: ignore
-
-        a = np.asarray(log_probs)
-        if a.ndim != 2 or a.shape[1] != self.vocab_size + 1 or not a.shape[0]:
-            return {"text": "", "words": []}
-        a, kept = prepare(a, self.settings)
-        path = np.argmax(a, axis=1).tolist()
-        spans = [(t, int(kept[f0]), int(kept[f1])) for t, f0, f1 in token_spans(path, self.vocab_size)]
-        return {
-            "text": self.sp.decode([t for t, _, _ in spans]),
-            "words": words_from_spans(spans, self.sp, offset_seconds),
-        }
-
-
 class BalbalAsrEngine:
-    """Minimal ONNX CPU wrapper around third_party/balbal (no C++ core changes)."""
+    """Native GGML + Vulkan/CPU Balbal STT wrapper (via avf.BalbalSTT)."""
 
-    def __init__(self, model: Path, threads: int = 0) -> None:
+    def __init__(
+        self,
+        model: Path,
+        threads: int = 0,
+        backend: str = "auto",
+        device_index: int = -1,
+        temperature: float = 1.0,
+        blank_bias: float = 0.0,
+        itn: bool = True,
+    ) -> None:
         self.model_path = Path(model)
-        balbal_root = ROOT / "third_party" / "balbal"
-        balbal_inf = balbal_root / "inference"
-        for p_str in (str(balbal_root), str(balbal_inf)):
-            if p_str not in sys.path:
-                sys.path.insert(0, p_str)
-
-        import balbal.lang as balbal_lang  # type: ignore
-        import balbal.models as balbal_models  # type: ignore
-        import runtime as balbal_runtime  # type: ignore
-
         self.threads = int(threads) if int(threads or 0) > 0 else min(8, os.cpu_count() or 4)
-        self.active_backend = f"ONNX CPU ({self.threads}T)"
         self._req_lock = threading.Lock()
-
-        eng = object.__new__(balbal_runtime.Engine)
-        eng.model_dir = self.model_path
-        eng.runtime = "onnx"
-        eng.info = balbal_models.describe(self.model_path, None)
-        eng.model = eng.info["model"]
-        eng.name = eng.info["name"]
-        eng.languages = eng.info["languages"]
-        eng.language = balbal_lang.get(eng.languages[0])
-        eng.itn = balbal_lang.itn_functions(eng.info["itn"])
-        eng.threads = self.threads
-        eng.settings = dict(balbal_models.decoder_config(eng.model, self.model_path))
-        graph = self.model_path / "onnx" / "model-plain.onnx"
-        eng.session = balbal_runtime.ort_session(graph, self.threads, custom_ops=False)
-        eng.decoder = _GreedyBalbalDecoder(self.model_path / "tokenizer" / "tokenizer.model", eng.settings)
-        eng.forward(np.zeros(16000, np.float32))
-        self._engine = eng
+        self._stt = avf.BalbalSTT(
+            model=self.model_path,
+            backend=backend,
+            device_index=int(device_index),
+            threads=self.threads,
+            temperature=float(temperature),
+            blank_bias=float(blank_bias),
+            itn=bool(itn),
+        )
+        self.active_backend = self._stt.active_backend
 
     def transcribe(
         self,
@@ -259,19 +229,16 @@ class BalbalAsrEngine:
         temperature: float | None = None,
         blank_bias: float | None = None,
     ) -> tuple[str, str]:
-        if pcm_16k.size == 0 or self._engine is None:
+        if pcm_16k.size == 0 or self._stt is None:
             return "", "tr"
         with self._req_lock:
-            if temperature is not None and float(temperature) > 0:
-                self._engine.decoder.settings["temperature"] = float(temperature)
-            if blank_bias is not None:
-                self._engine.decoder.settings["blank_bias"] = float(blank_bias)
-            out = self._engine.transcribe(pcm_16k, itn=bool(itn))
-        lang = self._engine.languages[0] if self._engine.languages else "tr"
-        return str(out.get("text") or "").strip(), lang
+            res = self._stt.transcribe(np.asarray(pcm_16k, dtype=np.float32))
+        return str(res.text or "").strip(), str(res.language or "tr")
 
     def close(self) -> None:
-        self._engine = None
+        if getattr(self, "_stt", None) is not None:
+            self._stt.close()
+            self._stt = None
 
 
 class ModelManager:
@@ -354,14 +321,19 @@ class ModelManager:
                 if self.stt is not None:
                     self.stt.close()
                     self.stt = None
-            inst_b = BalbalAsrEngine(model=path, threads=int(cfg.get("threads") or 0))
+            inst_b = BalbalAsrEngine(
+                model=path,
+                threads=int(cfg.get("threads") or 0),
+                backend=str(cfg.get("backend") or "auto"),
+                device_index=int(cfg.get("device_index") if cfg.get("device_index") is not None else -1),
+            )
             load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             mem = _mem_delta(snap0, _mem_snapshot())
             with self._lock:
                 self.stt = inst_b
                 self.meta["stt"] = {
                     "filename": path.name,
-                    "engine": "balbal-onnx",
+                    "engine": "balbal-ggml",
                     "active_backend": inst_b.active_backend,
                     "load_ms": load_ms,
                     "size_mb": _dir_size_mb(path),

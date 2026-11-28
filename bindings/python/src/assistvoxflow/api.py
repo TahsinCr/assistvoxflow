@@ -487,6 +487,65 @@ class STT:
         return _stt_from_c(res)
 
 
+class BalbalSTT:
+    """Native GGML + Vulkan/CPU Balbal Conformer-CTC + PKM Refiner STT engine."""
+
+    def __init__(
+        self,
+        model: str | Path = "balbal-v2-manas",
+        quant: str = "q8_0",
+        backend: str = "auto",
+        device_index: int = -1,
+        threads: int = 0,
+        temperature: float = 1.0,
+        blank_bias: float = 0.0,
+        itn: bool = True,
+        registry: ModelRegistry = _DEFAULT_REGISTRY,
+    ) -> None:
+        self._lib = get_lib()
+        p = Path(model)
+        if not p.is_file():
+            p = registry.resolve("stt", str(model), quant=quant)
+        cfg = self._lib.avf_balbal_config_default()
+        cfg.model_path = c_str(str(p))
+        cfg.backend = parse_backend(backend)
+        cfg.device_index = device_index
+        cfg.threads = threads
+        cfg.temperature = temperature
+        cfg.blank_bias = blank_bias
+        cfg.itn = itn
+        self._handle = ctypes.c_void_p()
+        check(self._lib.avf_balbal_create(ctypes.byref(cfg), ctypes.byref(self._handle)))
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None) and self._handle.value:
+            self._lib.avf_balbal_free(self._handle)
+            self._handle = ctypes.c_void_p()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def __enter__(self) -> BalbalSTT:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    @property
+    def active_backend(self) -> str:
+        val = self._lib.avf_balbal_active_backend(self._handle)
+        return val.decode("utf-8", errors="replace") if val else ""
+
+    def transcribe(self, audio: str | Path | Sequence[float] | object) -> SttResult:
+        if isinstance(audio, (str, Path)):
+            loaded = load_audio(audio, sample_rate=16000, channels=1)
+            audio = loaded.samples
+        ptr, n, _keep = to_c_float_array(audio)
+        res = AvfSttResult()
+        check(self._lib.avf_balbal_transcribe(self._handle, ptr, n, ctypes.byref(res)))
+        return _stt_from_c(res)
+
+
 class TTS:
     def __init__(
         self,
