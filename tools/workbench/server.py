@@ -1166,6 +1166,147 @@ async def api_denoise(
     }
 
 
+def _dbfs(arr: np.ndarray) -> tuple[float, float]:
+    if arr.size == 0:
+        return -96.0, -96.0
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    peak = float(np.max(np.abs(arr)))
+    rms_db = round(20.0 * float(np.log10(max(rms, 1e-5))), 1)
+    peak_db = round(20.0 * float(np.log10(max(peak, 1e-5))), 1)
+    return rms_db, peak_db
+
+
+@app.post("/api/audio-lab")
+async def api_audio_lab(
+    file: UploadFile = File(...),
+    use_hpf: bool = Form(True),
+    use_agc2: bool = Form(True),
+    use_gtcrn: bool = Form(True),
+    use_vad: bool = Form(True),
+    vad_threshold: float = Form(0.5),
+    agc2_fixed_gain_db: float = Form(0.0),
+    agc2_headroom_db: float = Form(6.0),
+    agc2_max_gain_db: float = Form(30.0),
+    run_stt: bool = Form(False),
+    stt_model: str = Form("auto"),
+    language: str = Form("tr"),
+    backend: str = Form("auto"),
+) -> dict[str, Any]:
+    raw = await file.read()
+    pcm_in, _ = _decode_wav_16k(raw)
+    in_rms_db, in_peak_db = _dbfs(pcm_in)
+    pcm_out = np.ascontiguousarray(pcm_in, dtype=np.float32).copy()
+
+    applied: list[str] = []
+    temp_den: avf.Denoiser | None = None
+    temp_vad: avf.VAD | None = None
+    temp_stt: avf.STT | None = None
+
+    t0 = time.perf_counter()
+    try:
+        if use_hpf or use_agc2:
+            ap = avf.AudioProcessor(
+                sample_rate=16000,
+                channels=1,
+                aec3=False,
+                agc2=use_agc2,
+                high_pass_filter=use_hpf,
+                agc2_fixed_gain_db=agc2_fixed_gain_db,
+                agc2_headroom_db=agc2_headroom_db,
+                agc2_max_gain_db=agc2_max_gain_db,
+            )
+            try:
+                frames: list[np.ndarray] = []
+                n = len(pcm_out)
+                for off in range(0, n, 160):
+                    chunk = pcm_out[off : off + 160]
+                    if len(chunk) < 160:
+                        padded = np.zeros(160, dtype=np.float32)
+                        padded[: len(chunk)] = chunk
+                        proc = np.asarray(ap.process_capture(padded), dtype=np.float32)[: len(chunk)]
+                    else:
+                        proc = np.asarray(ap.process_capture(chunk), dtype=np.float32)
+                    frames.append(proc)
+                pcm_out = np.concatenate(frames) if frames else pcm_out
+            finally:
+                ap.close()
+            if use_hpf:
+                applied.append("HPF")
+            if use_agc2:
+                applied.append("AGC2")
+
+        if use_gtcrn:
+            with MANAGER._lock:
+                den_inst = MANAGER.denoiser
+            if den_inst is None:
+                den_path = MODELS_DIR / "gtcrn_streaming.safetensors"
+                if not den_path.is_file():
+                    raise HTTPException(status_code=404, detail="gtcrn_streaming.safetensors not found in data/models/")
+                temp_den = avf.Denoiser(den_path)
+                den_inst = temp_den
+            t_den = time.perf_counter()
+            pcm_out = np.asarray(den_inst.denoise_offline(pcm_out).samples, dtype=np.float32)
+            if temp_den is None:
+                MANAGER.record_use("denoiser", (time.perf_counter() - t_den) * 1000.0)
+            applied.append("GTCRN")
+
+        wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        out_rms_db, out_peak_db = _dbfs(pcm_out)
+
+        vad_speech = None
+        if use_vad:
+            with MANAGER._lock:
+                vad_inst = MANAGER.vad
+            if vad_inst is None:
+                vad_path = MODELS_DIR / "ggml-silero-v6.2.0.bin"
+                if vad_path.is_file():
+                    temp_vad = avf.VAD(vad_path, threshold=vad_threshold)
+                    vad_inst = temp_vad
+            if vad_inst is not None:
+                vad_inst.reset()
+                vad_speech = vad_inst.detect(pcm_out)
+
+        stt_text = None
+        stt_lang = None
+        if run_stt:
+            with MANAGER._lock:
+                stt_inst = MANAGER.stt
+            if stt_inst is None:
+                stt_path = _resolve_model("stt", stt_model)
+                if stt_path is None or not stt_path.is_file():
+                    raise HTTPException(status_code=404, detail=f"STT model not found: {stt_model}")
+                temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
+                stt_inst = temp_stt
+            t_stt = time.perf_counter()
+            res = stt_inst.transcribe(pcm_out)
+            if temp_stt is None:
+                MANAGER.record_use("stt", (time.perf_counter() - t_stt) * 1000.0)
+            stt_text = res.text.strip()
+            stt_lang = res.language
+
+        return {
+            "audio_sec": round(len(pcm_in) / 16000.0, 3),
+            "wall_ms": wall_ms,
+            "applied": applied,
+            "in_rms_db": in_rms_db,
+            "in_peak_db": in_peak_db,
+            "out_rms_db": out_rms_db,
+            "out_peak_db": out_peak_db,
+            "vad_speech": vad_speech,
+            "stt_text": stt_text,
+            "stt_lang": stt_lang,
+            "input_wav_base64": base64.b64encode(_encode_wav_bytes(pcm_in, 16000)).decode("ascii"),
+            "output_wav_base64": base64.b64encode(_encode_wav_bytes(pcm_out, 16000)).decode("ascii"),
+        }
+    finally:
+        if temp_den is not None:
+            temp_den.close()
+        if temp_vad is not None:
+            temp_vad.close()
+        if temp_stt is not None:
+            temp_stt.close()
+
+
 @app.post("/api/barge-in-benchmark")
 def api_barge_in_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
     """Run deterministic A/B comparison across all 4 barge-in strategies."""
