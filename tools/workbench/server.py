@@ -181,6 +181,140 @@ def _threads_info(requested: int) -> dict[str, Any]:
     return {"threads": int(requested), "threads_effective": int(requested) if requested > 0 else (os.cpu_count() or 1)}
 
 
+def _is_qwen_stt(path: Path | None) -> bool:
+    return bool(path and path.name.lower().startswith("qwen3-asr") and path.suffix.lower() == ".gguf")
+
+
+class QwenAsrEngine:
+    """Persistent llama-server wrapper for ggml-org/Qwen3-ASR-{0.6B,1.7B}-GGUF."""
+
+    def __init__(
+        self,
+        model: Path,
+        backend: str = "auto",
+        threads: int = 0,
+        ctx_size: int = 4096,
+        port: int = 8766,
+    ) -> None:
+        self.model_path = Path(model)
+        self.mmproj_path = self.model_path.parent / f"mmproj-{self.model_path.name}"
+        if not self.mmproj_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Missing companion mmproj file: {self.mmproj_path.name}. Re-download the model from Models tab.",
+            )
+        bin_path = ROOT / "data" / "bin" / "llama-server"
+        if not bin_path.is_file():
+            raise HTTPException(status_code=500, detail="data/bin/llama-server not found")
+        self.bin_path = bin_path
+        self.port = port
+        self.ctx_size = max(1024, int(ctx_size or 4096))
+        self.threads = int(threads) if int(threads or 0) > 0 else min(8, os.cpu_count() or 4)
+        use_gpu = backend.lower() in ("auto", "vulkan", "gpu")
+        self.ngl = 999 if use_gpu else 0
+        self.active_backend = "Vulkan (llama-server)" if use_gpu else f"CPU ({self.threads}T llama-server)"
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._req_lock = threading.Lock()
+        self.start()
+
+    def start(self) -> None:
+        env = os.environ.copy()
+        env.pop("VK_LOADER_DRIVERS_DISABLE", None)
+        bin_dir = str(self.bin_path.parent)
+        env["LD_LIBRARY_PATH"] = f"{bin_dir}:{env.get('LD_LIBRARY_PATH', '')}".rstrip(":")
+        cmd = [
+            str(self.bin_path),
+            "-m", str(self.model_path),
+            "--mmproj", str(self.mmproj_path),
+            "--host", "127.0.0.1",
+            "--port", str(self.port),
+            "-c", str(self.ctx_size),
+            "-ngl", str(self.ngl),
+            "-t", str(self.threads),
+            "--no-webui",
+        ]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                err = (self.proc.stderr.read().decode("utf-8", errors="replace") if self.proc.stderr else "")[-800:]
+                raise RuntimeError(f"llama-server exited early ({self.proc.returncode}): {err}")
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=1.0) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.2)
+        self.close()
+        raise RuntimeError("Timed out waiting for Qwen3-ASR llama-server to become ready")
+
+    def transcribe(
+        self,
+        pcm_16k: np.ndarray,
+        language: str = "auto",
+        context: str = "",
+        max_tokens: int = 256,
+        temperature: float = 0.0,
+        top_p: float = 0.95,
+    ) -> tuple[str, str]:
+        if pcm_16k.size == 0:
+            return "", language
+        wav_b64 = base64.b64encode(_encode_wav_bytes(pcm_16k, 16000)).decode("ascii")
+        prompt_parts = ["Transcribe the audio."]
+        if language and language != "auto":
+            lang_names = {"tr": "Turkish", "en": "English", "de": "German", "fr": "French", "es": "Spanish", "ja": "Japanese", "ko": "Korean"}
+            prompt_parts.append(f"Language: {lang_names.get(language, language)}.")
+        if context.strip():
+            prompt_parts.append(f"Context: {context.strip()}.")
+        body = json.dumps({
+            "model": self.model_path.name,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": " ".join(prompt_parts)},
+                    {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
+                ],
+            }],
+            "max_tokens": max(16, int(max_tokens or 256)),
+            "temperature": float(temperature),
+            "top_p": float(top_p),
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        with self._req_lock:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                resp = json.loads(r.read().decode("utf-8"))
+        msg = resp["choices"][0]["message"]
+        txt = (msg.get("content") or "").strip()
+        reasoning = (msg.get("reasoning_content") or "").strip()
+        # Strip any residual <think>...</think> or "language X\n" header
+        if "</think>" in txt:
+            txt = txt.split("</think>", 1)[-1].strip()
+        detected = language if language != "auto" else "auto"
+        for src in (reasoning, txt):
+            if src.lower().startswith("language "):
+                first_line, _, rest = src.partition("\n")
+                detected = first_line[9:].strip().lower() or detected
+                if src is txt:
+                    txt = rest.strip()
+        return txt, detected
+
+    def close(self) -> None:
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+
+
 class ModelManager:
     """Thread-safe persistent model holder for explicit Load / Unload lifecycle."""
 
@@ -256,6 +390,34 @@ class ModelManager:
             raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
         snap0 = _mem_snapshot()
         t0 = time.perf_counter()
+        if _is_qwen_stt(path):
+            with self._lock:
+                if self.stt is not None:
+                    self.stt.close()
+                    self.stt = None
+            inst: Any = QwenAsrEngine(
+                model=path,
+                backend=str(cfg.get("backend") or "auto"),
+                threads=int(cfg.get("threads") or 0),
+                ctx_size=int(cfg.get("qwen_ctx_size") or 4096),
+            )
+            load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            mem = _mem_delta(snap0, _mem_snapshot())
+            with self._lock:
+                self.stt = inst
+                self.meta["stt"] = {
+                    "filename": path.name,
+                    "engine": "qwen3-asr",
+                    "active_backend": inst.active_backend,
+                    "load_ms": load_ms,
+                    "size_mb": round((path.stat().st_size + inst.mmproj_path.stat().st_size) / (1024 * 1024), 2),
+                    "language": str(cfg.get("language") or "auto"),
+                    **mem,
+                    **_threads_info(int(cfg.get("threads") or 0)),
+                    "loaded_at": time.time(),
+                    "load_cfg": dict(cfg),
+                }
+                return dict(self.meta["stt"] or {})
         inst = avf.STT(
             model=path,
             language=str(cfg.get("language") or "auto"),
@@ -464,7 +626,7 @@ def _catalog_with_status() -> list[dict[str, Any]]:
         })
     if MODELS_DIR.is_dir():
         for p in sorted(MODELS_DIR.iterdir()):
-            if p.is_file() and p.suffix in (".bin", ".gguf", ".safetensors") and p.name not in seen:
+            if p.is_file() and p.suffix in (".bin", ".gguf", ".safetensors") and p.name not in seen and not p.name.startswith("mmproj-"):
                 items.append({
                     "kind": "stt" if p.suffix == ".bin" else ("tts" if p.suffix == ".gguf" else "denoiser"),
                     "name": p.stem,
@@ -685,20 +847,30 @@ def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
                 if proc.returncode != 0:
                     raise RuntimeError(proc.stderr or proc.stdout or "Supertonic conversion failed")
             else:
-                tmp = dest.with_suffix(dest.suffix + ".part")
-                req = urllib.request.Request(spec["url"], headers={"User-Agent": "AssistVoxFlow-Workbench/0.2"})
-                with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as out:
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    done = 0
-                    while True:
-                        chunk = resp.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        done += len(chunk)
-                        if total > 0:
-                            DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": int((done * 100) / total), "error": None}
-                tmp.replace(dest)
+                def _dl_file(url: str, target: Path, base_pct: int, span_pct: int) -> None:
+                    tmp = target.with_suffix(target.suffix + ".part")
+                    req = urllib.request.Request(url, headers={"User-Agent": "AssistVoxFlow-Workbench/0.2"})
+                    with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as out:
+                        total = int(resp.headers.get("Content-Length") or 0)
+                        done = 0
+                        while True:
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            done += len(chunk)
+                            if total > 0:
+                                pct = base_pct + int((done * span_pct) / total)
+                                DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": min(99, pct), "error": None}
+                    tmp.replace(target)
+
+                if spec.get("mmproj_url") and spec.get("mmproj_filename"):
+                    _dl_file(spec["url"], dest, 0, 75)
+                    mm_dest = MODELS_DIR / spec["mmproj_filename"]
+                    if not mm_dest.is_file() or mm_dest.stat().st_size == 0:
+                        _dl_file(spec["mmproj_url"], mm_dest, 75, 25)
+                else:
+                    _dl_file(spec["url"], dest, 0, 100)
             DOWNLOAD_STATE[filename] = {"status": "done", "pct": 100, "error": None}
         except Exception as exc:
             DOWNLOAD_STATE[filename] = {"status": "error", "pct": 0, "error": str(exc)}
@@ -1040,6 +1212,10 @@ async def api_stt(
     agc2_fixed_gain_db: float = Form(0.0),
     agc2_headroom_db: float = Form(6.0),
     agc2_max_gain_db: float = Form(30.0),
+    qwen_context: str = Form(""),
+    qwen_max_tokens: int = Form(256),
+    qwen_top_p: float = Form(0.95),
+    qwen_ctx_size: int = Form(4096),
     use_loaded: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
@@ -1109,26 +1285,45 @@ async def api_stt(
             if path is None or not path.is_file():
                 raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
             t_ld = time.perf_counter()
-            temp_stt = avf.STT(
-                model=path,
-                language=language,
-                backend=backend,
-                device_index=device_index,
-                threads=threads,
-                beam_size=beam_size,
-                temperature=temperature,
-                initial_prompt=initial_prompt or None,
-                flash_attn=flash_attn,
-                translate=translate,
-                no_timestamps=no_timestamps,
-                suppress_blank=suppress_blank,
-            )
+            if _is_qwen_stt(path):
+                temp_stt = QwenAsrEngine(model=path, backend=backend, threads=threads, ctx_size=qwen_ctx_size)
+            else:
+                temp_stt = avf.STT(
+                    model=path,
+                    language=language,
+                    backend=backend,
+                    device_index=device_index,
+                    threads=threads,
+                    beam_size=beam_size,
+                    temperature=temperature,
+                    initial_prompt=initial_prompt or None,
+                    flash_attn=flash_attn,
+                    translate=translate,
+                    no_timestamps=no_timestamps,
+                    suppress_blank=suppress_blank,
+                )
             load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
             stt_inst = temp_stt
 
         t0 = time.perf_counter()
-        res = stt_inst.transcribe(pcm)
-        wall_ms = (time.perf_counter() - t0) * 1000.0
+        if isinstance(stt_inst, QwenAsrEngine):
+            text_out, det_lang = stt_inst.transcribe(
+                pcm,
+                language=language,
+                context=qwen_context,
+                max_tokens=qwen_max_tokens,
+                temperature=temperature,
+                top_p=qwen_top_p,
+            )
+            wall_ms = (time.perf_counter() - t0) * 1000.0
+            segs_out: list[dict[str, Any]] = []
+        else:
+            res = stt_inst.transcribe(pcm)
+            wall_ms = (time.perf_counter() - t0) * 1000.0
+            text_out = res.text.strip()
+            det_lang = res.language
+            segs_out = [{"t0_ms": s.t0_ms, "t1_ms": s.t1_ms, "text": s.text} for s in res.segments]
+
         if temp_stt is None:
             MANAGER.record_use("stt", wall_ms)
         return {
@@ -1139,10 +1334,10 @@ async def api_stt(
             "audio_sec": round(audio_sec, 3),
             "wall_ms": round(wall_ms, 2),
             "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
-            "detected_language": res.language,
-            "text": res.text.strip(),
+            "detected_language": det_lang,
+            "text": text_out,
             "vad_speech": vad_speech,
-            "segments": [{"t0_ms": s.t0_ms, "t1_ms": s.t1_ms, "text": s.text} for s in res.segments],
+            "segments": segs_out,
         }
     finally:
         if temp_stt is not None:
@@ -1329,14 +1524,20 @@ async def api_audio_lab(
                 stt_path = _resolve_model("stt", stt_model)
                 if stt_path is None or not stt_path.is_file():
                     raise HTTPException(status_code=404, detail=f"STT model not found: {stt_model}")
-                temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
+                if _is_qwen_stt(stt_path):
+                    temp_stt = QwenAsrEngine(model=stt_path, backend=backend)
+                else:
+                    temp_stt = avf.STT(model=stt_path, language=language, backend=backend)
                 stt_inst = temp_stt
             t_stt = time.perf_counter()
-            res = stt_inst.transcribe(pcm_out)
+            if isinstance(stt_inst, QwenAsrEngine):
+                stt_text, stt_lang = stt_inst.transcribe(pcm_out, language=language)
+            else:
+                res = stt_inst.transcribe(pcm_out)
+                stt_text = res.text.strip()
+                stt_lang = res.language
             if temp_stt is None:
                 MANAGER.record_use("stt", (time.perf_counter() - t_stt) * 1000.0)
-            stt_text = res.text.strip()
-            stt_lang = res.language
 
         return {
             "audio_sec": round(len(pcm_in) / 16000.0, 3),
@@ -1463,6 +1664,144 @@ def _call_optional_llm(url: str, user_text: str) -> str:
     with urllib.request.urlopen(req, timeout=15) as r:
         data = json.loads(r.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"].strip()
+
+
+class _QwenLiveSession:
+    """Live VAD + WebRTC AP + GTCRN + Qwen3-ASR streaming adapter matching VoiceSession's ws_duplex API."""
+
+    def __init__(self, stt_path: Path, vad_path: Path | None, den_path: Path | None, cfg_d: dict[str, Any]) -> None:
+        self.cfg_d = cfg_d
+        self.language = str(cfg_d.get("language") or "auto")
+        self.qwen_context = str(cfg_d.get("qwen_context") or "")
+        self.qwen_max_tokens = int(cfg_d.get("qwen_max_tokens") or 256)
+        self.qwen_top_p = float(cfg_d.get("qwen_top_p") if cfg_d.get("qwen_top_p") is not None else 0.95)
+        self.temperature = float(cfg_d.get("temperature") or 0.0)
+        self.step_ms = max(400, int(cfg_d.get("step_ms") or 1200))
+        self.end_silence_ms = max(200, int(cfg_d.get("end_silence_ms") or 800))
+        self.pre_roll_samples = max(0, int(cfg_d.get("pre_roll_ms") or 350)) * 16
+        self.den_mode = str(cfg_d.get("denoise_mode") or "off")
+
+        with MANAGER._lock:
+            existing = MANAGER.stt if (isinstance(MANAGER.stt, QwenAsrEngine) and MANAGER.stt.model_path == stt_path) else None
+        self._owns_qwen = existing is None
+        self.qwen = existing or QwenAsrEngine(
+            model=stt_path,
+            backend=str(cfg_d.get("backend") or "auto"),
+            threads=int(cfg_d.get("threads") or 0),
+            ctx_size=int(cfg_d.get("qwen_ctx_size") or 4096),
+        )
+        self.vad = avf.VAD(vad_path, threshold=float(cfg_d.get("vad_threshold") or 0.35)) if vad_path else None
+        self.denoiser = avf.Denoiser(den_path) if (den_path and self.den_mode != "off") else None
+        use_agc2 = bool(cfg_d.get("agc2", True))
+        use_hpf = bool(cfg_d.get("high_pass_filter", True))
+        self.ap = avf.AudioProcessor(
+            sample_rate=16000,
+            channels=1,
+            aec3=False,
+            agc2=use_agc2,
+            high_pass_filter=use_hpf,
+            agc2_fixed_gain_db=float(cfg_d.get("agc2_fixed_gain_db") or 0.0),
+            agc2_headroom_db=float(cfg_d.get("agc2_headroom_db") or 6.0),
+            agc2_max_gain_db=float(cfg_d.get("agc2_max_gain_db") or 30.0),
+        ) if (use_agc2 or use_hpf) else None
+
+        self._speech_cb: Any = None
+        self._partial_cb: Any = None
+        self._utt_cb: Any = None
+        self._fifo = np.zeros(0, dtype=np.float32)
+        self._pre_roll = np.zeros(0, dtype=np.float32)
+        self._utt_buf: list[np.ndarray] = []
+        self._in_speech = False
+        self._silence_ms = 0
+        self._since_step_ms = 0
+        self._silent_frames = 0
+        self.last_vad_prob = 0.0
+
+    def on_speech_state(self, cb: Any) -> None:
+        self._speech_cb = cb
+
+    def on_partial_transcript(self, cb: Any) -> None:
+        self._partial_cb = cb
+
+    def on_utterance(self, cb: Any) -> None:
+        self._utt_cb = cb
+
+    def start(self) -> None:
+        pass
+
+    def interrupt(self) -> None:
+        pass
+
+    def push_capture_pcm(self, pcm: np.ndarray) -> None:
+        arr = np.asarray(pcm, dtype=np.float32)
+        if arr.size == 0:
+            return
+        if self.ap is not None:
+            outs = []
+            for off in range(0, len(arr) - 159, 160):
+                outs.append(np.asarray(self.ap.process_capture(arr[off : off + 160]), dtype=np.float32))
+            if outs:
+                arr = np.concatenate(outs)
+        if self.denoiser is not None:
+            arr = np.asarray(self.denoiser.denoise_pcm(arr).samples, dtype=np.float32)
+        self._fifo = np.concatenate([self._fifo, arr])
+        while len(self._fifo) >= 512:
+            win = self._fifo[:512]
+            self._fifo = self._fifo[512:]
+            is_speech = True
+            if self.vad is not None:
+                is_speech = self.vad.detect(win)
+                self.last_vad_prob = float(self.vad._lib.avf_vad_last_prob(self.vad._handle))
+            if is_speech:
+                self._silent_frames = 0
+                if not self._in_speech:
+                    self._in_speech = True
+                    self._silence_ms = 0
+                    self._since_step_ms = 0
+                    self._utt_buf = [self._pre_roll] if len(self._pre_roll) > 0 else []
+                    if self._speech_cb:
+                        self._speech_cb(True)
+                self._utt_buf.append(win)
+                self._since_step_ms += 32
+                if self._since_step_ms >= self.step_ms:
+                    self._since_step_ms = 0
+                    full = np.concatenate(self._utt_buf)
+                    if len(full) >= 12800 and self._partial_cb:
+                        txt, _ = self.qwen.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+                        self._partial_cb(txt, False)
+            elif self._in_speech:
+                self._utt_buf.append(win)
+                self._silence_ms += 32
+                if self._silence_ms >= self.end_silence_ms:
+                    self._in_speech = False
+                    self._silence_ms = 0
+                    if self._speech_cb:
+                        self._speech_cb(False)
+                    full = np.concatenate(self._utt_buf) if self._utt_buf else np.zeros(0, dtype=np.float32)
+                    self._utt_buf = []
+                    if len(full) >= 4800:
+                        txt, lang = self.qwen.transcribe(full, self.language, self.qwen_context, self.qwen_max_tokens, self.temperature, self.qwen_top_p)
+                        if self._utt_cb:
+                            self._utt_cb(avf.SttResult(text=txt, language=lang, segments=[]))
+                    if self.vad is not None:
+                        self.vad.reset()
+            else:
+                if self.pre_roll_samples > 0:
+                    self._pre_roll = np.concatenate([self._pre_roll, win])[-self.pre_roll_samples :]
+                self._silent_frames += 1
+                if self.vad is not None and self._silent_frames >= 50:
+                    self.vad.reset()
+                    self._silent_frames = 0
+
+    def close(self) -> None:
+        if self.ap is not None:
+            self.ap.close()
+        if self.denoiser is not None:
+            self.denoiser.close()
+        if self.vad is not None:
+            self.vad.close()
+        if self._owns_qwen:
+            self.qwen.close()
 
 
 @app.websocket("/ws/duplex")
@@ -1635,25 +1974,28 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.audio_stream.playback_device_index = int(cfg_d.get("playback_device_index") if cfg_d.get("playback_device_index") is not None else -1)
                     c.pre_roll_ms = int(cfg_d.get("pre_roll_ms") or 200)
 
-                session = avf.VoiceSession(
-                    stt_model=stt_path,
-                    tts_model=tts_path,
-                    vad_model=vad_path,
-                    denoiser_model=den_path,
-                    language=str(cfg_d.get("language") or "auto"),
-                    backend=str(cfg_d.get("backend") or "auto"),
-                    stt_stream_mode=stt_stream_mode,
-                    denoise_mode=den_mode,
-                    aec3=bool(cfg_d.get("aec3", True)),
-                    agc2=bool(cfg_d.get("agc2", True)),
-                    audio_io=audio_io,
-                    barge_in=bool(cfg_d.get("barge_in", True)),
-                    barge_in_strategy=str(cfg_d.get("barge_in_strategy") or "immediate"),
-                    barge_in_min_speech_ms=int(cfg_d.get("barge_in_min_speech_ms") or 180),
-                    barge_in_vad_threshold=float(cfg_d.get("barge_in_vad_threshold") or 0.75),
-                    end_silence_ms=int(cfg_d.get("end_silence_ms") or 450),
-                    configure=_apply_expert,
-                )
+                if duplex_mode == "stt_only" and _is_qwen_stt(stt_path):
+                    session = _QwenLiveSession(stt_path, vad_path, den_path, cfg_d)
+                else:
+                    session = avf.VoiceSession(
+                        stt_model=stt_path,
+                        tts_model=tts_path,
+                        vad_model=vad_path,
+                        denoiser_model=den_path,
+                        language=str(cfg_d.get("language") or "auto"),
+                        backend=str(cfg_d.get("backend") or "auto"),
+                        stt_stream_mode=stt_stream_mode,
+                        denoise_mode=den_mode,
+                        aec3=bool(cfg_d.get("aec3", True)),
+                        agc2=bool(cfg_d.get("agc2", True)),
+                        audio_io=audio_io,
+                        barge_in=bool(cfg_d.get("barge_in", True)),
+                        barge_in_strategy=str(cfg_d.get("barge_in_strategy") or "immediate"),
+                        barge_in_min_speech_ms=int(cfg_d.get("barge_in_min_speech_ms") or 180),
+                        barge_in_vad_threshold=float(cfg_d.get("barge_in_vad_threshold") or 0.75),
+                        end_silence_ms=int(cfg_d.get("end_silence_ms") or 450),
+                        configure=_apply_expert,
+                    )
 
                 partial_state = {"step": 0, "last_t": time.perf_counter()}
 
