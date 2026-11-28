@@ -1288,12 +1288,19 @@ async def ws_duplex(ws: WebSocket) -> None:
                     pcm_queue.get_nowait()
                 except queue.Empty:
                     break
-            try:
-                pcm_queue.put_nowait(None)
-            except queue.Full:
-                pass
-            pcm_worker_thread.join(timeout=2.0)
+            pcm_queue.put(None)
+            pcm_worker_thread.join()
             pcm_worker_thread = None
+
+    async def _close_active_session() -> None:
+        nonlocal session
+        s = session
+        session = None
+        def _teardown() -> None:
+            _stop_pcm_worker()
+            if s is not None:
+                s.close()
+        await asyncio.to_thread(_teardown)
 
     def _start_pcm_worker(active_session: avf.VoiceSession) -> None:
         nonlocal pcm_worker_thread
@@ -1357,10 +1364,7 @@ async def ws_duplex(ws: WebSocket) -> None:
             cmd = data.get("cmd")
 
             if cmd == "start":
-                _stop_pcm_worker()
-                if session is not None:
-                    session.close()
-                    session = None
+                await _close_active_session()
 
                 t_start = time.perf_counter()
                 cfg_d = data.get("config") or {}
@@ -1495,18 +1499,13 @@ async def ws_duplex(ws: WebSocket) -> None:
                 send_evt({"type": "barge_in", "source": "manual"})
 
             elif cmd == "stop":
-                _stop_pcm_worker()
-                if session is not None:
-                    session.close()
-                    session = None
+                await _close_active_session()
                 send_evt({"type": "status", "state": "stopped"})
 
     except WebSocketDisconnect:
         pass
     finally:
-        _stop_pcm_worker()
-        if session is not None:
-            session.close()
+        await _close_active_session()
 
 
 if WEB_DIST.is_dir():
