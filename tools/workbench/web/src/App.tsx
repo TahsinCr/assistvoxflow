@@ -69,8 +69,8 @@ export default function App() {
   const [tab, setTab] = useState<TabId>('stt');
   const [logCollapsed, setLogCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorWidth, setInspectorWidth] = useState(370);
-  const [logHeight, setLogHeight] = useState(175);
+  const [inspectorWidth, setInspectorWidth] = useState(330);
+  const [logHeight, setLogHeight] = useState(160);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   // Shared hardware & language
@@ -100,7 +100,7 @@ export default function App() {
   const [stepMs, setStepMs] = useState(0);
   const [maxWindowMs, setMaxWindowMs] = useState(15000);
   const [alignAttTail, setAlignAttTail] = useState(0);
-  // Balbal ONNX params
+  // Balbal GGML params
   const [balbalItn, setBalbalItn] = useState(true);
   const [balbalTemp, setBalbalTemp] = useState(1.0);
   const [balbalBlankBias, setBalbalBlankBias] = useState(0.0);
@@ -1038,18 +1038,31 @@ export default function App() {
               {usage.gpus[0] ? ` · VRAM ${fmtMb(usage.gpus[0].mem_used_mb)}` : ''}
             </span>
           )}
-          {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) =>
-            info?.loaded_models?.[k] ? (
-              <span key={k} className="chip loaded">
-                {k.toUpperCase()}: ON{info.loaded_models[k]?.size_mb ? ` (${info.loaded_models[k]?.size_mb} MB)` : ''}
-              </span>
-            ) : null,
-          )}
-          {info?.compute_devices.map((d) => (
-            <span key={d.index} className={`chip ${d.type === 'gpu' ? 'gpu' : ''}`}>
-              {d.name} ({d.type})
-            </span>
-          ))}
+          {(() => {
+            const loadedKeys = (['stt', 'tts', 'vad', 'denoiser'] as const).filter((k) => Boolean(info?.loaded_models?.[k]));
+            const loadedTip = loadedKeys
+              .map((k) => `${k.toUpperCase()}: ${info?.loaded_models?.[k]?.filename} (${info?.loaded_models?.[k]?.active_backend})`)
+              .join('\n');
+            const devTip = (info?.compute_devices || []).map((d) => `${d.name} (${d.type})`).join(' · ');
+            return (
+              <>
+                <span
+                  className={`chip ${loadedKeys.length > 0 ? 'loaded' : ''}`}
+                  title={loadedTip || 'No models currently loaded'}
+                >
+                  Models {loadedKeys.length}/4
+                </span>
+                {info?.compute_devices?.[0] && (
+                  <span
+                    className={`chip ${info.compute_devices.some((d) => d.type === 'gpu') ? 'gpu' : ''}`}
+                    title={devTip}
+                  >
+                    {info.compute_devices.some((d) => d.type === 'gpu') ? 'Vulkan GPU Ready' : 'CPU Only'}
+                  </span>
+                )}
+              </>
+            );
+          })()}
         </div>
       </header>
 
@@ -1105,7 +1118,7 @@ export default function App() {
               {(tab === 'stt' || tab === 'duplex') && (
                 <div className="section">
                   <div className="section-hdr">
-                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isBalbalStt ? 'Balbal ONNX Tuning' : 'Whisper STT Tuning'}</span>
+                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isBalbalStt ? 'Balbal GGML Tuning' : 'Whisper STT Tuning'}</span>
                   </div>
                   <div className="field">
                     <label>Model</label>
@@ -2065,7 +2078,8 @@ export default function App() {
                     </button>
                   </div>
                   {bargeBenchRows.length > 0 && (
-                    <table className="bench">
+                    <div className="table-wrap">
+                <table className="bench">
                       <thead>
                         <tr>
                           <th>Strategy</th>
@@ -2089,6 +2103,7 @@ export default function App() {
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   )}
                 </div>
               </>
@@ -2218,7 +2233,7 @@ export default function App() {
               <div className="panel">
                 <div className="panel-title">
                   <span>Official Model Catalog &amp; Memory Manager (shared `data/models/`)</span>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                     {(['all', 'stt', 'tts', 'vad', 'denoiser'] as const).map((f) => (
                       <button
                         key={f}
@@ -2238,6 +2253,7 @@ export default function App() {
                     <button className="btn sm" onClick={() => void refreshInfo()}>Refresh</button>
                   </div>
                 </div>
+                <div className="table-wrap">
                 <table className="bench">
                   <thead>
                     <tr>
@@ -2320,6 +2336,7 @@ export default function App() {
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
           </main>

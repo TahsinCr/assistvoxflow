@@ -182,11 +182,7 @@ def _threads_info(requested: int) -> dict[str, Any]:
 
 
 def _is_balbal_stt(path: Path | None) -> bool:
-    if path is None:
-        return False
-    if path.is_file() and path.name.startswith("balbal-") and path.suffix == ".gguf":
-        return True
-    return bool(path.is_dir() and (path / "onnx" / "model-plain.onnx").is_file() and (path / "model.json").is_file())
+    return bool(path is not None and path.is_file() and path.name.startswith("balbal-") and path.suffix == ".gguf")
 
 
 def _dir_size_mb(p: Path) -> float:
@@ -1968,7 +1964,7 @@ def _call_optional_llm(url: str, user_text: str) -> str:
 
 
 class _BufferedLiveSttSession:
-    """Live VAD + WebRTC AP + GTCRN + Balbal ONNX adapter matching VoiceSession."""
+    """Live VAD + WebRTC AP + GTCRN + Balbal GGML adapter matching VoiceSession."""
 
     def __init__(self, stt_path: Path, vad_path: Path | None, den_path: Path | None, cfg_d: dict[str, Any]) -> None:
         self.cfg_d = cfg_d
