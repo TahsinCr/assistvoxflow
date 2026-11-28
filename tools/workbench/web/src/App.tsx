@@ -100,6 +100,12 @@ export default function App() {
   const [stepMs, setStepMs] = useState(0);
   const [maxWindowMs, setMaxWindowMs] = useState(15000);
   const [alignAttTail, setAlignAttTail] = useState(0);
+  // Qwen3-ASR params
+  const [qwenContext, setQwenContext] = useState('');
+  const [qwenMaxTokens, setQwenMaxTokens] = useState(256);
+  const [qwenTopP, setQwenTopP] = useState(0.95);
+  const [qwenCtxSize, setQwenCtxSize] = useState(4096);
+  const isQwenStt = sttModel.toLowerCase().includes('qwen3-asr');
 
   // STT state
   const [sttMode, setSttMode] = useState<'normal' | 'live_mic' | 'live_file'>('normal');
@@ -323,6 +329,7 @@ export default function App() {
           translate,
           no_timestamps: noTimestamps,
           suppress_blank: suppressBlank,
+          qwen_ctx_size: qwenCtxSize,
         });
       } else if (kind === 'tts') {
         Object.assign(body, {
@@ -430,6 +437,10 @@ export default function App() {
       fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
       fd.append('agc2_headroom_db', String(agc2Headroom));
       fd.append('agc2_max_gain_db', String(agc2MaxGain));
+      fd.append('qwen_context', qwenContext);
+      fd.append('qwen_max_tokens', String(qwenMaxTokens));
+      fd.append('qwen_top_p', String(qwenTopP));
+      fd.append('qwen_ctx_size', String(qwenCtxSize));
       const r = await fetch('/api/stt', { method: 'POST', body: fd });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'STT failed');
@@ -500,6 +511,10 @@ export default function App() {
             vad_threshold: vadThreshold,
             min_speech_ms: minSpeechMs,
             end_silence_ms: endSilenceMs,
+            qwen_context: qwenContext,
+            qwen_max_tokens: qwenMaxTokens,
+            qwen_top_p: qwenTopP,
+            qwen_ctx_size: qwenCtxSize,
           },
         }));
       };
@@ -738,6 +753,10 @@ export default function App() {
       fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
       fd.append('agc2_headroom_db', String(agc2Headroom));
       fd.append('agc2_max_gain_db', String(agc2MaxGain));
+      fd.append('qwen_context', qwenContext);
+      fd.append('qwen_max_tokens', String(qwenMaxTokens));
+      fd.append('qwen_top_p', String(qwenTopP));
+      fd.append('qwen_ctx_size', String(qwenCtxSize));
       fd.append('run_stt', String(labRunStt));
       fd.append('stt_model', sttModel);
       fd.append('language', language);
@@ -1046,7 +1065,7 @@ export default function App() {
               {(tab === 'stt' || tab === 'duplex') && (
                 <div className="section">
                   <div className="section-hdr">
-                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Whisper STT Tuning</span>
+                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isQwenStt ? 'Qwen3-ASR Tuning' : 'Whisper STT Tuning'}</span>
                   </div>
                   <div className="field">
                     <label>Model</label>
@@ -1057,48 +1076,84 @@ export default function App() {
                       ))}
                     </select>
                   </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Stream Mode</label>
-                      <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
-                        {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
-                          <option key={m} value={m}>{m}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>Beam Size (0=greedy, max 8)</label>
-                      <input type="number" min={0} max={8} value={beamSize} onChange={(e) => setBeamSize(Math.min(8, Math.max(0, Number(e.target.value))))} />
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
-                      <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Stream Step ms (0=auto)</label>
-                      <input type="number" min={0} step={100} value={stepMs} title="0=auto (GPU 450ms / iGPU 1000ms / CPU 1400ms)" onChange={(e) => setStepMs(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>Initial Prompt</label>
-                    <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Stream Window (ms)</label>
-                      <input type="number" min={3000} max={30000} step={1000} value={maxWindowMs} onChange={(e) => setMaxWindowMs(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>AlignAtt Tail (0=auto)</label>
-                      <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
-                  <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
-                  <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
-                  <div className="check-row"><span>No Timestamps</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
+
+                  {!isQwenStt ? (
+                    <>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Stream Mode</label>
+                          <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
+                            {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label>Beam Size (0=greedy, max 8)</label>
+                          <input type="number" min={0} max={8} value={beamSize} onChange={(e) => setBeamSize(Math.min(8, Math.max(0, Number(e.target.value))))} />
+                        </div>
+                      </div>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
+                          <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>Stream Step ms (0=auto)</label>
+                          <input type="number" min={0} step={100} value={stepMs} title="0=auto (GPU 450ms / iGPU 1000ms / CPU 1400ms)" onChange={(e) => setStepMs(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>Initial Prompt</label>
+                        <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
+                      </div>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Stream Window (ms)</label>
+                          <input type="number" min={3000} max={30000} step={1000} value={maxWindowMs} onChange={(e) => setMaxWindowMs(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>AlignAtt Tail (0=auto)</label>
+                          <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
+                      <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
+                      <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
+                      <div className="check-row"><span>No Timestamps</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Max New Tokens</label>
+                          <input type="number" min={16} max={2048} step={32} value={qwenMaxTokens} onChange={(e) => setQwenMaxTokens(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>Context Size (ctx)</label>
+                          <input type="number" min={1024} max={16384} step={512} value={qwenCtxSize} onChange={(e) => setQwenCtxSize(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
+                          <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>Top-P <span className="val">{qwenTopP.toFixed(2)}</span></label>
+                          <input type="range" min={0.1} max={1} step={0.05} value={qwenTopP} onChange={(e) => setQwenTopP(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>Live Step ms (0=1200ms)</label>
+                        <input type="number" min={0} step={100} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label>Context / Domain Hint</label>
+                        <input type="text" placeholder="Optional vocab or domain context..." value={qwenContext} onChange={(e) => setQwenContext(e.target.value)} />
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 
