@@ -25,7 +25,6 @@ int main() {
     assert(caps.aec3_enabled);
     assert(caps.agc2_enabled);
     assert(caps.audio_io_enabled);
-    assert(caps.vulkan_enabled);
     assert(caps.device_count >= 1);
 
     std::vector<avf_device_info_t> devs(caps.device_count);

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #ifdef AVF_HAS_AUDIO_IO
@@ -36,7 +37,8 @@ inline void avf_rb_write_f32(ma_pcm_rb * rb, const float * src, size_t frames, m
 }
 
 inline size_t avf_rb_read_f32(ma_pcm_rb * rb, float * dst, size_t max_frames, ma_uint32 channels) {
-    ma_uint32 remaining = static_cast<ma_uint32>(max_frames);
+    const ma_uint32 max_u32 = std::numeric_limits<ma_uint32>::max();
+    ma_uint32 remaining = max_frames > max_u32 ? max_u32 : static_cast<ma_uint32>(max_frames);
     size_t total_read = 0;
     while (remaining > 0) {
         ma_uint32 to_read = remaining;
@@ -191,6 +193,9 @@ avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
     if (config->in_sample_rate <= 0 || config->out_sample_rate <= 0 ||
         config->in_channels <= 0 || config->out_channels <= 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Sample rates and channels must be positive");
+    }
+    if (config->quality != AVF_RESAMPLE_LINEAR && config->quality != AVF_RESAMPLE_SINC) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid resampling quality");
     }
     assistvoxflow::core::clear_last_error();
 
@@ -405,6 +410,14 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                                      avf_audio_stream_t ** out_stream) {
     if (!config || !out_stream || config->struct_size < sizeof(avf_audio_stream_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream config or output pointer");
+    }
+    if (config->mode != AVF_AUDIO_CAPTURE && config->mode != AVF_AUDIO_PLAYBACK &&
+        config->mode != AVF_AUDIO_DUPLEX) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio stream mode");
+    }
+    if (config->resample_quality != AVF_RESAMPLE_LINEAR &&
+        config->resample_quality != AVF_RESAMPLE_SINC) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid resampling quality");
     }
     if (config->capture_sample_rate <= 0 || config->capture_channels <= 0 ||
         config->playback_sample_rate < 0 || config->playback_channels <= 0 ||
@@ -624,10 +637,12 @@ avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream,
     assistvoxflow::core::clear_last_error();
 
     const ma_uint32 ch = static_cast<ma_uint32>(stream->playback_channels);
-    ma_uint32 remaining = static_cast<ma_uint32>(n_frames);
+    const size_t max_chunk = static_cast<size_t>(std::numeric_limits<ma_uint32>::max());
+    size_t remaining = n_frames;
     size_t written = 0;
     while (remaining > 0) {
-        ma_uint32 to_write = remaining;
+        const size_t chunk = remaining < max_chunk ? remaining : max_chunk;
+        ma_uint32 to_write = static_cast<ma_uint32>(chunk);
         void * dst_ptr = nullptr;
         if (ma_pcm_rb_acquire_write(&stream->playback_rb, &to_write, &dst_ptr) != MA_SUCCESS || to_write == 0) {
             break;
