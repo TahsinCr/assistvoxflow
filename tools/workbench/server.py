@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -117,6 +118,7 @@ class ModelManager:
                 "filename": path.name,
                 "active_backend": inst.active_backend,
                 "load_ms": load_ms,
+                "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
                 "language": str(cfg.get("language") or "auto"),
             }
             return dict(self.meta["stt"] or {})
@@ -127,6 +129,10 @@ class ModelManager:
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail=f"TTS model not found: {model}")
         t0 = time.perf_counter()
+        stream_chunk_tokens = int(cfg.get("stream_chunk_tokens") if cfg.get("stream_chunk_tokens") is not None else 80)
+        stream_first_chunk_tokens = int(cfg.get("stream_first_chunk_tokens") if cfg.get("stream_first_chunk_tokens") is not None else 45)
+        stream_min_chunk_tokens = int(cfg.get("stream_min_chunk_tokens") if cfg.get("stream_min_chunk_tokens") is not None else 30)
+        stream_chunk_tolerance_pct = int(cfg.get("stream_chunk_tolerance_pct") if cfg.get("stream_chunk_tolerance_pct") is not None else 20)
         inst = avf.TTS(
             model=path,
             voice=str(cfg.get("voice") or "").strip() or None,
@@ -137,7 +143,10 @@ class ModelManager:
             backend=str(cfg.get("backend") or "auto"),
             device_index=int(cfg.get("device_index") if cfg.get("device_index") is not None else -1),
             threads=int(cfg.get("threads") or 0),
-            stream_chunk_tokens=int(cfg.get("stream_chunk_tokens") if cfg.get("stream_chunk_tokens") is not None else 300),
+            stream_chunk_tokens=stream_chunk_tokens,
+            stream_first_chunk_tokens=stream_first_chunk_tokens,
+            stream_min_chunk_tokens=stream_min_chunk_tokens,
+            stream_chunk_tolerance_pct=stream_chunk_tolerance_pct,
             prewarm=bool(cfg.get("prewarm", True)),
         )
         load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -149,10 +158,15 @@ class ModelManager:
                 "filename": path.name,
                 "active_backend": inst.active_backend,
                 "load_ms": load_ms,
+                "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
                 "language": str(cfg.get("language") or "tr"),
                 "steps": int(cfg.get("steps") or 0),
                 "speed": float(cfg.get("speed") or 0.0),
                 "voice": str(cfg.get("voice") or "") or "default",
+                "stream_chunk_tokens": stream_chunk_tokens,
+                "stream_first_chunk_tokens": stream_first_chunk_tokens,
+                "stream_min_chunk_tokens": stream_min_chunk_tokens,
+                "stream_chunk_tolerance_pct": stream_chunk_tolerance_pct,
             }
             return dict(self.meta["tts"] or {})
 
@@ -174,7 +188,12 @@ class ModelManager:
             if self.vad is not None:
                 self.vad.close()
             self.vad = inst
-            self.meta["vad"] = {"filename": path.name, "active_backend": "cpu", "load_ms": load_ms}
+            self.meta["vad"] = {
+                "filename": path.name,
+                "active_backend": "cpu",
+                "load_ms": load_ms,
+                "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
+            }
             return dict(self.meta["vad"] or {})
 
     def load_denoiser(self, cfg: dict[str, Any]) -> dict[str, Any]:
@@ -189,7 +208,12 @@ class ModelManager:
             if self.denoiser is not None:
                 self.denoiser.close()
             self.denoiser = inst
-            self.meta["denoiser"] = {"filename": path.name, "active_backend": "cpu", "load_ms": load_ms}
+            self.meta["denoiser"] = {
+                "filename": path.name,
+                "active_backend": "cpu",
+                "load_ms": load_ms,
+                "size_mb": round(path.stat().st_size / (1024 * 1024), 2),
+            }
             return dict(self.meta["denoiser"] or {})
 
 
@@ -471,7 +495,10 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
             backend=str(payload.get("backend") or "auto"),
             device_index=int(payload.get("device_index") if payload.get("device_index") is not None else -1),
             threads=int(payload.get("threads") or 0),
-            stream_chunk_tokens=int(payload.get("stream_chunk_tokens") if payload.get("stream_chunk_tokens") is not None else 300),
+            stream_chunk_tokens=int(payload.get("stream_chunk_tokens") if payload.get("stream_chunk_tokens") is not None else 80),
+            stream_first_chunk_tokens=int(payload.get("stream_first_chunk_tokens") if payload.get("stream_first_chunk_tokens") is not None else 45),
+            stream_min_chunk_tokens=int(payload.get("stream_min_chunk_tokens") if payload.get("stream_min_chunk_tokens") is not None else 30),
+            stream_chunk_tolerance_pct=int(payload.get("stream_chunk_tolerance_pct") if payload.get("stream_chunk_tolerance_pct") is not None else 20),
             prewarm=bool(payload.get("prewarm", True)),
         )
         load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
@@ -522,18 +549,50 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
 
 @app.websocket("/ws/tts-live")
 async def ws_tts_live(ws: WebSocket) -> None:
-    """Real-time chunked TTS streaming: sends float32 PCM chunks as binary frames immediately."""
+    """Real-time chunked TTS streaming with optional Just-in-Time backpressure pacing & instant cancel."""
     await ws.accept()
     loop = asyncio.get_running_loop()
+    stop_evt = threading.Event()
+    active_tts_ref: list[avf.TTS | None] = [None]
+    stream_task: asyncio.Task[None] | None = None
+
     try:
         while True:
             raw_msg = await ws.receive_text()
             data = json.loads(raw_msg)
-            if data.get("cmd") != "speak":
+            cmd = data.get("cmd")
+
+            if cmd == "stop":
+                stop_evt.set()
+                inst = active_tts_ref[0]
+                if inst is not None:
+                    try:
+                        inst.cancel()
+                    except Exception:
+                        pass
+                continue
+
+            if cmd != "speak":
                 continue
             text = str(data.get("text") or "").strip()
             if not text:
                 continue
+
+            if stream_task is not None and not stream_task.done():
+                stop_evt.set()
+                inst = active_tts_ref[0]
+                if inst is not None:
+                    try:
+                        inst.cancel()
+                    except Exception:
+                        pass
+                try:
+                    await stream_task
+                except Exception:
+                    pass
+
+            stop_evt.clear()
+            pace_mode = str(data.get("pace_mode") or "just_in_time")
 
             def _run_stream() -> None:
                 temp_tts: avf.TTS | None = None
@@ -557,31 +616,46 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             backend=str(data.get("backend") or "auto"),
                             device_index=int(data.get("device_index") if data.get("device_index") is not None else -1),
                             threads=int(data.get("threads") or 0),
-                            stream_chunk_tokens=int(data.get("stream_chunk_tokens") if data.get("stream_chunk_tokens") is not None else 300),
+                            stream_chunk_tokens=int(data.get("stream_chunk_tokens") if data.get("stream_chunk_tokens") is not None else 80),
+                            stream_first_chunk_tokens=int(data.get("stream_first_chunk_tokens") if data.get("stream_first_chunk_tokens") is not None else 45),
+                            stream_min_chunk_tokens=int(data.get("stream_min_chunk_tokens") if data.get("stream_min_chunk_tokens") is not None else 30),
+                            stream_chunk_tolerance_pct=int(data.get("stream_chunk_tolerance_pct") if data.get("stream_chunk_tolerance_pct") is not None else 20),
                             prewarm=bool(data.get("prewarm", True)),
                         )
                         load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
                         tts_inst = temp_tts
 
+                    active_tts_ref[0] = tts_inst
                     t0 = time.perf_counter()
+                    last_chunk_t = t0
                     ttfa_ms = None
                     total_samples = 0
                     sr = 44100
                     idx = 0
                     for ch in tts_inst.stream(text):
-                        now_ms = (time.perf_counter() - t0) * 1000.0
+                        if stop_evt.is_set():
+                            break
+                        now = time.perf_counter()
+                        now_ms = (now - t0) * 1000.0
+                        chunk_wall_ms = (now - last_chunk_t) * 1000.0
                         if ttfa_ms is None:
                             ttfa_ms = now_ms
                         sr = ch.sample_rate
                         arr = np.ascontiguousarray(ch.samples, dtype=np.float32)
                         total_samples += len(arr)
+                        chunk_sec = len(arr) / float(max(1, sr))
+                        chunk_rtf = (chunk_wall_ms / 1000.0) / max(chunk_sec, 1e-6)
                         asyncio.run_coroutine_threadsafe(
                             ws.send_text(json.dumps({
                                 "type": "chunk_meta",
                                 "index": idx,
                                 "sample_rate": sr,
                                 "n_samples": len(arr),
+                                "audio_sec": round(chunk_sec, 3),
                                 "elapsed_ms": round(now_ms, 2),
+                                "chunk_wall_ms": round(chunk_wall_ms, 2),
+                                "chunk_rtf": round(chunk_rtf, 4),
+                                "pace_mode": pace_mode,
                             })),
                             loop,
                         ).result(timeout=5)
@@ -590,6 +664,11 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             loop,
                         ).result(timeout=5)
                         idx += 1
+                        if pace_mode == "just_in_time":
+                            wait_s = min(chunk_sec * 0.70, 1.5)
+                            if wait_s > 0.01 and stop_evt.wait(wait_s):
+                                break
+                        last_chunk_t = time.perf_counter()
 
                     wall_ms = (time.perf_counter() - t0) * 1000.0
                     audio_sec = total_samples / float(max(1, sr))
@@ -605,6 +684,8 @@ async def ws_tts_live(ws: WebSocket) -> None:
                             "ttfa_ms": round(ttfa_ms, 2) if ttfa_ms is not None else None,
                             "wall_ms": round(wall_ms, 2),
                             "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
+                            "pace_mode": pace_mode,
+                            "cancelled": stop_evt.is_set(),
                         })),
                         loop,
                     ).result(timeout=5)
@@ -614,12 +695,26 @@ async def ws_tts_live(ws: WebSocket) -> None:
                         loop,
                     )
                 finally:
+                    active_tts_ref[0] = None
                     if temp_tts is not None:
                         temp_tts.close()
 
-            await asyncio.to_thread(_run_stream)
+            stream_task = asyncio.create_task(asyncio.to_thread(_run_stream))
     except WebSocketDisconnect:
-        pass
+        stop_evt.set()
+        inst = active_tts_ref[0]
+        if inst is not None:
+            try:
+                inst.cancel()
+            except Exception:
+                pass
+    finally:
+        stop_evt.set()
+        if stream_task is not None and not stream_task.done():
+            try:
+                await stream_task
+            except Exception:
+                pass
 
 
 @app.post("/api/stt")
@@ -878,6 +973,40 @@ async def ws_duplex(ws: WebSocket) -> None:
     session: avf.VoiceSession | None = None
     speaking_lock = threading.Lock()
     tts_active = False
+    pcm_queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=128)
+    pcm_worker_thread: threading.Thread | None = None
+
+    def _stop_pcm_worker() -> None:
+        nonlocal pcm_worker_thread
+        if pcm_worker_thread is not None:
+            while not pcm_queue.empty():
+                try:
+                    pcm_queue.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                pcm_queue.put_nowait(None)
+            except queue.Full:
+                pass
+            pcm_worker_thread.join(timeout=2.0)
+            pcm_worker_thread = None
+
+    def _start_pcm_worker(active_session: avf.VoiceSession) -> None:
+        nonlocal pcm_worker_thread
+        _stop_pcm_worker()
+
+        def _worker() -> None:
+            while True:
+                item = pcm_queue.get()
+                if item is None:
+                    break
+                try:
+                    active_session.push_capture_pcm(item)
+                except Exception:
+                    pass
+
+        pcm_worker_thread = threading.Thread(target=_worker, daemon=True)
+        pcm_worker_thread.start()
 
     def send_evt(payload: dict[str, Any]) -> None:
         asyncio.run_coroutine_threadsafe(ws.send_text(json.dumps(payload)), loop)
@@ -902,10 +1031,20 @@ async def ws_duplex(ws: WebSocket) -> None:
     try:
         while True:
             msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
             if "bytes" in msg and msg["bytes"] is not None:
                 if session is not None:
-                    pcm = np.frombuffer(msg["bytes"], dtype=np.float32)
-                    session.push_capture_pcm(pcm)
+                    pcm = np.frombuffer(msg["bytes"], dtype=np.float32).copy()
+                    if pcm_queue.full():
+                        try:
+                            pcm_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                    try:
+                        pcm_queue.put_nowait(pcm)
+                    except queue.Full:
+                        pass
                 continue
 
             if "text" not in msg or msg["text"] is None:
@@ -914,6 +1053,7 @@ async def ws_duplex(ws: WebSocket) -> None:
             cmd = data.get("cmd")
 
             if cmd == "start":
+                _stop_pcm_worker()
                 if session is not None:
                     session.close()
                     session = None
@@ -923,6 +1063,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                 duplex_mode = str(cfg_d.get("duplex_mode") or "echo")
                 llm_url = str(cfg_d.get("llm_url") or "").strip()
                 audio_io = bool(cfg_d.get("audio_io", True))
+                stt_stream_mode = str(cfg_d.get("stt_stream_mode") or "auto")
 
                 stt_path = _resolve_model("stt", cfg_d.get("stt_model", "auto"))
                 tts_path = _resolve_model("tts", cfg_d.get("tts_model", "auto")) if duplex_mode != "stt_only" else None
@@ -947,7 +1088,10 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.tts.steps = int(cfg_d.get("tts_steps") or 0)
                     c.tts.speed = float(cfg_d.get("tts_speed") or 0.0)
                     c.tts.seed = int(cfg_d.get("tts_seed") if cfg_d.get("tts_seed") is not None else 42)
-                    c.tts.stream_chunk_tokens = int(cfg_d.get("stream_chunk_tokens") if cfg_d.get("stream_chunk_tokens") is not None else 300)
+                    c.tts.stream_chunk_tokens = int(cfg_d.get("stream_chunk_tokens") if cfg_d.get("stream_chunk_tokens") is not None else 80)
+                    c.tts.stream_first_chunk_tokens = int(cfg_d.get("stream_first_chunk_tokens") if cfg_d.get("stream_first_chunk_tokens") is not None else 45)
+                    c.tts.stream_min_chunk_tokens = int(cfg_d.get("stream_min_chunk_tokens") if cfg_d.get("stream_min_chunk_tokens") is not None else 30)
+                    c.tts.stream_chunk_tolerance_pct = int(cfg_d.get("stream_chunk_tolerance_pct") if cfg_d.get("stream_chunk_tolerance_pct") is not None else 20)
                     c.tts.prewarm = bool(cfg_d.get("prewarm", True))
                     c.tts.language = c_str(str(cfg_d.get("tts_language") or cfg_d.get("language") or "en"))
                     voice = str(cfg_d.get("tts_voice") or "").strip()
@@ -975,7 +1119,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                     denoiser_model=den_path,
                     language=str(cfg_d.get("language") or "auto"),
                     backend=str(cfg_d.get("backend") or "auto"),
-                    stt_stream_mode=str(cfg_d.get("stt_stream_mode") or "auto"),
+                    stt_stream_mode=stt_stream_mode,
                     denoise_mode=den_mode,
                     aec3=bool(cfg_d.get("aec3", True)),
                     agc2=bool(cfg_d.get("agc2", True)),
@@ -988,11 +1132,24 @@ async def ws_duplex(ws: WebSocket) -> None:
                     configure=_apply_expert,
                 )
 
+                partial_state = {"step": 0, "last_t": time.perf_counter()}
+
                 def _on_speech(spk: bool) -> None:
                     send_evt({"type": "speech_state", "speaking": spk, "tts_active": tts_active})
 
                 def _on_partial(txt: str, is_fin: bool) -> None:
-                    send_evt({"type": "partial", "text": txt, "is_final": is_fin})
+                    now_t = time.perf_counter()
+                    step_elapsed_ms = round((now_t - partial_state["last_t"]) * 1000.0, 2)
+                    partial_state["last_t"] = now_t
+                    partial_state["step"] += 1
+                    send_evt({
+                        "type": "partial",
+                        "text": txt,
+                        "is_final": is_fin,
+                        "step": partial_state["step"],
+                        "step_elapsed_ms": step_elapsed_ms,
+                        "stream_mode": stt_stream_mode,
+                    })
 
                 def _on_utt(res: avf.SttResult) -> None:
                     text = res.text.strip()
@@ -1015,8 +1172,16 @@ async def ws_duplex(ws: WebSocket) -> None:
                 session.on_partial_transcript(_on_partial)
                 session.on_utterance(_on_utt)
                 session.start()
+                _start_pcm_worker(session)
                 init_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-                send_evt({"type": "status", "state": "running", "duplex_mode": duplex_mode, "audio_io": audio_io, "init_ms": init_ms})
+                send_evt({
+                    "type": "status",
+                    "state": "running",
+                    "duplex_mode": duplex_mode,
+                    "audio_io": audio_io,
+                    "stt_stream_mode": stt_stream_mode,
+                    "init_ms": init_ms,
+                })
 
             elif cmd == "speak" and session is not None:
                 threading.Thread(target=_speak_async, args=(str(data.get("text") or ""),), daemon=True).start()
@@ -1026,6 +1191,7 @@ async def ws_duplex(ws: WebSocket) -> None:
                 send_evt({"type": "barge_in", "source": "manual"})
 
             elif cmd == "stop":
+                _stop_pcm_worker()
                 if session is not None:
                     session.close()
                     session = None
@@ -1034,6 +1200,7 @@ async def ws_duplex(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        _stop_pcm_worker()
         if session is not None:
             session.close()
 

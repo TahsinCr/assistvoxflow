@@ -22,6 +22,7 @@ export interface LoadedModelMeta {
   filename: string;
   active_backend: string;
   load_ms: number;
+  size_mb?: number;
   [key: string]: unknown;
 }
 

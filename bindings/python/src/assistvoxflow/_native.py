@@ -167,6 +167,9 @@ class AvfTtsConfig(Structure):
         ("threads", c_int32),
         ("stream_chunk_tokens", c_int32),
         ("prewarm", c_bool),
+        ("stream_first_chunk_tokens", c_int32),
+        ("stream_min_chunk_tokens", c_int32),
+        ("stream_chunk_tolerance_pct", c_int32),
     ]
 
 
