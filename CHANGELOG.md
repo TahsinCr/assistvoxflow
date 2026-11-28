@@ -25,3 +25,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add header-only C++17 RAII wrapper (`include/assistvoxflow/assistvoxflow.hpp`), zero-dependency native CLI (`src/cli/main.cpp`), and Phase 6 CTest (`tests/phase6_session_test.cpp`).
 - Add Python 3.10+ bindings (`bindings/python/`) backed by C99 `ctypes` (`_native.py`), required `numpy>=1.24` zero-copy arrays (`_compat.py`), and hardware-aware `ModelRegistry` (`_models.py`) reading `manifests/models.catalog.json`.
 - Add Node.js 18+ / TypeScript N-API bindings (`bindings/node/`) with zero-dependency C11 `avf_napi.c`, thread-safe session callbacks, `Float32Array` zero-copy views, `index.d.ts`, and shared `ModelRegistry` (`_models.mjs`).
+- Add project `README.md` with badges, architecture table, modular CMake flags, and C99/C++17/CLI/Python/Node.js quick-start examples.
