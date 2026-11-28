@@ -1,0 +1,196 @@
+#include "assistvoxflow/assistvoxflow.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#define AVF_CHECK(cond) do { \
+    if (!(cond)) { \
+        std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", __LINE__, #cond); \
+        std::abort(); \
+    } \
+} while (0)
+
+namespace {
+
+struct TensorSpec {
+    std::string name;
+    std::vector<int64_t> shape;
+    float fill;
+};
+
+void write_synthetic_gtcrn_safetensors(const std::string & path) {
+    std::vector<TensorSpec> specs;
+    auto add = [&](const std::string & n, std::vector<int64_t> s, float fill = 0.01f) {
+        specs.push_back({n, std::move(s), fill});
+    };
+    auto add_bn = [&](const std::string & p, int64_t c) {
+        add(p + ".__bn_scale", {c}, 1.0f);
+        add(p + ".__bn_bias", {c}, 0.0f);
+    };
+    auto add_conv = [&](const std::string & p, std::vector<int64_t> s, int64_t out_c, bool transp) {
+        add(p + ".weight", s, 0.01f);
+        if (transp) add(p + ".__stream_weight", s, 0.01f);
+        add(p + ".bias", {out_c}, 0.0f);
+    };
+    auto add_gru = [&](const std::string & p, int64_t in_s, int64_t hid_s) {
+        add(p + ".weight_ih_l0", {3 * hid_s, in_s}, 0.01f);
+        add(p + ".bias_ih_l0", {3 * hid_s}, 0.0f);
+        add(p + ".weight_hh_l0", {3 * hid_s, hid_s}, 0.01f);
+        add(p + ".bias_hh_l0", {3 * hid_s}, 0.0f);
+    };
+    auto add_gt = [&](const std::string & p, bool transp) {
+        add_conv(p + ".point_conv1", {16, 24, 1, 1}, 16, transp);
+        add_conv(p + ".point_conv2", {8, 16, 1, 1}, 8, transp);
+        add_bn(p + ".point_bn1", 16);
+        add(p + ".point_act.weight", {1}, 0.25f);
+        add_conv(p + ".depth_conv", {16, 1, 3, 3}, 16, transp);
+        add_bn(p + ".depth_bn", 16);
+        add(p + ".depth_act.weight", {1}, 0.25f);
+        add_bn(p + ".point_bn2", 8);
+        add_gru(p + ".tra.att_gru", 8, 16);
+        add(p + ".tra.att_fc.weight", {8, 16}, 0.01f);
+        add(p + ".tra.att_fc.bias", {8}, 0.0f);
+    };
+    auto add_dpgrnn = [&](const std::string & p) {
+        add_gru(p + ".intra_rnn.rnn1", 8, 4);
+        add_gru(p + ".intra_rnn.rnn2", 8, 4);
+        add_gru(p + ".intra_rnn.rnn1_reverse", 8, 4);
+        add_gru(p + ".intra_rnn.rnn2_reverse", 8, 4);
+        add(p + ".intra_fc.weight", {16, 16}, 0.01f);
+        add(p + ".intra_fc.bias", {16}, 0.0f);
+        add(p + ".intra_ln.weight", {33, 16}, 1.0f);
+        add(p + ".intra_ln.bias", {33, 16}, 0.0f);
+
+        add_gru(p + ".inter_rnn.rnn1", 8, 8);
+        add_gru(p + ".inter_rnn.rnn2", 8, 8);
+        add(p + ".inter_fc.weight", {16, 16}, 0.01f);
+        add(p + ".inter_fc.bias", {16}, 0.0f);
+        add(p + ".inter_ln.weight", {33, 16}, 1.0f);
+        add(p + ".inter_ln.bias", {33, 16}, 0.0f);
+    };
+
+    add("erb.erb_fc.weight", {64, 192}, 0.01f);
+    add("erb.ierb_fc.weight", {192, 64}, 0.01f);
+
+    add_conv("encoder.en_convs.0.conv", {16, 9, 1, 5}, 16, false);
+    add_bn("encoder.en_convs.0.bn", 16);
+    add("encoder.en_convs.0.act.weight", {1}, 0.25f);
+
+    add_conv("encoder.en_convs.1.conv", {16, 8, 1, 5}, 16, false);
+    add_bn("encoder.en_convs.1.bn", 16);
+    add("encoder.en_convs.1.act.weight", {1}, 0.25f);
+
+    add_gt("encoder.en_convs.2", false);
+    add_gt("encoder.en_convs.3", false);
+    add_gt("encoder.en_convs.4", false);
+
+    add_dpgrnn("dpgrnn1");
+    add_dpgrnn("dpgrnn2");
+
+    add_gt("decoder.de_convs.0", true);
+    add_gt("decoder.de_convs.1", true);
+    add_gt("decoder.de_convs.2", true);
+
+    add_conv("decoder.de_convs.3.conv", {16, 8, 1, 5}, 16, true);
+    add_bn("decoder.de_convs.3.bn", 16);
+    add("decoder.de_convs.3.act.weight", {1}, 0.25f);
+
+    add_conv("decoder.de_convs.4.conv", {2, 16, 1, 5}, 2, true);
+    add_bn("decoder.de_convs.4.bn", 2);
+
+    std::ostringstream json;
+    json << "{";
+    size_t offset = 0;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        size_t n = 1;
+        for (int64_t d : specs[i].shape) n *= static_cast<size_t>(d);
+        const size_t bytes = n * sizeof(float);
+        if (i > 0) json << ",";
+        json << "\"" << specs[i].name << "\":{\"dtype\":\"F32\",\"shape\":[";
+        for (size_t k = 0; k < specs[i].shape.size(); ++k) {
+            if (k > 0) json << ",";
+            json << specs[i].shape[k];
+        }
+        json << "],\"data_offsets\":[" << offset << "," << (offset + bytes) << "]}";
+        offset += bytes;
+    }
+    json << "}";
+    const std::string hdr = json.str();
+    const uint64_t hdr_len = hdr.size();
+
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(&hdr_len), 8);
+    out.write(hdr.data(), static_cast<std::streamsize>(hdr_len));
+    for (const auto & s : specs) {
+        size_t n = 1;
+        for (int64_t d : s.shape) n *= static_cast<size_t>(d);
+        std::vector<float> buf(n, s.fill);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(n * sizeof(float)));
+    }
+}
+
+} // namespace
+
+int main() {
+    const std::string model_path = "/tmp/avf_gtcrn_synth.safetensors";
+    write_synthetic_gtcrn_safetensors(model_path);
+
+    avf_denoiser_config_t cfg = avf_denoiser_config_default();
+    cfg.model_path = model_path.c_str();
+    cfg.threads = 1;
+
+    avf_denoiser_t * den = nullptr;
+    if (avf_denoiser_create(&cfg, &den) != AVF_OK) {
+        std::fprintf(stderr, "avf_denoiser_create failed: %s\n", avf_last_error());
+        std::abort();
+    }
+    AVF_CHECK(den != nullptr);
+
+    std::vector<float> in_frame(257 * 2, 0.1f);
+    std::vector<float> out_frame(257 * 2, 0.0f);
+
+    for (int i = 0; i < 5; ++i) {
+        AVF_CHECK(avf_denoiser_process_stft_frame(den, in_frame.data(), out_frame.data()) == AVF_OK);
+    }
+
+    std::vector<double> times_ms;
+    times_ms.reserve(100);
+    for (int i = 0; i < 100; ++i) {
+        auto t0 = std::chrono::steady_clock::now();
+        AVF_CHECK(avf_denoiser_process_stft_frame(den, in_frame.data(), out_frame.data()) == AVF_OK);
+        auto t1 = std::chrono::steady_clock::now();
+        times_ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+    }
+    std::sort(times_ms.begin(), times_ms.end());
+    const double p50 = times_ms[50];
+    const double p99 = times_ms[98];
+    const double mx = times_ms.back();
+    std::printf("GTCRN streaming 16kHz frame (16ms hop): P50=%.3fms P99=%.3fms max=%.3fms\n",
+                p50, p99, mx);
+    AVF_CHECK(p99 < 16.0);
+
+    avf_denoiser_reset(den);
+
+    std::vector<float> pcm(16000);
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        pcm[i] = 0.2f * std::sin(2.0f * 3.1415926f * 440.0f * static_cast<float>(i) / 16000.0f);
+    }
+    avf_audio_buffer_t out_audio{};
+    AVF_CHECK(avf_denoiser_denoise_offline(den, pcm.data(), pcm.size(), &out_audio) == AVF_OK);
+    AVF_CHECK(out_audio.sample_rate == 16000);
+    AVF_CHECK(out_audio.n_samples == pcm.size());
+    avf_audio_buffer_free(&out_audio);
+    avf_denoiser_free(den);
+
+    std::remove(model_path.c_str());
+    std::printf("Phase 3 GTCRN streaming + offline tests PASSED.\n");
+    return 0;
+}

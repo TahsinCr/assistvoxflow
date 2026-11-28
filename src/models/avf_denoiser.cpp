@@ -1,0 +1,228 @@
+#include "assistvoxflow/assistvoxflow.h"
+#include "core/avf_error.hpp"
+
+#include "engine/framework/audio/fft.h"
+#include "engine/framework/audio/utilities/gtcrn.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr size_t kGtcrnFft = 512;
+constexpr size_t kGtcrnHop = 256;
+constexpr size_t kGtcrnBins = 257;
+constexpr float kGtcrnPi = 3.14159265358979323846F;
+} // namespace
+
+struct avf_denoiser {
+    engine::audio::GTCRNModel model;
+    std::unique_ptr<engine::audio::GTCRNStreamingSession> session;
+    engine::audio::RealFFTPlan fft_plan{kGtcrnFft};
+    std::array<float, kGtcrnFft> window{};
+    std::array<float, kGtcrnFft> analysis_buf{};
+    std::array<float, kGtcrnFft> overlap_buf{};
+    std::vector<float> in_fifo;
+    std::array<float, kGtcrnFft> windowed{};
+    std::array<std::complex<float>, kGtcrnBins> fft_out{};
+    std::array<float, kGtcrnBins * 2> spec_in{};
+    std::array<float, kGtcrnBins * 2> spec_out{};
+    std::array<std::complex<float>, kGtcrnBins> ifft_in{};
+    std::array<float, kGtcrnFft> ifft_out{};
+
+    avf_denoiser() {
+        for (size_t i = 0; i < kGtcrnFft; ++i) {
+            const float hann = 0.5F - 0.5F * std::cos(2.0F * kGtcrnPi * static_cast<float>(i) / static_cast<float>(kGtcrnFft));
+            window[i] = std::sqrt(std::max(0.0F, hann));
+        }
+    }
+
+    void reset_streaming_pcm() {
+        analysis_buf.fill(0.0F);
+        overlap_buf.fill(0.0F);
+        in_fifo.clear();
+    }
+};
+
+extern "C" {
+
+avf_denoiser_config_t avf_denoiser_config_default(void) {
+    avf_denoiser_config_t cfg{};
+    cfg.struct_size = sizeof(avf_denoiser_config_t);
+    cfg.model_path = nullptr;
+    cfg.threads = 1;
+    return cfg;
+}
+
+avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoiser_t ** out_denoiser) {
+    if (!config || !out_denoiser || config->struct_size < sizeof(avf_denoiser_config_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_denoiser_config_t or out_denoiser");
+    }
+    *out_denoiser = nullptr;
+    if (!config->model_path || !config->model_path[0]) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
+    }
+    if (!std::filesystem::exists(config->model_path)) {
+        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
+                                         std::string("GTCRN model not found: ") + config->model_path);
+    }
+
+    try {
+        engine::core::BackendConfig bcfg{};
+        bcfg.type = engine::core::BackendType::Cpu;
+        bcfg.threads = config->threads > 0 ? config->threads : 1;
+
+        auto model = engine::audio::GTCRNModel::load_from_safetensors(config->model_path, bcfg);
+        auto sess = model.create_streaming_session();
+
+        auto * handle = new avf_denoiser();
+        handle->model = std::move(model);
+        handle->session = std::move(sess);
+
+        assistvoxflow::core::clear_last_error();
+        *out_denoiser = handle;
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, e.what());
+    }
+}
+
+void avf_denoiser_free(avf_denoiser_t * denoiser) {
+    delete denoiser;
+}
+
+void avf_denoiser_reset(avf_denoiser_t * denoiser) {
+    if (!denoiser) return;
+    if (denoiser->session) denoiser->session->reset();
+    denoiser->reset_streaming_pcm();
+}
+
+avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
+                                             const float * spec_frame_257x2,
+                                             float * out_spec_frame_257x2) {
+    if (!denoiser || !denoiser->session || !spec_frame_257x2 || !out_spec_frame_257x2) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid denoiser or STFT frame pointers");
+    }
+    try {
+        denoiser->session->process_stft_frame(spec_frame_257x2, out_spec_frame_257x2);
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    }
+}
+
+avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
+                                      const float * in_16k_f32,
+                                      size_t n_samples,
+                                      float * out_16k_f32,
+                                      size_t out_capacity,
+                                      size_t * out_written) {
+    if (!denoiser || !denoiser->session || (!in_16k_f32 && n_samples > 0) ||
+        (!out_16k_f32 && out_capacity > 0) || !out_written) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_denoiser_process_pcm");
+    }
+    *out_written = 0;
+    try {
+        if (n_samples > 0) {
+            denoiser->in_fifo.insert(denoiser->in_fifo.end(), in_16k_f32, in_16k_f32 + n_samples);
+        }
+
+        const engine::audio::TensorShape shape{kGtcrnFft};
+        const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
+        const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
+
+        size_t consumed = 0;
+        size_t written = 0;
+        while (denoiser->in_fifo.size() - consumed >= kGtcrnHop &&
+               written + kGtcrnHop <= out_capacity) {
+            std::copy(denoiser->analysis_buf.begin() + kGtcrnHop,
+                      denoiser->analysis_buf.end(),
+                      denoiser->analysis_buf.begin());
+            std::memcpy(denoiser->analysis_buf.data() + kGtcrnHop,
+                        denoiser->in_fifo.data() + consumed,
+                        kGtcrnHop * sizeof(float));
+            consumed += kGtcrnHop;
+
+            for (size_t i = 0; i < kGtcrnFft; ++i) {
+                denoiser->windowed[i] = denoiser->analysis_buf[i] * denoiser->window[i];
+            }
+
+            denoiser->fft_plan.forward(shape, in_strides, c_strides, 0,
+                                       denoiser->windowed.data(), denoiser->fft_out.data(), 1.0F, 1);
+            for (size_t b = 0; b < kGtcrnBins; ++b) {
+                denoiser->spec_in[b * 2 + 0] = denoiser->fft_out[b].real();
+                denoiser->spec_in[b * 2 + 1] = denoiser->fft_out[b].imag();
+            }
+
+            denoiser->session->process_stft_frame(denoiser->spec_in.data(), denoiser->spec_out.data());
+
+            for (size_t b = 0; b < kGtcrnBins; ++b) {
+                denoiser->ifft_in[b] = std::complex<float>(denoiser->spec_out[b * 2 + 0],
+                                                           denoiser->spec_out[b * 2 + 1]);
+            }
+            denoiser->fft_plan.inverse(shape, c_strides, in_strides, 0,
+                                       denoiser->ifft_in.data(), denoiser->ifft_out.data(),
+                                       1.0F / static_cast<float>(kGtcrnFft), 1);
+
+            for (size_t i = 0; i < kGtcrnHop; ++i) {
+                out_16k_f32[written + i] =
+                    denoiser->overlap_buf[i] + denoiser->ifft_out[i] * denoiser->window[i];
+            }
+            for (size_t i = 0; i < kGtcrnHop; ++i) {
+                denoiser->overlap_buf[i] = denoiser->ifft_out[kGtcrnHop + i] * denoiser->window[kGtcrnHop + i];
+            }
+            written += kGtcrnHop;
+        }
+
+        if (consumed > 0) {
+            denoiser->in_fifo.erase(denoiser->in_fifo.begin(),
+                                    denoiser->in_fifo.begin() + static_cast<std::ptrdiff_t>(consumed));
+        }
+        *out_written = written;
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    }
+}
+
+avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
+                                          const float * samples_16k_f32,
+                                          size_t n_samples,
+                                          avf_audio_buffer_t * out_audio) {
+    if (!denoiser || !samples_16k_f32 || n_samples == 0 || !out_audio) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid denoiser, input PCM, or out_audio");
+    }
+    std::memset(out_audio, 0, sizeof(*out_audio));
+    try {
+        std::vector<float> in_vec(samples_16k_f32, samples_16k_f32 + n_samples);
+        auto res = denoiser->model.denoise_mono_16k(in_vec);
+        const size_t bytes = res.samples.size() * sizeof(float);
+        float * buf = bytes > 0 ? static_cast<float *>(std::malloc(bytes)) : nullptr;
+        if (bytes > 0 && !buf) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating denoised PCM");
+        }
+        if (bytes > 0) std::memcpy(buf, res.samples.data(), bytes);
+
+        out_audio->samples = buf;
+        out_audio->n_samples = res.samples.size();
+        out_audio->sample_rate = res.sample_rate;
+        out_audio->channels = 1;
+        out_audio->duration_s = static_cast<float>(res.samples.size()) / static_cast<float>(res.sample_rate);
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    }
+}
+
+} // extern "C"
