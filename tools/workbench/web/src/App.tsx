@@ -424,6 +424,11 @@ export default function App() {
       fd.append('use_vad', String(sttUseVad));
       fd.append('vad_threshold', String(vadThreshold));
       fd.append('denoise', String(sttDenoise));
+      fd.append('use_hpf', String(hpf));
+      fd.append('use_agc2', String(agc2));
+      fd.append('agc2_fixed_gain_db', String(agc2FixedGain));
+      fd.append('agc2_headroom_db', String(agc2Headroom));
+      fd.append('agc2_max_gain_db', String(agc2MaxGain));
       const r = await fetch('/api/stt', { method: 'POST', body: fd });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'STT failed');
@@ -478,11 +483,19 @@ export default function App() {
             step_ms: stepMs,
             align_att_tail_frames: alignAttTail,
             denoise_mode: sttDenoise ? 'stt_only' : 'off',
+            aec3,
+            agc2,
+            high_pass_filter: hpf,
+            stream_delay_ms: streamDelayMs,
+            agc2_fixed_gain_db: agc2FixedGain,
+            agc2_headroom_db: agc2Headroom,
+            agc2_max_gain_db: agc2MaxGain,
             beam_size: beamSize,
             temperature,
             initial_prompt: initialPrompt,
             flash_attn: flashAttn,
             vad_threshold: vadThreshold,
+            min_speech_ms: minSpeechMs,
             end_silence_ms: endSilenceMs,
           },
         }));
@@ -1181,6 +1194,9 @@ export default function App() {
                     <div className="field"><label>End Silence (ms)</label><input type="number" min={150} step={50} value={endSilenceMs} onChange={(e) => setEndSilenceMs(Number(e.target.value))} /></div>
                     <div className="field"><label>Min Speech (ms)</label><input type="number" min={50} step={25} value={minSpeechMs} onChange={(e) => setMinSpeechMs(Number(e.target.value))} /></div>
                   </div>
+                  <div className="check-row"><span>High-Pass Filter (&lt;80Hz)</span><input type="checkbox" checked={hpf} onChange={(e) => setHpf(e.target.checked)} /></div>
+                  <div className="check-row"><span>WebRTC AGC2 (Gain)</span><input type="checkbox" checked={agc2} onChange={(e) => setAgc2(e.target.checked)} /></div>
+                  <div className="check-row"><span>WebRTC AEC3 (Live)</span><input type="checkbox" checked={aec3} onChange={(e) => setAec3(e.target.checked)} /></div>
                 </div>
               )}
 

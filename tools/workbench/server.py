@@ -1035,6 +1035,11 @@ async def api_stt(
     use_vad: bool = Form(False),
     vad_threshold: float = Form(0.5),
     denoise: bool = Form(False),
+    use_hpf: bool = Form(False),
+    use_agc2: bool = Form(False),
+    agc2_fixed_gain_db: float = Form(0.0),
+    agc2_headroom_db: float = Form(6.0),
+    agc2_max_gain_db: float = Form(30.0),
     use_loaded: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
@@ -1047,6 +1052,32 @@ async def api_stt(
     load_ms = 0.0
 
     try:
+        if use_hpf or use_agc2:
+            ap = avf.AudioProcessor(
+                sample_rate=16000,
+                channels=1,
+                aec3=False,
+                agc2=use_agc2,
+                high_pass_filter=use_hpf,
+                agc2_fixed_gain_db=agc2_fixed_gain_db,
+                agc2_headroom_db=agc2_headroom_db,
+                agc2_max_gain_db=agc2_max_gain_db,
+            )
+            try:
+                frames: list[np.ndarray] = []
+                for off in range(0, len(pcm), 160):
+                    chunk = pcm[off : off + 160]
+                    if len(chunk) < 160:
+                        padded = np.zeros(160, dtype=np.float32)
+                        padded[: len(chunk)] = chunk
+                        proc = np.asarray(ap.process_capture(padded), dtype=np.float32)[: len(chunk)]
+                    else:
+                        proc = np.asarray(ap.process_capture(chunk), dtype=np.float32)
+                    frames.append(proc)
+                pcm = np.concatenate(frames) if frames else pcm
+            finally:
+                ap.close()
+
         if denoise:
             with MANAGER._lock:
                 den_inst = MANAGER.denoiser if (use_loaded and MANAGER.denoiser is not None) else None
