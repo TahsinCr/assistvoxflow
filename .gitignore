@@ -30,8 +30,10 @@ node_modules/
 # IDE & OS
 .vscode/
 .idea/
+.cache/
 *.swp
 .DS_Store
+*.tsbuildinfo
 
 # Downloaded models & test artifacts
 data/
