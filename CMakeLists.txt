@@ -118,6 +118,7 @@ if (AVF_ENABLE_STT)
     list(APPEND AVF_CORE_SOURCES
         src/models/avf_stt.cpp
         src/models/avf_stt_stream.cpp
+        src/models/avf_balbal.cpp
     )
 endif()
 if (AVF_ENABLE_TTS)

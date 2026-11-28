@@ -153,6 +153,19 @@ class AvfSttStreamConfig(Structure):
     ]
 
 
+class AvfBalbalConfig(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("model_path", c_char_p),
+        ("backend", c_int32),
+        ("device_index", c_int32),
+        ("threads", c_int32),
+        ("temperature", c_float),
+        ("blank_bias", c_float),
+        ("itn", c_bool),
+    ]
+
+
 class AvfTtsConfig(Structure):
     _fields_ = [
         ("struct_size", c_uint32),
@@ -325,6 +338,16 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_stt_stream_push_pcm.restype = c_int32
     lib.avf_stt_stream_flush.argtypes = [c_void_p, POINTER(AvfSttResult)]
     lib.avf_stt_stream_flush.restype = c_int32
+
+    # Balbal STT (GGML + Vulkan/CPU)
+    lib.avf_balbal_config_default.restype = AvfBalbalConfig
+    lib.avf_balbal_create.argtypes = [POINTER(AvfBalbalConfig), POINTER(c_void_p)]
+    lib.avf_balbal_create.restype = c_int32
+    lib.avf_balbal_free.argtypes = [c_void_p]
+    lib.avf_balbal_active_backend.argtypes = [c_void_p]
+    lib.avf_balbal_active_backend.restype = c_char_p
+    lib.avf_balbal_transcribe.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(AvfSttResult)]
+    lib.avf_balbal_transcribe.restype = c_int32
 
     # TTS
     lib.avf_tts_config_default.restype = AvfTtsConfig

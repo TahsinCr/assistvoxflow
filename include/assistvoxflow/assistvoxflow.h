@@ -426,6 +426,32 @@ AVF_API avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                                   size_t n_samples);
 AVF_API float avf_session_last_vad_prob(const avf_session_t * session);
 
+/* -------------------------------------------------------------------------- */
+/* Level 1b: Independent Balbal CTC/PKM STT (GGUF + GGML/Vulkan/CPU)         */
+/* -------------------------------------------------------------------------- */
+
+typedef struct avf_balbal avf_balbal_t;
+
+typedef struct avf_balbal_config_t {
+    uint32_t struct_size;
+    const char * model_path;     /* path to balbal-*.gguf */
+    avf_backend_mode_t backend;  /* AUTO, VULKAN, GPU, CPU */
+    int32_t device_index;        /* -1 => auto */
+    int32_t threads;             /* 0 => auto */
+    float temperature;           /* default 1.0f */
+    float blank_bias;            /* default 0.0f */
+    bool itn;                    /* default true */
+} avf_balbal_config_t;
+
+AVF_API avf_balbal_config_t avf_balbal_config_default(void);
+AVF_API avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t ** out_balbal);
+AVF_API void avf_balbal_free(avf_balbal_t * balbal);
+AVF_API const char * avf_balbal_active_backend(const avf_balbal_t * balbal);
+AVF_API avf_status_t avf_balbal_transcribe(avf_balbal_t * balbal,
+                                           const float * samples_16k_f32,
+                                           size_t n_samples,
+                                           avf_stt_result_t * out_result);
+
 #ifdef __cplusplus
 }
 #endif
