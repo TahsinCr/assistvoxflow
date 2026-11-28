@@ -1,0 +1,845 @@
+#define NAPI_VERSION 8
+#include <node_api.h>
+
+#include "assistvoxflow/assistvoxflow.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* -------------------------------------------------------------------------- */
+/* Helpers                                                                    */
+/* -------------------------------------------------------------------------- */
+
+static void throw_avf_error(napi_env env, avf_status_t st) {
+    const char * msg = avf_last_error();
+    if (!msg || !msg[0]) msg = avf_status_string(st);
+    char code_buf[16];
+    snprintf(code_buf, sizeof(code_buf), "AVF_%d", (int)st);
+    napi_throw_error(env, code_buf, msg ? msg : "AssistVoxFlow error");
+}
+
+static bool check_avf(napi_env env, avf_status_t st) {
+    if (st == AVF_OK) return true;
+    throw_avf_error(env, st);
+    return false;
+}
+
+static char * dup_js_str(napi_env env, napi_value val) {
+    napi_valuetype vt = napi_undefined;
+    if (napi_typeof(env, val, &vt) != napi_ok || vt != napi_string) return NULL;
+    size_t len = 0;
+    napi_get_value_string_utf8(env, val, NULL, 0, &len);
+    char * out = (char *)malloc(len + 1);
+    if (out) napi_get_value_string_utf8(env, val, out, len + 1, &len);
+    return out;
+}
+
+static bool get_float32_view(napi_env env, napi_value val, const float ** out_ptr, size_t * out_len) {
+    bool is_typed = false;
+    if (napi_is_typedarray(env, val, &is_typed) != napi_ok || !is_typed) {
+        napi_throw_type_error(env, NULL, "Expected Float32Array");
+        return false;
+    }
+    napi_typedarray_type ttype;
+    size_t len = 0;
+    void * data = NULL;
+    if (napi_get_typedarray_info(env, val, &ttype, &len, &data, NULL, NULL) != napi_ok ||
+        ttype != napi_float32_array) {
+        napi_throw_type_error(env, NULL, "Expected Float32Array");
+        return false;
+    }
+    *out_ptr = (const float *)data;
+    *out_len = len;
+    return true;
+}
+
+static napi_value make_float32_copy(napi_env env, const float * data, size_t count) {
+    napi_value ab = NULL;
+    void * ab_data = NULL;
+    napi_create_arraybuffer(env, count * sizeof(float), &ab_data, &ab);
+    if (count > 0 && data && ab_data) {
+        memcpy(ab_data, data, count * sizeof(float));
+    }
+    napi_value ta = NULL;
+    napi_create_typedarray(env, napi_float32_array, count, ab, 0, &ta);
+    return ta;
+}
+
+static void set_prop_bool(napi_env env, napi_value obj, const char * k, bool v) {
+    napi_value val = NULL;
+    napi_get_boolean(env, v, &val);
+    napi_set_named_property(env, obj, k, val);
+}
+
+static void set_prop_i32(napi_env env, napi_value obj, const char * k, int32_t v) {
+    napi_value val = NULL;
+    napi_create_int32(env, v, &val);
+    napi_set_named_property(env, obj, k, val);
+}
+
+static void set_prop_i64(napi_env env, napi_value obj, const char * k, int64_t v) {
+    napi_value val = NULL;
+    napi_create_int64(env, v, &val);
+    napi_set_named_property(env, obj, k, val);
+}
+
+static void set_prop_f64(napi_env env, napi_value obj, const char * k, double v) {
+    napi_value val = NULL;
+    napi_create_double(env, v, &val);
+    napi_set_named_property(env, obj, k, val);
+}
+
+static void set_prop_str(napi_env env, napi_value obj, const char * k, const char * v) {
+    napi_value val = NULL;
+    napi_create_string_utf8(env, v ? v : "", NAPI_AUTO_LENGTH, &val);
+    napi_set_named_property(env, obj, k, val);
+}
+
+static bool get_opt_prop(napi_env env, napi_value obj, const char * k, napi_value * out) {
+    bool has = false;
+    if (napi_has_named_property(env, obj, k, &has) != napi_ok || !has) return false;
+    if (napi_get_named_property(env, obj, k, out) != napi_ok) return false;
+    napi_valuetype vt = napi_undefined;
+    napi_typeof(env, *out, &vt);
+    return vt != napi_undefined && vt != napi_null;
+}
+
+static int32_t opt_i32(napi_env env, napi_value obj, const char * k, int32_t def) {
+    napi_value v = NULL;
+    int32_t out = def;
+    if (get_opt_prop(env, obj, k, &v)) napi_get_value_int32(env, v, &out);
+    return out;
+}
+
+static double opt_f64(napi_env env, napi_value obj, const char * k, double def) {
+    napi_value v = NULL;
+    double out = def;
+    if (get_opt_prop(env, obj, k, &v)) napi_get_value_double(env, v, &out);
+    return out;
+}
+
+static bool opt_bool(napi_env env, napi_value obj, const char * k, bool def) {
+    napi_value v = NULL;
+    bool out = def;
+    if (get_opt_prop(env, obj, k, &v)) napi_get_value_bool(env, v, &out);
+    return out;
+}
+
+static char * opt_str(napi_env env, napi_value obj, const char * k) {
+    napi_value v = NULL;
+    if (!get_opt_prop(env, obj, k, &v)) return NULL;
+    return dup_js_str(env, v);
+}
+
+static napi_value audio_buf_to_js(napi_env env, avf_audio_buffer_t * buf) {
+    napi_value obj = NULL;
+    napi_create_object(env, &obj);
+    napi_value samples = make_float32_copy(env, buf->samples, buf->n_samples);
+    napi_set_named_property(env, obj, "samples", samples);
+    set_prop_i32(env, obj, "sampleRate", buf->sample_rate);
+    set_prop_i32(env, obj, "channels", buf->channels);
+    set_prop_f64(env, obj, "durationS", (double)buf->duration_s);
+    avf_audio_buffer_free(buf);
+    return obj;
+}
+
+static napi_value stt_result_to_js(napi_env env, const avf_stt_result_t * res) {
+    napi_value obj = NULL;
+    napi_create_object(env, &obj);
+    set_prop_str(env, obj, "text", res->text ? res->text : "");
+    set_prop_str(env, obj, "language", res->language);
+    napi_value segs = NULL;
+    napi_create_array_with_length(env, res->n_segments, &segs);
+    for (size_t i = 0; i < res->n_segments; ++i) {
+        napi_value seg = NULL;
+        napi_create_object(env, &seg);
+        set_prop_i64(env, seg, "t0Ms", res->segments[i].t0_ms);
+        set_prop_i64(env, seg, "t1Ms", res->segments[i].t1_ms);
+        set_prop_str(env, seg, "text", res->segments[i].text ? res->segments[i].text : "");
+        napi_set_element(env, segs, (uint32_t)i, seg);
+    }
+    napi_set_named_property(env, obj, "segments", segs);
+    return obj;
+}
+
+#define DEFINE_FINALIZER(fn_name, c_type, free_fn) \
+    static void fn_name(napi_env env, void * data, void * hint) { \
+        (void)env; (void)hint; \
+        if (data) free_fn((c_type *)data); \
+    }
+
+typedef struct { avf_resampler_t * h; } NodeResamplerWrap;
+
+static void fin_resampler(napi_env env, void * data, void * hint) {
+    (void)env; (void)hint;
+    NodeResamplerWrap * w = (NodeResamplerWrap *)data;
+    if (w) {
+        if (w->h) avf_resampler_free(w->h);
+        free(w);
+    }
+}
+
+DEFINE_FINALIZER(fin_audio_proc, avf_audio_proc_t, avf_audio_proc_free)
+DEFINE_FINALIZER(fin_denoiser, avf_denoiser_t, avf_denoiser_free)
+DEFINE_FINALIZER(fin_vad, avf_vad_t, avf_vad_free)
+DEFINE_FINALIZER(fin_stt, avf_stt_t, avf_stt_free)
+DEFINE_FINALIZER(fin_tts, avf_tts_t, avf_tts_free)
+
+static void * unwrap_ptr(napi_env env, napi_value ext) {
+    void * ptr = NULL;
+    if (napi_get_value_external(env, ext, &ptr) != napi_ok || !ptr) {
+        napi_throw_error(env, NULL, "Handle has been closed");
+        return NULL;
+    }
+    return ptr;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Discovery & Audio File Helpers                                             */
+/* -------------------------------------------------------------------------- */
+
+static napi_value js_capabilities(napi_env env, napi_callback_info info) {
+    (void)info;
+    avf_capabilities_t c = {0};
+    c.struct_size = sizeof(c);
+    if (!check_avf(env, avf_get_capabilities(&c))) return NULL;
+
+    napi_value obj = NULL;
+    napi_create_object(env, &obj);
+    char ver[32];
+    snprintf(ver, sizeof(ver), "%u.%u.%u",
+             (c.abi_version >> 16) & 0xFFu,
+             (c.abi_version >> 8) & 0xFFu,
+             c.abi_version & 0xFFu);
+    set_prop_str(env, obj, "abiVersion", ver);
+    set_prop_bool(env, obj, "sttEnabled", c.stt_enabled);
+    set_prop_bool(env, obj, "ttsEnabled", c.tts_enabled);
+    set_prop_bool(env, obj, "vadEnabled", c.vad_enabled);
+    set_prop_bool(env, obj, "gtcrnEnabled", c.gtcrn_enabled);
+    set_prop_bool(env, obj, "aec3Enabled", c.aec3_enabled);
+    set_prop_bool(env, obj, "agc2Enabled", c.agc2_enabled);
+    set_prop_bool(env, obj, "audioIoEnabled", c.audio_io_enabled);
+    set_prop_bool(env, obj, "vulkanEnabled", c.vulkan_enabled);
+    set_prop_bool(env, obj, "cudaEnabled", c.cuda_enabled);
+    set_prop_bool(env, obj, "metalEnabled", c.metal_enabled);
+    set_prop_i32(env, obj, "deviceCount", (int32_t)c.device_count);
+    return obj;
+}
+
+static napi_value js_list_devices(napi_env env, napi_callback_info info) {
+    (void)info;
+    size_t count = 0;
+    if (!check_avf(env, avf_list_devices(NULL, 0, &count))) return NULL;
+    napi_value arr = NULL;
+    napi_create_array_with_length(env, count, &arr);
+    if (count == 0) return arr;
+
+    avf_device_info_t * devs = (avf_device_info_t *)calloc(count, sizeof(avf_device_info_t));
+    if (!check_avf(env, avf_list_devices(devs, count, &count))) { free(devs); return NULL; }
+
+    for (size_t i = 0; i < count; ++i) {
+        napi_value d = NULL;
+        napi_create_object(env, &d);
+        const char * tstr = "cpu";
+        if (devs[i].type == AVF_DEVICE_NPU) tstr = "npu";
+        else if (devs[i].type == AVF_DEVICE_GPU) tstr = "gpu";
+        else if (devs[i].type == AVF_DEVICE_IGPU) tstr = "igpu";
+        set_prop_i32(env, d, "index", devs[i].index);
+        set_prop_i32(env, d, "vulkanIndex", devs[i].vulkan_index);
+        set_prop_str(env, d, "type", tstr);
+        set_prop_str(env, d, "name", devs[i].name);
+        set_prop_str(env, d, "description", devs[i].description);
+        set_prop_f64(env, d, "freeMemoryBytes", (double)devs[i].free_memory_bytes);
+        set_prop_f64(env, d, "totalMemoryBytes", (double)devs[i].total_memory_bytes);
+        napi_set_element(env, arr, (uint32_t)i, d);
+    }
+    free(devs);
+    return arr;
+}
+
+static napi_value js_list_audio_devices(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    bool capture = true;
+    if (argc >= 1) napi_get_value_bool(env, argv[0], &capture);
+
+    size_t count = 0;
+    if (!check_avf(env, avf_audio_list_devices(capture, NULL, 0, &count))) return NULL;
+    napi_value arr = NULL;
+    napi_create_array_with_length(env, count, &arr);
+    if (count == 0) return arr;
+
+    avf_audio_device_info_t * devs = (avf_audio_device_info_t *)calloc(count, sizeof(avf_audio_device_info_t));
+    if (!check_avf(env, avf_audio_list_devices(capture, devs, count, &count))) { free(devs); return NULL; }
+    for (size_t i = 0; i < count; ++i) {
+        napi_value d = NULL;
+        napi_create_object(env, &d);
+        set_prop_i32(env, d, "index", devs[i].index);
+        set_prop_bool(env, d, "isCapture", devs[i].is_capture);
+        set_prop_bool(env, d, "isPlayback", devs[i].is_playback);
+        set_prop_bool(env, d, "isDefault", devs[i].is_default);
+        set_prop_str(env, d, "name", devs[i].name);
+        napi_set_element(env, arr, (uint32_t)i, d);
+    }
+    free(devs);
+    return arr;
+}
+
+static napi_value js_load_audio(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value argv[3];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    char * path = argc >= 1 ? dup_js_str(env, argv[0]) : NULL;
+    int32_t sr = 16000, ch = 1;
+    if (argc >= 2) napi_get_value_int32(env, argv[1], &sr);
+    if (argc >= 3) napi_get_value_int32(env, argv[2], &ch);
+    avf_audio_buffer_t buf = {0};
+    avf_status_t st = avf_audio_load_file(path, sr, ch, &buf);
+    free(path);
+    if (!check_avf(env, st)) return NULL;
+    return audio_buf_to_js(env, &buf);
+}
+
+static napi_value js_save_wav(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    char * path = argc >= 1 ? dup_js_str(env, argv[0]) : NULL;
+    const float * ptr = NULL;
+    size_t n = 0;
+    if (argc < 3 || !get_float32_view(env, argv[1], &ptr, &n)) { free(path); return NULL; }
+    int32_t sr = 16000, ch = 1;
+    napi_get_value_int32(env, argv[2], &sr);
+    if (argc >= 4) napi_get_value_int32(env, argv[3], &ch);
+    avf_audio_buffer_t buf = { (float *)ptr, n, sr, ch, 0.0f };
+    avf_status_t st = avf_audio_save_wav(path, &buf);
+    free(path);
+    check_avf(env, st);
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Resampler                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static napi_value js_resampler_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_resampler_config_t cfg = avf_resampler_config_default();
+    if (argc >= 1) {
+        cfg.in_sample_rate = opt_i32(env, argv[0], "inSampleRate", cfg.in_sample_rate);
+        cfg.out_sample_rate = opt_i32(env, argv[0], "outSampleRate", cfg.out_sample_rate);
+        cfg.in_channels = opt_i32(env, argv[0], "inChannels", cfg.in_channels);
+        cfg.out_channels = opt_i32(env, argv[0], "outChannels", cfg.out_channels);
+        cfg.quality = (avf_resample_quality_t)opt_i32(env, argv[0], "quality", (int32_t)cfg.quality);
+    }
+    avf_resampler_t * h = NULL;
+    if (!check_avf(env, avf_resampler_create(&cfg, &h))) return NULL;
+    NodeResamplerWrap * w = (NodeResamplerWrap *)malloc(sizeof(NodeResamplerWrap));
+    w->h = h;
+    napi_value ext = NULL;
+    napi_create_external(env, w, fin_resampler, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_resampler_process(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value argv[4];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeResamplerWrap * w = (NodeResamplerWrap *)unwrap_ptr(env, argv[0]);
+    if (!w || !w->h) return NULL;
+    const float * ptr = NULL;
+    size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    int32_t in_sr = 48000, out_sr = 16000;
+    if (argc >= 3) napi_get_value_int32(env, argv[2], &in_sr);
+    if (argc >= 4) napi_get_value_int32(env, argv[3], &out_sr);
+    size_t cap = (n * (size_t)out_sr) / (size_t)in_sr + 128;
+    float * out = (float *)malloc(cap * sizeof(float));
+    size_t written = 0;
+    avf_status_t st = avf_resampler_process(w->h, ptr, n, out, cap, &written);
+    if (!check_avf(env, st)) { free(out); return NULL; }
+    napi_value res = make_float32_copy(env, out, written);
+    free(out);
+    return res;
+}
+
+static napi_value js_resampler_free(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    void * data = NULL;
+    if (napi_get_value_external(env, argv[0], &data) == napi_ok && data) {
+        NodeResamplerWrap * w = (NodeResamplerWrap *)data;
+        if (w->h) {
+            avf_resampler_free(w->h);
+            w->h = NULL;
+        }
+    }
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* AudioProcessor (AEC3 + AGC2 + HPF)                                         */
+/* -------------------------------------------------------------------------- */
+
+static napi_value js_audio_proc_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_audio_proc_config_t cfg = avf_audio_proc_config_default();
+    if (argc >= 1) {
+        cfg.sample_rate = opt_i32(env, argv[0], "sampleRate", cfg.sample_rate);
+        cfg.channels = opt_i32(env, argv[0], "channels", cfg.channels);
+        cfg.enable_aec3 = opt_bool(env, argv[0], "aec3", cfg.enable_aec3);
+        cfg.enable_agc2 = opt_bool(env, argv[0], "agc2", cfg.enable_agc2);
+        cfg.enable_high_pass_filter = opt_bool(env, argv[0], "highPassFilter", cfg.enable_high_pass_filter);
+        cfg.stream_delay_ms = opt_i32(env, argv[0], "streamDelayMs", cfg.stream_delay_ms);
+        cfg.agc2_fixed_gain_db = (float)opt_f64(env, argv[0], "agc2FixedGainDb", cfg.agc2_fixed_gain_db);
+        cfg.agc2_headroom_db = (float)opt_f64(env, argv[0], "agc2HeadroomDb", cfg.agc2_headroom_db);
+        cfg.agc2_max_gain_db = (float)opt_f64(env, argv[0], "agc2MaxGainDb", cfg.agc2_max_gain_db);
+        cfg.agc2_initial_gain_db = (float)opt_f64(env, argv[0], "agc2InitialGainDb", cfg.agc2_initial_gain_db);
+    }
+    avf_audio_proc_t * h = NULL;
+    if (!check_avf(env, avf_audio_proc_create(&cfg, &h))) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_audio_proc, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_audio_proc_analyze_render(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_audio_proc_t * h = (avf_audio_proc_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    check_avf(env, avf_audio_proc_analyze_render(h, ptr, n));
+    return NULL;
+}
+
+static napi_value js_audio_proc_process_capture(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_audio_proc_t * h = (avf_audio_proc_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    float * out = (float *)malloc(n * sizeof(float));
+    avf_status_t st = avf_audio_proc_process_capture(h, ptr, n, out);
+    if (!check_avf(env, st)) { free(out); return NULL; }
+    napi_value res = make_float32_copy(env, out, n);
+    free(out);
+    return res;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Denoiser & VAD                                                             */
+/* -------------------------------------------------------------------------- */
+
+static napi_value js_denoiser_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_denoiser_config_t cfg = avf_denoiser_config_default();
+    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
+    cfg.model_path = mp;
+    if (argc >= 1) cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
+    avf_denoiser_t * h = NULL;
+    avf_status_t st = avf_denoiser_create(&cfg, &h);
+    free(mp);
+    if (!check_avf(env, st)) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_denoiser, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_denoiser_process_pcm(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_denoiser_t * h = (avf_denoiser_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    size_t cap = n + 256, written = 0;
+    float * out = (float *)malloc(cap * sizeof(float));
+    avf_status_t st = avf_denoiser_process_pcm(h, ptr, n, out, cap, &written);
+    if (!check_avf(env, st)) { free(out); return NULL; }
+    napi_value res = make_float32_copy(env, out, written);
+    free(out);
+    return res;
+}
+
+static napi_value js_vad_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_vad_config_t cfg = avf_vad_config_default();
+    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
+    cfg.model_path = mp;
+    if (argc >= 1) {
+        cfg.threshold = (float)opt_f64(env, argv[0], "threshold", cfg.threshold);
+        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
+    }
+    avf_vad_t * h = NULL;
+    avf_status_t st = avf_vad_create(&cfg, &h);
+    free(mp);
+    if (!check_avf(env, st)) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_vad, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_vad_detect(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_vad_t * h = (avf_vad_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    bool speech = false;
+    if (!check_avf(env, avf_vad_detect(h, ptr, n, &speech))) return NULL;
+    napi_value res = NULL;
+    napi_get_boolean(env, speech, &res);
+    return res;
+}
+
+/* -------------------------------------------------------------------------- */
+/* STT & TTS                                                                  */
+/* -------------------------------------------------------------------------- */
+
+static napi_value js_stt_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_stt_config_t cfg = avf_stt_config_default();
+    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
+    char * lang = argc >= 1 ? opt_str(env, argv[0], "language") : NULL;
+    char * prompt = argc >= 1 ? opt_str(env, argv[0], "initialPrompt") : NULL;
+    cfg.model_path = mp;
+    if (lang) cfg.language = lang;
+    if (prompt) cfg.initial_prompt = prompt;
+    if (argc >= 1) {
+        cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
+        cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
+        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
+        cfg.translate = opt_bool(env, argv[0], "translate", cfg.translate);
+        cfg.flash_attn = opt_bool(env, argv[0], "flashAttn", cfg.flash_attn);
+        cfg.beam_size = opt_i32(env, argv[0], "beamSize", cfg.beam_size);
+        cfg.temperature = (float)opt_f64(env, argv[0], "temperature", cfg.temperature);
+    }
+    avf_stt_t * h = NULL;
+    avf_status_t st = avf_stt_create(&cfg, &h);
+    free(mp); free(lang); free(prompt);
+    if (!check_avf(env, st)) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_stt, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_stt_transcribe_pcm(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_stt_t * h = (avf_stt_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    avf_stt_result_t res = {0};
+    if (!check_avf(env, avf_stt_transcribe_pcm(h, ptr, n, &res))) return NULL;
+    napi_value js = stt_result_to_js(env, &res);
+    avf_stt_result_free(&res);
+    return js;
+}
+
+static napi_value js_stt_transcribe_file(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_stt_t * h = (avf_stt_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    char * path = dup_js_str(env, argv[1]);
+    avf_stt_result_t res = {0};
+    avf_status_t st = avf_stt_transcribe_file(h, path, NULL, NULL, &res);
+    free(path);
+    if (!check_avf(env, st)) return NULL;
+    napi_value js = stt_result_to_js(env, &res);
+    avf_stt_result_free(&res);
+    return js;
+}
+
+static napi_value js_tts_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_config_t cfg = avf_tts_config_default();
+    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
+    char * voice = argc >= 1 ? opt_str(env, argv[0], "voice") : NULL;
+    char * lang = argc >= 1 ? opt_str(env, argv[0], "language") : NULL;
+    cfg.model_path = mp;
+    if (voice) cfg.voice = voice;
+    if (lang) cfg.language = lang;
+    if (argc >= 1) {
+        cfg.steps = opt_i32(env, argv[0], "steps", cfg.steps);
+        cfg.speed = (float)opt_f64(env, argv[0], "speed", cfg.speed);
+        cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
+        cfg.stream_chunk_tokens = opt_i32(env, argv[0], "streamChunkTokens", cfg.stream_chunk_tokens);
+        cfg.prewarm = opt_bool(env, argv[0], "prewarm", cfg.prewarm);
+    }
+    avf_tts_t * h = NULL;
+    avf_status_t st = avf_tts_create(&cfg, &h);
+    free(mp); free(voice); free(lang);
+    if (!check_avf(env, st)) return NULL;
+    napi_value ext = NULL;
+    napi_create_external(env, h, fin_tts, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_tts_synthesize(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    char * text = dup_js_str(env, argv[1]);
+    avf_audio_buffer_t buf = {0};
+    avf_status_t st = avf_tts_synthesize(h, text, &buf);
+    free(text);
+    if (!check_avf(env, st)) return NULL;
+    return audio_buf_to_js(env, &buf);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Session (Thread-Safe Callbacks)                                            */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    avf_session_t * handle;
+    napi_threadsafe_function tsfn_speech;
+    napi_threadsafe_function tsfn_utterance;
+} NodeSessionWrap;
+
+typedef struct {
+    bool is_speaking;
+} SpeechEvent;
+
+typedef struct {
+    char * text;
+    char language[16];
+} UtteranceEvent;
+
+static void call_js_speech(napi_env env, napi_value js_cb, void * ctx, void * data) {
+    (void)ctx;
+    SpeechEvent * ev = (SpeechEvent *)data;
+    if (env && js_cb) {
+        napi_value undef = NULL, arg = NULL;
+        napi_get_undefined(env, &undef);
+        napi_get_boolean(env, ev->is_speaking, &arg);
+        napi_call_function(env, undef, js_cb, 1, &arg, NULL);
+    }
+    free(ev);
+}
+
+static void call_js_utterance(napi_env env, napi_value js_cb, void * ctx, void * data) {
+    (void)ctx;
+    UtteranceEvent * ev = (UtteranceEvent *)data;
+    if (env && js_cb) {
+        napi_value undef = NULL, obj = NULL;
+        napi_get_undefined(env, &undef);
+        napi_create_object(env, &obj);
+        set_prop_str(env, obj, "text", ev->text ? ev->text : "");
+        set_prop_str(env, obj, "language", ev->language);
+        napi_call_function(env, undef, js_cb, 1, &obj, NULL);
+    }
+    free(ev->text);
+    free(ev);
+}
+
+static void c_on_speech_state(bool speaking, void * ud) {
+    NodeSessionWrap * w = (NodeSessionWrap *)ud;
+    if (!w || !w->tsfn_speech) return;
+    SpeechEvent * ev = (SpeechEvent *)malloc(sizeof(SpeechEvent));
+    ev->is_speaking = speaking;
+    napi_call_threadsafe_function(w->tsfn_speech, ev, napi_tsfn_nonblocking);
+}
+
+static void c_on_utterance(const avf_stt_result_t * res, const float * pcm, size_t n, void * ud) {
+    (void)pcm; (void)n;
+    NodeSessionWrap * w = (NodeSessionWrap *)ud;
+    if (!w || !w->tsfn_utterance || !res) return;
+    UtteranceEvent * ev = (UtteranceEvent *)calloc(1, sizeof(UtteranceEvent));
+    if (res->text) {
+        size_t len = strlen(res->text);
+        ev->text = (char *)malloc(len + 1);
+        memcpy(ev->text, res->text, len + 1);
+    }
+    snprintf(ev->language, sizeof(ev->language), "%s", res->language);
+    napi_call_threadsafe_function(w->tsfn_utterance, ev, napi_tsfn_nonblocking);
+}
+
+static void free_session_wrap(NodeSessionWrap * w) {
+    if (!w) return;
+    if (w->handle) { avf_session_free(w->handle); w->handle = NULL; }
+    if (w->tsfn_speech) { napi_release_threadsafe_function(w->tsfn_speech, napi_tsfn_release); w->tsfn_speech = NULL; }
+    if (w->tsfn_utterance) { napi_release_threadsafe_function(w->tsfn_utterance, napi_tsfn_release); w->tsfn_utterance = NULL; }
+    free(w);
+}
+
+static void fin_session(napi_env env, void * data, void * hint) {
+    (void)env; (void)hint;
+    free_session_wrap((NodeSessionWrap *)data);
+}
+
+static napi_value js_session_create(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+
+    NodeSessionWrap * w = (NodeSessionWrap *)calloc(1, sizeof(NodeSessionWrap));
+    avf_session_config_t cfg = avf_session_config_default();
+
+    char * stt_p = NULL, * tts_p = NULL, * vad_p = NULL, * den_p = NULL, * lang = NULL;
+    if (argc >= 1) {
+        stt_p = opt_str(env, argv[0], "sttModelPath");
+        tts_p = opt_str(env, argv[0], "ttsModelPath");
+        vad_p = opt_str(env, argv[0], "vadModelPath");
+        den_p = opt_str(env, argv[0], "denoiserModelPath");
+        lang = opt_str(env, argv[0], "language");
+        cfg.stt.model_path = stt_p;
+        if (lang) cfg.stt.language = lang;
+        cfg.tts.model_path = tts_p;
+        cfg.vad.model_path = vad_p;
+        cfg.denoiser.model_path = den_p;
+        cfg.enable_stt = opt_bool(env, argv[0], "enableStt", stt_p != NULL);
+        cfg.enable_tts = opt_bool(env, argv[0], "enableTts", tts_p != NULL);
+        cfg.enable_vad = opt_bool(env, argv[0], "enableVad", vad_p != NULL);
+        cfg.enable_denoiser = opt_bool(env, argv[0], "enableDenoiser", den_p != NULL);
+        cfg.audio_proc.enable_aec3 = opt_bool(env, argv[0], "aec3", cfg.audio_proc.enable_aec3);
+        cfg.audio_proc.enable_agc2 = opt_bool(env, argv[0], "agc2", cfg.audio_proc.enable_agc2);
+        cfg.enable_audio_proc = cfg.audio_proc.enable_aec3 || cfg.audio_proc.enable_agc2;
+        cfg.enable_audio_io = opt_bool(env, argv[0], "audioIo", cfg.enable_audio_io);
+        cfg.enable_barge_in = opt_bool(env, argv[0], "bargeIn", cfg.enable_barge_in);
+        cfg.stt_stream_mode = (avf_stt_stream_mode_t)opt_i32(env, argv[0], "sttStreamMode", (int32_t)cfg.stt_stream_mode);
+        cfg.denoise_mode = (avf_denoise_mode_t)opt_i32(env, argv[0], "denoiseMode", (int32_t)cfg.denoise_mode);
+        cfg.end_silence_ms = opt_i32(env, argv[0], "endSilenceMs", cfg.end_silence_ms);
+
+        napi_value cb_sp = NULL, cb_ut = NULL;
+        if (get_opt_prop(env, argv[0], "onSpeechState", &cb_sp)) {
+            napi_value name = NULL;
+            napi_create_string_utf8(env, "avf_speech", NAPI_AUTO_LENGTH, &name);
+            napi_create_threadsafe_function(env, cb_sp, NULL, name, 0, 1, NULL, NULL, NULL, call_js_speech, &w->tsfn_speech);
+            napi_unref_threadsafe_function(env, w->tsfn_speech);
+            cfg.on_speech_state = c_on_speech_state;
+        }
+        if (get_opt_prop(env, argv[0], "onUtterance", &cb_ut)) {
+            napi_value name = NULL;
+            napi_create_string_utf8(env, "avf_utterance", NAPI_AUTO_LENGTH, &name);
+            napi_create_threadsafe_function(env, cb_ut, NULL, name, 0, 1, NULL, NULL, NULL, call_js_utterance, &w->tsfn_utterance);
+            napi_unref_threadsafe_function(env, w->tsfn_utterance);
+            cfg.on_utterance = c_on_utterance;
+        }
+    }
+    cfg.user_data = w;
+    avf_status_t st = avf_session_create(&cfg, &w->handle);
+    free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang);
+    if (!check_avf(env, st)) { free_session_wrap(w); return NULL; }
+
+    napi_value ext = NULL;
+    napi_create_external(env, w, fin_session, NULL, &ext);
+    return ext;
+}
+
+static napi_value js_session_start(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (w) check_avf(env, avf_session_start(w->handle));
+    return NULL;
+}
+
+static napi_value js_session_stop(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (w) check_avf(env, avf_session_stop(w->handle));
+    return NULL;
+}
+
+static napi_value js_session_push_pcm(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (!w) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    check_avf(env, avf_session_push_capture_pcm(w->handle, ptr, n));
+    return NULL;
+}
+
+static napi_value js_session_speak(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (!w) return NULL;
+    char * text = dup_js_str(env, argv[1]);
+    avf_status_t st = avf_session_speak_text(w->handle, text);
+    free(text);
+    check_avf(env, st);
+    return NULL;
+}
+
+static napi_value js_session_interrupt(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (w && w->handle) avf_session_interrupt(w->handle);
+    return NULL;
+}
+
+static napi_value js_session_close(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    void * data = NULL;
+    if (napi_get_value_external(env, argv[0], &data) == napi_ok && data) {
+        NodeSessionWrap * w = (NodeSessionWrap *)data;
+        if (w->handle) { avf_session_free(w->handle); w->handle = NULL; }
+        if (w->tsfn_speech) { napi_release_threadsafe_function(w->tsfn_speech, napi_tsfn_abort); w->tsfn_speech = NULL; }
+        if (w->tsfn_utterance) { napi_release_threadsafe_function(w->tsfn_utterance, napi_tsfn_abort); w->tsfn_utterance = NULL; }
+    }
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Module Registration                                                        */
+/* -------------------------------------------------------------------------- */
+
+static napi_value Init(napi_env env, napi_value exports) {
+    const napi_property_descriptor props[] = {
+        { "capabilities", NULL, js_capabilities, NULL, NULL, NULL, napi_default, NULL },
+        { "listDevices", NULL, js_list_devices, NULL, NULL, NULL, napi_default, NULL },
+        { "listAudioDevices", NULL, js_list_audio_devices, NULL, NULL, NULL, napi_default, NULL },
+        { "loadAudio", NULL, js_load_audio, NULL, NULL, NULL, napi_default, NULL },
+        { "saveWav", NULL, js_save_wav, NULL, NULL, NULL, napi_default, NULL },
+        { "resamplerCreate", NULL, js_resampler_create, NULL, NULL, NULL, napi_default, NULL },
+        { "resamplerProcess", NULL, js_resampler_process, NULL, NULL, NULL, napi_default, NULL },
+        { "resamplerFree", NULL, js_resampler_free, NULL, NULL, NULL, napi_default, NULL },
+        { "audioProcCreate", NULL, js_audio_proc_create, NULL, NULL, NULL, napi_default, NULL },
+        { "audioProcAnalyzeRender", NULL, js_audio_proc_analyze_render, NULL, NULL, NULL, napi_default, NULL },
+        { "audioProcProcessCapture", NULL, js_audio_proc_process_capture, NULL, NULL, NULL, napi_default, NULL },
+        { "denoiserCreate", NULL, js_denoiser_create, NULL, NULL, NULL, napi_default, NULL },
+        { "denoiserProcessPcm", NULL, js_denoiser_process_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "vadCreate", NULL, js_vad_create, NULL, NULL, NULL, napi_default, NULL },
+        { "vadDetect", NULL, js_vad_detect, NULL, NULL, NULL, napi_default, NULL },
+        { "sttCreate", NULL, js_stt_create, NULL, NULL, NULL, napi_default, NULL },
+        { "sttTranscribePcm", NULL, js_stt_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "sttTranscribeFile", NULL, js_stt_transcribe_file, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsCreate", NULL, js_tts_create, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsSynthesize", NULL, js_tts_synthesize, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionCreate", NULL, js_session_create, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionStart", NULL, js_session_start, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionStop", NULL, js_session_stop, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionPushPcm", NULL, js_session_push_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionSpeak", NULL, js_session_speak, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionInterrupt", NULL, js_session_interrupt, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionClose", NULL, js_session_close, NULL, NULL, NULL, napi_default, NULL },
+    };
+    napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
+    return exports;
+}
+
+NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)
