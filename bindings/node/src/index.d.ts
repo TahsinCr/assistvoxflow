@@ -100,12 +100,22 @@ export class VAD {
 
 export class STT {
   static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; registry?: ModelRegistry }): Promise<STT>;
+  readonly activeBackend: string;
+  transcribe(input: string | Float32Array): SttResult;
+}
+
+export class BalbalSTT {
+  static create(opts?: { model?: string; quant?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<BalbalSTT>;
+  readonly activeBackend: string;
   transcribe(input: string | Float32Array): SttResult;
 }
 
 export class TTS {
-  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; backend?: BackendMode; streamChunkTokens?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
+  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
+  readonly activeBackend: string;
   synthesize(text: string): AudioBuffer;
+  synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void): void;
+  cancel(): void;
 }
 
 export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';

@@ -168,9 +168,55 @@ export class STT {
       }),
     );
   }
+  get activeBackend() {
+    return native.sttActiveBackend(this._h);
+  }
   transcribe(input) {
     if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
     return native.sttTranscribePcm(this._h, input);
+  }
+}
+
+export class BalbalSTT {
+  constructor(handle) {
+    this._h = handle;
+  }
+  static async create({
+    model = 'balbal-v2-manas',
+    quant = 'q8_0',
+    backend = 'auto',
+    deviceIndex = -1,
+    threads = 0,
+    temperature = 1.0,
+    blankBias = 0.0,
+    itn = true,
+    registry = defaultRegistry,
+  } = {}) {
+    let modelPath = model;
+    if (typeof model !== 'string' || !existsSync(model)) {
+      modelPath = await registry.resolve('stt', model, quant);
+    }
+    return new BalbalSTT(
+      native.balbalCreate({
+        modelPath,
+        backend: parseBackend(backend),
+        deviceIndex,
+        threads,
+        temperature,
+        blankBias,
+        itn,
+      }),
+    );
+  }
+  get activeBackend() {
+    return native.balbalActiveBackend(this._h);
+  }
+  transcribe(input) {
+    if (typeof input === 'string') {
+      const buf = native.loadAudio(input, 16000, 1);
+      return native.balbalTranscribePcm(this._h, buf.samples);
+    }
+    return native.balbalTranscribePcm(this._h, input);
   }
 }
 
@@ -186,7 +232,12 @@ export class TTS {
     steps = 0,
     speed = 0.0,
     backend = 'auto',
+    deviceIndex = -1,
+    threads = 0,
     streamChunkTokens = 300,
+    streamFirstChunkTokens = 0,
+    streamMinChunkTokens = 0,
+    streamChunkTolerancePct = 0,
     prewarm = true,
     registry = defaultRegistry,
   } = {}) {
@@ -199,13 +250,27 @@ export class TTS {
         steps,
         speed,
         backend: parseBackend(backend),
+        deviceIndex,
+        threads,
         streamChunkTokens,
+        streamFirstChunkTokens,
+        streamMinChunkTokens,
+        streamChunkTolerancePct,
         prewarm,
       }),
     );
   }
+  get activeBackend() {
+    return native.ttsActiveBackend(this._h);
+  }
   synthesize(text) {
     return native.ttsSynthesize(this._h, text);
+  }
+  synthesizeStream(text, onChunk) {
+    return native.ttsSynthesizeStream(this._h, text, onChunk);
+  }
+  cancel() {
+    return native.ttsCancel(this._h);
   }
 }
 

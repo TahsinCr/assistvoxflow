@@ -1,0 +1,650 @@
+import express, { Request, Response } from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import multer from 'multer';
+import { WebSocket, WebSocketServer } from 'ws';
+
+import { getSystemStats } from './telemetry.js';
+import { encodeWavInt16, float32ToPcm16Bytes, pcm16BytesToFloat32, withTempAudioFile } from './wav.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../../../..');
+const MODELS_DIR = path.join(ROOT, 'data', 'models');
+const CATALOG_PATH = path.join(ROOT, 'manifests', 'models.catalog.json');
+const WEB_DIST_DIR = path.join(ROOT, 'tools', 'workbench', 'web', 'dist');
+
+fs.mkdirSync(MODELS_DIR, { recursive: true });
+
+// ---------------------------------------------------------------------------
+// Dedicated Inference Worker (keeps HTTP + WS event loop non-blocking)
+// ---------------------------------------------------------------------------
+
+const worker = new Worker(path.join(__dirname, 'worker.js'), {
+  workerData: { root: ROOT },
+});
+
+let nextReqId = 1;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+const wsClients = new Map<string, WebSocket>();
+const wsTtsStreams = new Map<
+  string,
+  { pacing: 'just_in_time' | 'burst'; queue: any[]; pumping: boolean; stopped: boolean }
+>();
+
+function callWorker<T = any>(cmd: string, payload: any = {}): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = nextReqId++;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, cmd, payload });
+  });
+}
+
+function sendJson(ws: WebSocket | undefined, obj: any): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+async function pumpTtsQueue(wsId: string): Promise<void> {
+  const st = wsTtsStreams.get(wsId);
+  const ws = wsClients.get(wsId);
+  if (!st || !ws || st.pumping) return;
+  st.pumping = true;
+  try {
+    let nextSendAt = performance.now();
+    while (st.queue.length > 0 && !st.stopped && ws.readyState === WebSocket.OPEN) {
+      const ev = st.queue.shift()!;
+      if (st.pacing === 'just_in_time') {
+        const waitMs = nextSendAt - performance.now();
+        if (waitMs > 2) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+        if (st.stopped || ws.readyState !== WebSocket.OPEN) break;
+      }
+      const samples = new Float32Array(ev.samples);
+      const pcm16 = float32ToPcm16Bytes(samples);
+      sendJson(ws, {
+        type: 'chunk',
+        chunk_index: ev.chunk_index,
+        is_last: ev.is_last,
+        sample_rate: ev.sample_rate,
+        samples: samples.length,
+        audio_ms: ev.audio_ms,
+        trimmed_ms: ev.trimmed_ms,
+        elapsed_ms: ev.elapsed_ms,
+      });
+      if (ws.readyState === WebSocket.OPEN) ws.send(pcm16);
+      nextSendAt = Math.max(performance.now(), nextSendAt) + Math.max(0, ev.audio_ms - 18);
+    }
+  } finally {
+    st.pumping = false;
+  }
+}
+
+worker.on('message', (msg: any) => {
+  if (typeof msg.id === 'number') {
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.result);
+    else entry.reject(new Error(msg.error || 'Worker error'));
+    return;
+  }
+
+  const ws = msg.wsId ? wsClients.get(msg.wsId) : undefined;
+  if (!ws) return;
+
+  if (msg.event === 'tts_chunk') {
+    const st = wsTtsStreams.get(msg.wsId);
+    if (st && !st.stopped) {
+      st.queue.push(msg);
+      void pumpTtsQueue(msg.wsId);
+    }
+  } else if (msg.event === 'duplex') {
+    sendJson(ws, msg.msg);
+  } else if (msg.event === 'duplex_audio') {
+    const samples = new Float32Array(msg.samples);
+    sendJson(ws, {
+      type: 'tts_chunk',
+      chunk_index: msg.chunk_index,
+      is_last: msg.is_last,
+      sample_rate: msg.sample_rate,
+    });
+    if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16Bytes(samples));
+  }
+});
+
+worker.on('error', (err) => {
+  console.error('[workbench-worker] fatal error:', err);
+});
+
+// ---------------------------------------------------------------------------
+// Catalog & Local Model Discovery
+// ---------------------------------------------------------------------------
+
+interface DownloadState {
+  status: string;
+  pct: number;
+  error: string | null;
+}
+
+const downloadStates = new Map<string, DownloadState>();
+
+function readCatalog(): any[] {
+  try {
+    const raw = JSON.parse(fs.readFileSync(CATALOG_PATH, 'utf8'));
+    return Array.isArray(raw.models) ? raw.models : [];
+  } catch {
+    return [];
+  }
+}
+
+function listLocalModels() {
+  const entries = fs.existsSync(MODELS_DIR) ? fs.readdirSync(MODELS_DIR, { withFileTypes: true }) : [];
+  const files = entries
+    .filter((e) => e.isFile())
+    .map((e) => {
+      const p = path.join(MODELS_DIR, e.name);
+      return {
+        filename: e.name,
+        path: p,
+        size_mb: Math.round((fs.statSync(p).size / (1024 * 1024)) * 100) / 100,
+      };
+    })
+    .sort((a, b) => a.filename.localeCompare(b.filename));
+
+  return {
+    stt: files.filter(
+      (f) =>
+        (f.filename.startsWith('ggml-') && f.filename.endsWith('.bin') && !f.filename.includes('silero')) ||
+        (f.filename.startsWith('balbal-') && f.filename.endsWith('.gguf')),
+    ),
+    tts: files.filter((f) => f.filename.endsWith('.gguf') && !f.filename.startsWith('balbal-')),
+    vad: files.filter((f) => f.filename.includes('silero') && f.filename.endsWith('.bin')),
+    denoiser: files.filter((f) => f.filename.includes('gtcrn') && f.filename.endsWith('.safetensors')),
+  };
+}
+
+function catalogWithStatus() {
+  return readCatalog().map((m) => {
+    const p = path.join(MODELS_DIR, m.filename);
+    const exists = fs.existsSync(p) && fs.statSync(p).isFile();
+    return {
+      ...m,
+      downloaded: exists,
+      size_mb: exists ? Math.round((fs.statSync(p).size / (1024 * 1024)) * 100) / 100 : null,
+      download_state: downloadStates.get(m.filename) || null,
+    };
+  });
+}
+
+function resolveDownloadUrl(m: any): string | null {
+  const url = String(m.url || '');
+  if (!url || url.startsWith('local-gguf://')) return null;
+  if (url.startsWith('hf-whisper://')) {
+    const repo = url.slice('hf-whisper://'.length);
+    return `https://huggingface.co/${repo}/resolve/main/${m.filename}`;
+  }
+  return url;
+}
+
+async function downloadFile(url: string, destPath: string, filename: string): Promise<void> {
+  downloadStates.set(filename, { status: 'downloading', pct: 0, error: null });
+  const tmpPath = `${destPath}.part`;
+  try {
+    const res = await fetch(url, { redirect: 'follow' });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    const total = Number(res.headers.get('content-length') || 0);
+    let received = 0;
+    const out = fs.createWriteStream(tmpPath);
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.write(Buffer.from(value));
+      received += value.byteLength;
+      if (total > 0) {
+        downloadStates.set(filename, {
+          status: 'downloading',
+          pct: Math.min(99, Math.round((received / total) * 100)),
+          error: null,
+        });
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.end(() => resolve());
+      out.on('error', reject);
+    });
+    fs.renameSync(tmpPath, destPath);
+    downloadStates.set(filename, { status: 'done', pct: 100, error: null });
+  } catch (err: any) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    downloadStates.set(filename, { status: 'error', pct: 0, error: err?.message || String(err) });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Express App & Routes
+// ---------------------------------------------------------------------------
+
+const app = express();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 128 * 1024 * 1024 } });
+app.use(express.json({ limit: '16mb' }));
+
+const asBool = (v: any, def = false): boolean => {
+  if (v === undefined || v === null || v === '') return def;
+  if (typeof v === 'boolean') return v;
+  return String(v).toLowerCase() === 'true' || String(v) === '1';
+};
+
+const asNum = (v: any, def: number): number => {
+  if (v === undefined || v === null || v === '') return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+};
+
+app.get('/api/info', async (_req: Request, res: Response) => {
+  try {
+    const extra = await callWorker('info_extra');
+    res.json({
+      ...extra,
+      models: listLocalModels(),
+      catalog: catalogWithStatus(),
+      options: {
+        backends: ['auto', 'vulkan', 'gpu', 'cpu'],
+        stt_stream_modes: ['none', 'auto', 'local_agreement', 'align_att'],
+        denoise_modes: ['off', 'vad_only', 'stt_only', 'full'],
+        barge_in_strategies: ['immediate', 'sustained', 'high_threshold', 'stt_confirmed'],
+        tts_voices: ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'],
+        languages: ['auto', 'tr', 'en', 'de', 'fr', 'es', 'ja', 'ko'],
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ detail: err.message });
+  }
+});
+
+app.get('/api/models/catalog', (_req: Request, res: Response) => {
+  res.json({ catalog: catalogWithStatus(), models: listLocalModels() });
+});
+
+app.post('/api/models/load', async (req: Request, res: Response) => {
+  try {
+    const kind = String(req.body?.kind || '');
+    if (!['stt', 'tts', 'vad', 'denoiser'].includes(kind)) {
+      res.status(400).json({ detail: `Unsupported model kind: ${kind}` });
+      return;
+    }
+    const meta = await callWorker('load_model', { kind, cfg: req.body });
+    res.json({ kind, meta });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/models/unload', async (req: Request, res: Response) => {
+  try {
+    const kind = String(req.body?.kind || '');
+    await callWorker('unload_model', { kind });
+    res.json({ unloaded: kind });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/models/reload', async (req: Request, res: Response) => {
+  try {
+    const kind = String(req.body?.kind || '');
+    const meta = await callWorker('reload_model', { kind });
+    res.json({ kind, meta });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.get('/api/system/usage', async (_req: Request, res: Response) => {
+  try {
+    const [stats, models] = await Promise.all([getSystemStats(), callWorker('status', { withUsage: true })]);
+    res.json({ ...stats, models });
+  } catch (err: any) {
+    res.status(500).json({ detail: err.message });
+  }
+});
+
+app.post('/api/models/download', (req: Request, res: Response) => {
+  const filename = String(req.body?.filename || '').trim();
+  const entry = readCatalog().find((m) => m.filename === filename);
+  if (!entry) {
+    res.status(404).json({ detail: `Model not found in catalog: ${filename}` });
+    return;
+  }
+  const dest = path.join(MODELS_DIR, filename);
+  if (fs.existsSync(dest)) {
+    res.json({ status: 'already_exists', filename });
+    return;
+  }
+  const url = resolveDownloadUrl(entry);
+  if (!url) {
+    res.status(400).json({ detail: `Local GGUF conversion required: ${entry.url}` });
+    return;
+  }
+  if (downloadStates.get(filename)?.status === 'downloading') {
+    res.json({ status: 'already_downloading', filename });
+    return;
+  }
+  void downloadFile(url, dest, filename);
+  res.json({ status: 'started', filename });
+});
+
+app.post('/api/models/delete', async (req: Request, res: Response) => {
+  const filename = String(req.body?.filename || '').trim();
+  const p = path.join(MODELS_DIR, filename);
+  if (!filename || !fs.existsSync(p)) {
+    res.status(404).json({ detail: `Model not found on disk: ${filename}` });
+    return;
+  }
+  fs.unlinkSync(p);
+  downloadStates.delete(filename);
+  res.json({ deleted: filename });
+});
+
+app.post('/api/tts', async (req: Request, res: Response) => {
+  try {
+    const r = await callWorker('tts_synthesize', req.body || {});
+    const wavBuf = encodeWavInt16(new Float32Array(r.samples), r.sample_rate, 1);
+    res.json({
+      active_backend: r.active_backend,
+      used_preloaded: r.used_preloaded,
+      load_ms: r.load_ms,
+      sample_rate: r.sample_rate,
+      audio_sec: r.audio_sec,
+      wall_ms: r.wall_ms,
+      ttfa_ms: r.ttfa_ms,
+      rtf: r.rtf,
+      chunks: r.chunks,
+      wav_base64: wavBuf.toString('base64'),
+    });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/stt', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ detail: 'Missing audio file' });
+      return;
+    }
+    const b = req.body || {};
+    const ext = path.extname(req.file.originalname) || '.wav';
+    const out = await withTempAudioFile(req.file.buffer, ext, (wavPath) =>
+      callWorker('stt_transcribe', {
+        wavPath,
+        model: String(b.model || 'auto'),
+        language: String(b.language || 'auto'),
+        backend: String(b.backend || 'auto'),
+        device_index: asNum(b.device_index, -1),
+        threads: asNum(b.threads, 0),
+        beam_size: asNum(b.beam_size, 0),
+        temperature: asNum(b.temperature, 0.0),
+        initial_prompt: String(b.initial_prompt || ''),
+        flash_attn: asBool(b.flash_attn, true),
+        use_vad: asBool(b.use_vad, false),
+        vad_threshold: asNum(b.vad_threshold, 0.5),
+        denoise: asBool(b.denoise, false),
+        use_hpf: asBool(b.use_hpf, false),
+        use_agc2: asBool(b.use_agc2, false),
+        balbal_itn: asBool(b.balbal_itn, true),
+        balbal_temperature: asNum(b.balbal_temperature, 1.0),
+        balbal_blank_bias: asNum(b.balbal_blank_bias, 0.0),
+        use_loaded: asBool(b.use_loaded, true),
+      }),
+    );
+    res.json(out);
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/denoise', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ detail: 'Missing audio file' });
+      return;
+    }
+    const b = req.body || {};
+    const ext = path.extname(req.file.originalname) || '.wav';
+    const r = await withTempAudioFile(req.file.buffer, ext, (wavPath) =>
+      callWorker('denoise', {
+        wavPath,
+        add_noise_level: asNum(b.add_noise_level, 0.0),
+        use_loaded: asBool(b.use_loaded, true),
+      }),
+    );
+    res.json({
+      used_preloaded: r.used_preloaded,
+      audio_sec: r.audio_sec,
+      wall_ms: r.wall_ms,
+      rtf: r.rtf,
+      input_wav_base64: encodeWavInt16(new Float32Array(r.pcmIn), 16000, 1).toString('base64'),
+      denoised_wav_base64: encodeWavInt16(new Float32Array(r.pcmOut), 16000, 1).toString('base64'),
+    });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/audio-lab', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ detail: 'Missing audio file' });
+      return;
+    }
+    const b = req.body || {};
+    const ext = path.extname(req.file.originalname) || '.wav';
+    const r = await withTempAudioFile(req.file.buffer, ext, (wavPath) =>
+      callWorker('audio_lab', {
+        wavPath,
+        add_noise_level: asNum(b.add_noise_level, 0.0),
+        use_hpf: asBool(b.use_hpf, false),
+        use_agc2: asBool(b.use_agc2, false),
+        use_denoiser: asBool(b.use_denoiser, false),
+        run_vad: asBool(b.run_vad, true),
+        vad_threshold: asNum(b.vad_threshold, 0.5),
+        run_stt: asBool(b.run_stt, true),
+        compare_raw_stt: asBool(b.compare_raw_stt, true),
+        stt_model: String(b.stt_model || 'auto'),
+        language: String(b.language || 'auto'),
+        backend: String(b.backend || 'auto'),
+        reference_text: String(b.reference_text || ''),
+        balbal_itn: asBool(b.balbal_itn, true),
+        balbal_temperature: asNum(b.balbal_temperature, 1.0),
+        balbal_blank_bias: asNum(b.balbal_blank_bias, 0.0),
+      }),
+    );
+    res.json({
+      audio_sec: r.audio_sec,
+      wall_ms: r.wall_ms,
+      applied: r.applied,
+      in_rms_db: r.in_rms_db,
+      in_peak_db: r.in_peak_db,
+      out_rms_db: r.out_rms_db,
+      out_peak_db: r.out_peak_db,
+      vad_speech: r.vad_speech,
+      stt_text: r.stt_text,
+      stt_lang: r.stt_lang,
+      stt_metrics: r.stt_metrics,
+      raw_stt_text: r.raw_stt_text,
+      raw_stt_lang: r.raw_stt_lang,
+      raw_stt_metrics: r.raw_stt_metrics,
+      input_wav_base64: encodeWavInt16(new Float32Array(r.pcmIn), 16000, 1).toString('base64'),
+      output_wav_base64: encodeWavInt16(new Float32Array(r.pcmOut), 16000, 1).toString('base64'),
+    });
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/audio-lab-bench', upload.single('file'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ detail: 'Missing audio file' });
+      return;
+    }
+    const b = req.body || {};
+    const ext = path.extname(req.file.originalname) || '.wav';
+    const parseJsonArr = (raw: any, fallback: string[]) => {
+      try {
+        const v = JSON.parse(String(raw || '[]'));
+        return Array.isArray(v) && v.length > 0 ? v : fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    const out = await withTempAudioFile(req.file.buffer, ext, (wavPath) =>
+      callWorker('audio_lab_bench', {
+        wavPath,
+        add_noise_level: asNum(b.add_noise_level, 0.0),
+        presets: parseJsonArr(b.presets_json, ['raw', 'hpf', 'agc2', 'hpf+agc2', 'gtcrn', 'hpf+agc2+gtcrn']),
+        stt_models: parseJsonArr(b.stt_models_json, [String(b.stt_model || 'auto')]),
+        language: String(b.language || 'auto'),
+        backend: String(b.backend || 'auto'),
+        reference_text: String(b.reference_text || ''),
+        balbal_itn: asBool(b.balbal_itn, true),
+        balbal_temperature: asNum(b.balbal_temperature, 1.0),
+        balbal_blank_bias: asNum(b.balbal_blank_bias, 0.0),
+      }),
+    );
+    res.json(out);
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+app.post('/api/barge-in-benchmark', async (req: Request, res: Response) => {
+  try {
+    const out = await callWorker('barge_in_benchmark', req.body || {});
+    res.json(out);
+  } catch (err: any) {
+    res.status(400).json({ detail: err.message });
+  }
+});
+
+if (fs.existsSync(WEB_DIST_DIR)) {
+  app.use(express.static(WEB_DIST_DIR));
+  app.get('*', (_req: Request, res: Response) => {
+    res.sendFile(path.join(WEB_DIST_DIR, 'index.html'));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP + WebSocket Server (/ws/tts-live & /ws/duplex)
+// ---------------------------------------------------------------------------
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
+  if (pathname === '/ws/tts-live' || pathname === '/ws/duplex') {
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request, pathname);
+    });
+  } else {
+    socket.destroy();
+  }
+});
+
+wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: string) => {
+  const wsId = `ws_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  wsClients.set(wsId, ws);
+
+  if (pathname === '/ws/tts-live') {
+    wsTtsStreams.set(wsId, { pacing: 'just_in_time', queue: [], pumping: false, stopped: false });
+    ws.on('message', async (data, isBinary) => {
+      if (isBinary) return;
+      let msg: any;
+      try {
+        msg = JSON.parse(data.toString('utf8'));
+      } catch {
+        return;
+      }
+      const st = wsTtsStreams.get(wsId)!;
+      if (msg.cmd === 'stop') {
+        st.stopped = true;
+        st.queue = [];
+        await callWorker('tts_stream_cancel');
+        sendJson(ws, { type: 'cancelled' });
+        return;
+      }
+      if (msg.cmd === 'synthesize') {
+        st.stopped = false;
+        st.queue = [];
+        st.pacing = msg.pacing === 'burst' ? 'burst' : 'just_in_time';
+        try {
+          const stats = await callWorker('tts_stream_start', { ...msg, wsId });
+          while (st.pumping && !st.stopped) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          if (!st.stopped) sendJson(ws, { type: 'done', ...stats });
+        } catch (err: any) {
+          sendJson(ws, { type: 'error', detail: err.message });
+        }
+      }
+    });
+    ws.on('close', () => {
+      wsTtsStreams.delete(wsId);
+      wsClients.delete(wsId);
+    });
+    return;
+  }
+
+  // /ws/duplex
+  ws.on('message', async (data, isBinary) => {
+    if (isBinary) {
+      const pcm = pcm16BytesToFloat32(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
+      void callWorker('duplex_pcm', { wsId, pcm });
+      return;
+    }
+    let msg: any;
+    try {
+      msg = JSON.parse(data.toString('utf8'));
+    } catch {
+      return;
+    }
+    try {
+      if (msg.cmd === 'start') {
+        await callWorker('duplex_start', { ...msg, wsId });
+        sendJson(ws, { type: 'ready' });
+      } else if (msg.cmd === 'speak') {
+        await callWorker('duplex_speak', { ...msg, wsId });
+        sendJson(ws, { type: 'tts_done' });
+      } else if (msg.cmd === 'interrupt') {
+        await callWorker('duplex_interrupt', { wsId });
+        sendJson(ws, { type: 'interrupted' });
+      } else if (msg.cmd === 'stop') {
+        await callWorker('duplex_stop', { wsId });
+        sendJson(ws, { type: 'stopped' });
+      }
+    } catch (err: any) {
+      sendJson(ws, { type: 'error', detail: err.message });
+    }
+  });
+  ws.on('close', () => {
+    void callWorker('duplex_stop', { wsId });
+    wsClients.delete(wsId);
+  });
+});
+
+const port = Number(process.env.PORT || 8765);
+const host = process.env.HOST || '127.0.0.1';
+server.listen(port, host, () => {
+  console.log(`AssistVoxFlow Node.js Workbench running at http://${host}:${port}`);
+});
