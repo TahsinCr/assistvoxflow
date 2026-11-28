@@ -4,6 +4,26 @@ export interface ModelItem {
   size_mb: number;
 }
 
+export interface CatalogModel {
+  kind: 'stt' | 'tts' | 'vad' | 'denoiser';
+  name: string;
+  quant: string;
+  filename: string;
+  url: string | null;
+  min_vram_mb: number;
+  min_ram_mb: number;
+  downloaded: boolean;
+  size_mb: number | null;
+  download_state?: { status: string; pct: number; error: string | null } | null;
+}
+
+export interface LoadedModelMeta {
+  filename: string;
+  active_backend: string;
+  load_ms: number;
+  [key: string]: unknown;
+}
+
 export interface WorkbenchInfo {
   capabilities: Record<string, boolean>;
   compute_devices: Array<{
@@ -23,6 +43,8 @@ export interface WorkbenchInfo {
     vad: ModelItem[];
     denoiser: ModelItem[];
   };
+  catalog: CatalogModel[];
+  loaded_models: Record<'stt' | 'tts' | 'vad' | 'denoiser', LoadedModelMeta | null>;
   options: {
     backends: string[];
     stt_stream_modes: string[];
@@ -33,4 +55,4 @@ export interface WorkbenchInfo {
   };
 }
 
-export type TabId = 'stt' | 'tts' | 'denoise' | 'duplex';
+export type TabId = 'stt' | 'tts' | 'denoise' | 'duplex' | 'models';

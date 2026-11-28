@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""AssistVoxFlow Engineering Workbench — FastAPI + WebSocket backend."""
+"""AssistVoxFlow Engineering Workbench — FastAPI + WebSocket backend.
+
+Features:
+  - Persistent ModelManager (explicit Load / Unload per engine + active-instance reuse)
+  - Full manifests/models.catalog.json listing, download, and deletion under data/models/
+  - Live streaming TTS over WebSocket (/ws/tts-live) yielding float32 PCM chunks in real time
+  - Live & Normal STT, GTCRN Denoiser, Silero VAD, and Full-Duplex + Barge-in (/ws/duplex)
+"""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import ctypes
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -20,7 +27,7 @@ from typing import Any
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,15 +42,159 @@ import assistvoxflow as avf  # noqa: E402
 from assistvoxflow._compat import c_str  # noqa: E402
 
 MODELS_DIR = ROOT / "data" / "models"
+CATALOG_PATH = ROOT / "manifests" / "models.catalog.json"
+CONVERTER_SCRIPT = ROOT / "tools" / "models" / "convert-supertonic2-to-gguf.py"
+VENV_PYTHON = ROOT / "data" / ".venv" / "bin" / "python3"
 WEB_DIST = Path(__file__).resolve().parent / "web" / "dist"
 
-app = FastAPI(title="AssistVoxFlow Workbench API", version="0.1.0")
+app = FastAPI(title="AssistVoxFlow Workbench API", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class ModelManager:
+    """Thread-safe persistent model holder for explicit Load / Unload lifecycle."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.stt: avf.STT | None = None
+        self.tts: avf.TTS | None = None
+        self.vad: avf.VAD | None = None
+        self.denoiser: avf.Denoiser | None = None
+        self.meta: dict[str, dict[str, Any] | None] = {
+            "stt": None,
+            "tts": None,
+            "vad": None,
+            "denoiser": None,
+        }
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {k: v for k, v in self.meta.items()}
+
+    def unload(self, kind: str) -> dict[str, Any]:
+        with self._lock:
+            obj = getattr(self, kind, None)
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+                setattr(self, kind, None)
+            self.meta[kind] = None
+            return {"kind": kind, "loaded": False}
+
+    def load_stt(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        model = str(cfg.get("model") or "auto")
+        path = _resolve_model("stt", model)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
+        t0 = time.perf_counter()
+        inst = avf.STT(
+            model=path,
+            language=str(cfg.get("language") or "auto"),
+            backend=str(cfg.get("backend") or "auto"),
+            device_index=int(cfg.get("device_index") if cfg.get("device_index") is not None else -1),
+            threads=int(cfg.get("threads") or 0),
+            beam_size=int(cfg.get("beam_size") or 0),
+            temperature=float(cfg.get("temperature") or 0.0),
+            initial_prompt=str(cfg.get("initial_prompt") or "") or None,
+            flash_attn=bool(cfg.get("flash_attn", True)),
+            translate=bool(cfg.get("translate", False)),
+            no_timestamps=bool(cfg.get("no_timestamps", False)),
+            suppress_blank=bool(cfg.get("suppress_blank", True)),
+        )
+        load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        with self._lock:
+            if self.stt is not None:
+                self.stt.close()
+            self.stt = inst
+            self.meta["stt"] = {
+                "filename": path.name,
+                "active_backend": inst.active_backend,
+                "load_ms": load_ms,
+                "language": str(cfg.get("language") or "auto"),
+            }
+            return dict(self.meta["stt"] or {})
+
+    def load_tts(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        model = str(cfg.get("model") or "auto")
+        path = _resolve_model("tts", model)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"TTS model not found: {model}")
+        t0 = time.perf_counter()
+        inst = avf.TTS(
+            model=path,
+            voice=str(cfg.get("voice") or "").strip() or None,
+            language=str(cfg.get("language") or "tr"),
+            steps=int(cfg.get("steps") or 0),
+            speed=float(cfg.get("speed") or 0.0),
+            seed=int(cfg.get("seed") if cfg.get("seed") is not None else 42),
+            backend=str(cfg.get("backend") or "auto"),
+            device_index=int(cfg.get("device_index") if cfg.get("device_index") is not None else -1),
+            threads=int(cfg.get("threads") or 0),
+            stream_chunk_tokens=int(cfg.get("stream_chunk_tokens") if cfg.get("stream_chunk_tokens") is not None else 300),
+            prewarm=bool(cfg.get("prewarm", True)),
+        )
+        load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        with self._lock:
+            if self.tts is not None:
+                self.tts.close()
+            self.tts = inst
+            self.meta["tts"] = {
+                "filename": path.name,
+                "active_backend": inst.active_backend,
+                "load_ms": load_ms,
+                "language": str(cfg.get("language") or "tr"),
+                "steps": int(cfg.get("steps") or 0),
+                "speed": float(cfg.get("speed") or 0.0),
+                "voice": str(cfg.get("voice") or "") or "default",
+            }
+            return dict(self.meta["tts"] or {})
+
+    def load_vad(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        model = str(cfg.get("model") or "auto")
+        path = _resolve_model("vad", model)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"VAD model not found: {model}")
+        t0 = time.perf_counter()
+        inst = avf.VAD(
+            model=path,
+            threshold=float(cfg.get("threshold") or 0.5),
+            min_speech_ms=int(cfg.get("min_speech_ms") or 250),
+            min_silence_ms=int(cfg.get("min_silence_ms") or 100),
+            speech_pad_ms=int(cfg.get("speech_pad_ms") or 30),
+        )
+        load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        with self._lock:
+            if self.vad is not None:
+                self.vad.close()
+            self.vad = inst
+            self.meta["vad"] = {"filename": path.name, "active_backend": "cpu", "load_ms": load_ms}
+            return dict(self.meta["vad"] or {})
+
+    def load_denoiser(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        model = str(cfg.get("model") or "auto")
+        path = _resolve_model("denoiser", model)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"Denoiser model not found: {model}")
+        t0 = time.perf_counter()
+        inst = avf.Denoiser(model=path, threads=int(cfg.get("threads") or 1))
+        load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        with self._lock:
+            if self.denoiser is not None:
+                self.denoiser.close()
+            self.denoiser = inst
+            self.meta["denoiser"] = {"filename": path.name, "active_backend": "cpu", "load_ms": load_ms}
+            return dict(self.meta["denoiser"] or {})
+
+
+MANAGER = ModelManager()
+DOWNLOAD_STATE: dict[str, dict[str, Any]] = {}
 
 
 def _encode_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
@@ -77,24 +228,57 @@ def _decode_wav_16k(raw_bytes: bytes) -> tuple[np.ndarray, int]:
     return np.ascontiguousarray(pcm, dtype=np.float32), sr
 
 
+def _resolve_model(kind: str, val: str | None) -> Path | None:
+    if not val or val == "none":
+        return None
+    if val == "auto":
+        return avf.ModelRegistry(MODELS_DIR).resolve(kind, "auto", download=False)
+    p = MODELS_DIR / val
+    return p if p.is_file() else Path(val)
+
+
+def _catalog_with_status() -> list[dict[str, Any]]:
+    raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["models"]
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in raw:
+        fn = m["filename"]
+        seen.add(fn)
+        p = MODELS_DIR / fn
+        dl_st = DOWNLOAD_STATE.get(fn)
+        items.append({
+            **m,
+            "downloaded": p.is_file() and p.stat().st_size > 0,
+            "size_mb": round(p.stat().st_size / (1024 * 1024), 2) if p.is_file() else None,
+            "download_state": dl_st,
+        })
+    if MODELS_DIR.is_dir():
+        for p in sorted(MODELS_DIR.iterdir()):
+            if p.is_file() and p.suffix in (".bin", ".gguf", ".safetensors") and p.name not in seen:
+                items.append({
+                    "kind": "stt" if p.suffix == ".bin" else ("tts" if p.suffix == ".gguf" else "denoiser"),
+                    "name": p.stem,
+                    "quant": "custom",
+                    "filename": p.name,
+                    "url": None,
+                    "min_vram_mb": 0,
+                    "min_ram_mb": 0,
+                    "downloaded": True,
+                    "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
+                    "download_state": None,
+                })
+    return items
+
+
 def _list_local_models() -> dict[str, list[dict[str, Any]]]:
     grouped: dict[str, list[dict[str, Any]]] = {"stt": [], "tts": [], "vad": [], "denoiser": []}
-    if not MODELS_DIR.is_dir():
-        return grouped
-    for p in sorted(MODELS_DIR.iterdir()):
-        if not p.is_file() or p.suffix not in (".bin", ".gguf", ".safetensors"):
-            continue
-        name = p.name.lower()
-        size_mb = round(p.stat().st_size / (1024 * 1024), 2)
-        item = {"filename": p.name, "path": str(p), "size_mb": size_mb}
-        if "silero" in name or "vad" in name:
-            grouped["vad"].append(item)
-        elif "supertonic" in name or p.suffix == ".gguf":
-            grouped["tts"].append(item)
-        elif "gtcrn" in name or p.suffix == ".safetensors":
-            grouped["denoiser"].append(item)
-        else:
-            grouped["stt"].append(item)
+    for it in _catalog_with_status():
+        if it["downloaded"] and it["kind"] in grouped:
+            grouped[it["kind"]].append({
+                "filename": it["filename"],
+                "path": str(MODELS_DIR / it["filename"]),
+                "size_mb": it["size_mb"],
+            })
     return grouped
 
 
@@ -130,6 +314,8 @@ def api_info() -> dict[str, Any]:
             "playback": [{"index": a.index, "name": a.name, "is_default": a.is_default} for a in avf.list_audio_devices(False)],
         },
         "models": _list_local_models(),
+        "catalog": _catalog_with_status(),
+        "loaded_models": MANAGER.status(),
         "options": {
             "backends": ["auto", "vulkan", "gpu", "cpu"],
             "stt_stream_modes": ["none", "auto", "local_agreement", "align_att"],
@@ -141,46 +327,161 @@ def api_info() -> dict[str, Any]:
     }
 
 
+@app.get("/api/models/catalog")
+def api_models_catalog() -> dict[str, Any]:
+    return {
+        "catalog": _catalog_with_status(),
+        "loaded": MANAGER.status(),
+    }
+
+
+@app.post("/api/models/load")
+def api_models_load(payload: dict[str, Any]) -> dict[str, Any]:
+    kind = str(payload.get("kind") or "").lower()
+    if kind == "stt":
+        meta = MANAGER.load_stt(payload)
+    elif kind == "tts":
+        meta = MANAGER.load_tts(payload)
+    elif kind == "vad":
+        meta = MANAGER.load_vad(payload)
+    elif kind == "denoiser":
+        meta = MANAGER.load_denoiser(payload)
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown model kind: {kind}")
+    return {"kind": kind, "loaded": True, "meta": meta, "all_loaded": MANAGER.status()}
+
+
+@app.post("/api/models/unload")
+def api_models_unload(payload: dict[str, Any]) -> dict[str, Any]:
+    kind = str(payload.get("kind") or "").lower()
+    if kind not in ("stt", "tts", "vad", "denoiser"):
+        raise HTTPException(status_code=400, detail=f"Unknown model kind: {kind}")
+    res = MANAGER.unload(kind)
+    return {**res, "all_loaded": MANAGER.status()}
+
+
+@app.post("/api/models/download")
+def api_models_download(payload: dict[str, Any]) -> dict[str, Any]:
+    filename = str(payload.get("filename") or "").strip()
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["models"]
+    spec = next((m for m in catalog if m["filename"] == filename), None)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"Model not in catalog: {filename}")
+
+    dest = MODELS_DIR / filename
+    if dest.is_file() and dest.stat().st_size > 0:
+        return {"filename": filename, "status": "already_exists", "size_mb": round(dest.stat().st_size / (1024 * 1024), 2)}
+
+    if DOWNLOAD_STATE.get(filename, {}).get("status") == "downloading":
+        return {"filename": filename, "status": "downloading"}
+
+    DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": 0, "error": None}
+
+    def _worker() -> None:
+        try:
+            MODELS_DIR.mkdir(parents=True, exist_ok=True)
+            if filename.startswith("supertonic-3-") and filename.endswith(".gguf"):
+                ftype = "f16" if "f16" in filename else "q8_0"
+                py = str(VENV_PYTHON if VENV_PYTHON.is_file() else sys.executable)
+                DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": 25, "error": None}
+                proc = subprocess.run(
+                    [
+                        py,
+                        str(CONVERTER_SCRIPT),
+                        "--arch", "supertonic3",
+                        "--repo-id", "Supertone/supertonic-3",
+                        "--download-dir", str(ROOT / "data" / "supertonic3_raw"),
+                        "--out", str(dest),
+                        "--ftype", ftype,
+                        "--validate",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(proc.stderr or proc.stdout or "Supertonic conversion failed")
+            else:
+                tmp = dest.with_suffix(dest.suffix + ".part")
+                req = urllib.request.Request(spec["url"], headers={"User-Agent": "AssistVoxFlow-Workbench/0.2"})
+                with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as out:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    done = 0
+                    while True:
+                        chunk = resp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            DOWNLOAD_STATE[filename] = {"status": "downloading", "pct": int((done * 100) / total), "error": None}
+                tmp.replace(dest)
+            DOWNLOAD_STATE[filename] = {"status": "done", "pct": 100, "error": None}
+        except Exception as exc:
+            DOWNLOAD_STATE[filename] = {"status": "error", "pct": 0, "error": str(exc)}
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"filename": filename, "status": "started"}
+
+
+@app.post("/api/models/delete")
+def api_models_delete(payload: dict[str, Any]) -> dict[str, Any]:
+    filename = str(payload.get("filename") or "").strip()
+    p = (MODELS_DIR / filename).resolve()
+    if p.parent != MODELS_DIR.resolve() or not p.is_file():
+        raise HTTPException(status_code=404, detail=f"Local model file not found: {filename}")
+    for kind in ("stt", "tts", "vad", "denoiser"):
+        meta = MANAGER.meta.get(kind)
+        if meta and meta.get("filename") == filename:
+            MANAGER.unload(kind)
+    p.unlink()
+    DOWNLOAD_STATE.pop(filename, None)
+    return {"filename": filename, "deleted": True}
+
+
 @app.post("/api/tts")
 def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
     text = str(payload.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Text must not be empty")
-    model = str(payload.get("model") or "auto")
-    if (MODELS_DIR / model).is_file():
-        model = str(MODELS_DIR / model)
-    language = str(payload.get("language") or "en")
-    voice = str(payload.get("voice") or "").strip() or None
-    steps = int(payload.get("steps") or 0)
-    speed = float(payload.get("speed") or 0.0)
-    seed = int(payload.get("seed") if payload.get("seed") is not None else 42)
-    stream_chunk_tokens = int(payload.get("stream_chunk_tokens") if payload.get("stream_chunk_tokens") is not None else 300)
-    prewarm = bool(payload.get("prewarm", True))
-    backend = str(payload.get("backend") or "auto")
-    device_index = int(payload.get("device_index") if payload.get("device_index") is not None else -1)
-    threads = int(payload.get("threads") or 0)
-    streaming_mode = bool(payload.get("streaming_mode", False))
 
-    with avf.TTS(
-        model=model,
-        voice=voice,
-        language=language,
-        steps=steps,
-        speed=speed,
-        seed=seed,
-        backend=backend,
-        device_index=device_index,
-        threads=threads,
-        stream_chunk_tokens=stream_chunk_tokens,
-        prewarm=prewarm,
-    ) as tts:
+    # Prefer loaded persistent TTS unless user explicitly forces another model or cold run
+    use_loaded = bool(payload.get("use_loaded", True))
+    temp_tts: avf.TTS | None = None
+    load_ms = 0.0
+
+    with MANAGER._lock:
+        tts_inst = MANAGER.tts if (use_loaded and MANAGER.tts is not None) else None
+
+    if tts_inst is None:
+        model = str(payload.get("model") or "auto")
+        path = _resolve_model("tts", model)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"TTS model not found: {model}")
+        t_ld = time.perf_counter()
+        temp_tts = avf.TTS(
+            model=path,
+            voice=str(payload.get("voice") or "").strip() or None,
+            language=str(payload.get("language") or "tr"),
+            steps=int(payload.get("steps") or 0),
+            speed=float(payload.get("speed") or 0.0),
+            seed=int(payload.get("seed") if payload.get("seed") is not None else 42),
+            backend=str(payload.get("backend") or "auto"),
+            device_index=int(payload.get("device_index") if payload.get("device_index") is not None else -1),
+            threads=int(payload.get("threads") or 0),
+            stream_chunk_tokens=int(payload.get("stream_chunk_tokens") if payload.get("stream_chunk_tokens") is not None else 300),
+            prewarm=bool(payload.get("prewarm", True)),
+        )
+        load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+        tts_inst = temp_tts
+
+    try:
         t0 = time.perf_counter()
         ttfa_ms = None
         chunks_count = 0
-        if streaming_mode:
+        if bool(payload.get("streaming_mode", False)):
             parts: list[np.ndarray] = []
             sr = 44100
-            for ch in tts.stream(text):
+            for ch in tts_inst.stream(text):
                 if ttfa_ms is None:
                     ttfa_ms = (time.perf_counter() - t0) * 1000.0
                 sr = ch.sample_rate
@@ -189,7 +490,7 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
             samples = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
             wall_ms = (time.perf_counter() - t0) * 1000.0
         else:
-            buf = tts.synthesize(text)
+            buf = tts_inst.synthesize(text)
             wall_ms = (time.perf_counter() - t0) * 1000.0
             samples = np.asarray(buf.samples, dtype=np.float32)
             sr = buf.sample_rate
@@ -200,7 +501,9 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
         rtf = (wall_ms / 1000.0) / max(audio_sec, 1e-6)
         wav_b64 = base64.b64encode(_encode_wav_bytes(samples, sr)).decode("ascii")
         return {
-            "active_backend": tts.active_backend,
+            "active_backend": tts_inst.active_backend,
+            "used_preloaded": temp_tts is None,
+            "load_ms": load_ms,
             "sample_rate": sr,
             "audio_sec": round(audio_sec, 3),
             "wall_ms": round(wall_ms, 2),
@@ -209,6 +512,111 @@ def api_tts(payload: dict[str, Any]) -> dict[str, Any]:
             "chunks": chunks_count,
             "wav_base64": wav_b64,
         }
+    finally:
+        if temp_tts is not None:
+            temp_tts.close()
+
+
+@app.websocket("/ws/tts-live")
+async def ws_tts_live(ws: WebSocket) -> None:
+    """Real-time chunked TTS streaming: sends float32 PCM chunks as binary frames immediately."""
+    await ws.accept()
+    loop = asyncio.get_running_loop()
+    try:
+        while True:
+            raw_msg = await ws.receive_text()
+            data = json.loads(raw_msg)
+            if data.get("cmd") != "speak":
+                continue
+            text = str(data.get("text") or "").strip()
+            if not text:
+                continue
+
+            def _run_stream() -> None:
+                temp_tts: avf.TTS | None = None
+                load_ms = 0.0
+                with MANAGER._lock:
+                    tts_inst = MANAGER.tts if (bool(data.get("use_loaded", True)) and MANAGER.tts is not None) else None
+                try:
+                    if tts_inst is None:
+                        model = str(data.get("model") or "auto")
+                        path = _resolve_model("tts", model)
+                        if path is None or not path.is_file():
+                            raise FileNotFoundError(f"TTS model not found: {model}")
+                        t_ld = time.perf_counter()
+                        temp_tts = avf.TTS(
+                            model=path,
+                            voice=str(data.get("voice") or "").strip() or None,
+                            language=str(data.get("language") or "tr"),
+                            steps=int(data.get("steps") or 0),
+                            speed=float(data.get("speed") or 0.0),
+                            seed=int(data.get("seed") if data.get("seed") is not None else 42),
+                            backend=str(data.get("backend") or "auto"),
+                            device_index=int(data.get("device_index") if data.get("device_index") is not None else -1),
+                            threads=int(data.get("threads") or 0),
+                            stream_chunk_tokens=int(data.get("stream_chunk_tokens") if data.get("stream_chunk_tokens") is not None else 300),
+                            prewarm=bool(data.get("prewarm", True)),
+                        )
+                        load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+                        tts_inst = temp_tts
+
+                    t0 = time.perf_counter()
+                    ttfa_ms = None
+                    total_samples = 0
+                    sr = 44100
+                    idx = 0
+                    for ch in tts_inst.stream(text):
+                        now_ms = (time.perf_counter() - t0) * 1000.0
+                        if ttfa_ms is None:
+                            ttfa_ms = now_ms
+                        sr = ch.sample_rate
+                        arr = np.ascontiguousarray(ch.samples, dtype=np.float32)
+                        total_samples += len(arr)
+                        asyncio.run_coroutine_threadsafe(
+                            ws.send_text(json.dumps({
+                                "type": "chunk_meta",
+                                "index": idx,
+                                "sample_rate": sr,
+                                "n_samples": len(arr),
+                                "elapsed_ms": round(now_ms, 2),
+                            })),
+                            loop,
+                        ).result(timeout=5)
+                        asyncio.run_coroutine_threadsafe(
+                            ws.send_bytes(arr.tobytes()),
+                            loop,
+                        ).result(timeout=5)
+                        idx += 1
+
+                    wall_ms = (time.perf_counter() - t0) * 1000.0
+                    audio_sec = total_samples / float(max(1, sr))
+                    asyncio.run_coroutine_threadsafe(
+                        ws.send_text(json.dumps({
+                            "type": "done",
+                            "active_backend": tts_inst.active_backend,
+                            "used_preloaded": temp_tts is None,
+                            "load_ms": load_ms,
+                            "chunks": idx,
+                            "sample_rate": sr,
+                            "audio_sec": round(audio_sec, 3),
+                            "ttfa_ms": round(ttfa_ms, 2) if ttfa_ms is not None else None,
+                            "wall_ms": round(wall_ms, 2),
+                            "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
+                        })),
+                        loop,
+                    ).result(timeout=5)
+                except Exception as exc:
+                    asyncio.run_coroutine_threadsafe(
+                        ws.send_text(json.dumps({"type": "error", "message": str(exc)})),
+                        loop,
+                    )
+                finally:
+                    if temp_tts is not None:
+                        temp_tts.close()
+
+            await asyncio.to_thread(_run_stream)
+    except WebSocketDisconnect:
+        pass
 
 
 @app.post("/api/stt")
@@ -229,68 +637,96 @@ async def api_stt(
     use_vad: bool = Form(False),
     vad_threshold: float = Form(0.5),
     denoise: bool = Form(False),
+    use_loaded: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
     pcm, orig_sr = _decode_wav_16k(raw)
     audio_sec = len(pcm) / 16000.0
 
-    if (MODELS_DIR / model).is_file():
-        model = str(MODELS_DIR / model)
+    temp_stt: avf.STT | None = None
+    temp_den: avf.Denoiser | None = None
+    temp_vad: avf.VAD | None = None
+    load_ms = 0.0
 
-    den_obj = None
-    vad_obj = None
     try:
         if denoise:
-            den_path = MODELS_DIR / "gtcrn_streaming.safetensors"
-            if den_path.is_file():
-                den_obj = avf.Denoiser(den_path)
-                pcm = np.asarray(den_obj.denoise_offline(pcm).samples, dtype=np.float32)
+            with MANAGER._lock:
+                den_inst = MANAGER.denoiser if (use_loaded and MANAGER.denoiser is not None) else None
+            if den_inst is None:
+                den_path = MODELS_DIR / "gtcrn_streaming.safetensors"
+                if den_path.is_file():
+                    temp_den = avf.Denoiser(den_path)
+                    den_inst = temp_den
+            if den_inst is not None:
+                pcm = np.asarray(den_inst.denoise_offline(pcm).samples, dtype=np.float32)
 
+        vad_speech = None
         if use_vad:
-            vad_path = MODELS_DIR / "ggml-silero-v6.2.0.bin"
-            if vad_path.is_file():
-                vad_obj = avf.VAD(vad_path, threshold=vad_threshold)
+            with MANAGER._lock:
+                vad_inst = MANAGER.vad if (use_loaded and MANAGER.vad is not None) else None
+            if vad_inst is None:
+                vad_path = MODELS_DIR / "ggml-silero-v6.2.0.bin"
+                if vad_path.is_file():
+                    temp_vad = avf.VAD(vad_path, threshold=vad_threshold)
+                    vad_inst = temp_vad
+            if vad_inst is not None:
+                vad_inst.reset()
+                vad_speech = vad_inst.detect(pcm)
 
-        with avf.STT(
-            model=model,
-            language=language,
-            backend=backend,
-            device_index=device_index,
-            threads=threads,
-            beam_size=beam_size,
-            temperature=temperature,
-            initial_prompt=initial_prompt or None,
-            flash_attn=flash_attn,
-            translate=translate,
-            no_timestamps=no_timestamps,
-            suppress_blank=suppress_blank,
-        ) as stt:
-            t0 = time.perf_counter()
-            res = stt.transcribe(pcm)
-            wall_ms = (time.perf_counter() - t0) * 1000.0
-            vad_speech = vad_obj.detect(pcm) if vad_obj is not None else None
-            return {
-                "active_backend": stt.active_backend,
-                "orig_sample_rate": orig_sr,
-                "audio_sec": round(audio_sec, 3),
-                "wall_ms": round(wall_ms, 2),
-                "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
-                "detected_language": res.language,
-                "text": res.text.strip(),
-                "vad_speech": vad_speech,
-                "segments": [{"t0_ms": s.t0_ms, "t1_ms": s.t1_ms, "text": s.text} for s in res.segments],
-            }
+        with MANAGER._lock:
+            stt_inst = MANAGER.stt if (use_loaded and MANAGER.stt is not None) else None
+        if stt_inst is None:
+            path = _resolve_model("stt", model)
+            if path is None or not path.is_file():
+                raise HTTPException(status_code=404, detail=f"STT model not found: {model}")
+            t_ld = time.perf_counter()
+            temp_stt = avf.STT(
+                model=path,
+                language=language,
+                backend=backend,
+                device_index=device_index,
+                threads=threads,
+                beam_size=beam_size,
+                temperature=temperature,
+                initial_prompt=initial_prompt or None,
+                flash_attn=flash_attn,
+                translate=translate,
+                no_timestamps=no_timestamps,
+                suppress_blank=suppress_blank,
+            )
+            load_ms = round((time.perf_counter() - t_ld) * 1000.0, 2)
+            stt_inst = temp_stt
+
+        t0 = time.perf_counter()
+        res = stt_inst.transcribe(pcm)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        return {
+            "active_backend": stt_inst.active_backend,
+            "used_preloaded": temp_stt is None,
+            "load_ms": load_ms,
+            "orig_sample_rate": orig_sr,
+            "audio_sec": round(audio_sec, 3),
+            "wall_ms": round(wall_ms, 2),
+            "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
+            "detected_language": res.language,
+            "text": res.text.strip(),
+            "vad_speech": vad_speech,
+            "segments": [{"t0_ms": s.t0_ms, "t1_ms": s.t1_ms, "text": s.text} for s in res.segments],
+        }
     finally:
-        if den_obj is not None:
-            den_obj.close()
-        if vad_obj is not None:
-            vad_obj.close()
+        if temp_stt is not None:
+            temp_stt.close()
+        if temp_den is not None:
+            temp_den.close()
+        if temp_vad is not None:
+            temp_vad.close()
 
 
 @app.post("/api/denoise")
 async def api_denoise(
     file: UploadFile = File(...),
     add_noise_level: float = Form(0.0),
+    use_loaded: bool = Form(True),
 ) -> dict[str, Any]:
     raw = await file.read()
     pcm, _ = _decode_wav_16k(raw)
@@ -299,16 +735,27 @@ async def api_denoise(
         rms = float(np.sqrt(np.mean(pcm ** 2))) + 1e-6
         pcm = np.clip(pcm + rng.normal(0.0, rms * add_noise_level, size=pcm.shape).astype(np.float32), -1.0, 1.0)
 
-    den_path = MODELS_DIR / "gtcrn_streaming.safetensors"
-    if not den_path.is_file():
-        raise HTTPException(status_code=404, detail="gtcrn_streaming.safetensors not found in data/models/")
+    temp_den: avf.Denoiser | None = None
+    with MANAGER._lock:
+        den_inst = MANAGER.denoiser if (use_loaded and MANAGER.denoiser is not None) else None
+    if den_inst is None:
+        den_path = MODELS_DIR / "gtcrn_streaming.safetensors"
+        if not den_path.is_file():
+            raise HTTPException(status_code=404, detail="gtcrn_streaming.safetensors not found in data/models/")
+        temp_den = avf.Denoiser(den_path)
+        den_inst = temp_den
 
-    with avf.Denoiser(den_path) as den:
+    try:
         t0 = time.perf_counter()
-        out = np.asarray(den.denoise_offline(pcm).samples, dtype=np.float32)
+        out = np.asarray(den_inst.denoise_offline(pcm).samples, dtype=np.float32)
         wall_ms = (time.perf_counter() - t0) * 1000.0
+    finally:
+        if temp_den is not None:
+            temp_den.close()
+
     audio_sec = len(pcm) / 16000.0
     return {
+        "used_preloaded": temp_den is None,
         "audio_sec": round(audio_sec, 3),
         "wall_ms": round(wall_ms, 2),
         "rtf": round((wall_ms / 1000.0) / max(audio_sec, 1e-6), 4),
@@ -331,7 +778,6 @@ def api_barge_in_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
     if not (tts_path.is_file() and vad_path.is_file() and stt_path.is_file()):
         raise HTTPException(status_code=400, detail="Required models not found in data/models/")
 
-    # Synthesize a real spoken interruption clip ("Stop talking now please.")
     with avf.TTS(tts_path, language="en", backend="auto") as tts:
         inter_buf = tts.synthesize("Stop talking now please.")
         inter_pcm = np.asarray(inter_buf.samples, dtype=np.float32)
@@ -339,7 +785,6 @@ def api_barge_in_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
             with avf.Resampler(inter_buf.sample_rate, 16000, 1, 1, "sinc") as r:
                 inter_pcm = np.asarray(r.process(inter_pcm), dtype=np.float32)
 
-    # Short 64 ms synthetic cough/click blip (should NOT trigger sustained/stt_confirmed)
     t_blip = np.arange(1024, dtype=np.float32) / 16000.0
     blip_pcm = (0.35 * np.sin(2 * np.pi * 180 * t_blip) * np.exp(-t_blip * 25.0)).astype(np.float32)
     silence = np.zeros(160 * 50, dtype=np.float32)
@@ -382,14 +827,12 @@ def api_barge_in_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
 
             th = threading.Thread(target=_spk, daemon=True)
             th.start()
-            time.sleep(0.12)
+            time.sleep(0.05)
 
-            # 1) Feed brief 64 ms blip
             for off in range(0, len(blip_pcm) - 159, 160):
                 sess.push_capture_pcm(blip_pcm[off : off + 160])
             blip_interrupted = done.is_set()
 
-            # 2) Feed real speech interruption
             t_inter = time.perf_counter()
             pcm_full = np.concatenate([inter_pcm, silence])
             for off in range(0, len(pcm_full) - 159, 160):
@@ -423,15 +866,6 @@ def _call_optional_llm(url: str, user_text: str) -> str:
     with urllib.request.urlopen(req, timeout=15) as r:
         data = json.loads(r.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"].strip()
-
-
-def _resolve_model(kind: str, val: str | None) -> Path | None:
-    if not val or val == "none":
-        return None
-    if val == "auto":
-        return avf.ModelRegistry(MODELS_DIR).resolve(kind, "auto", download=False)
-    p = MODELS_DIR / val
-    return p if p.is_file() else Path(val)
 
 
 @app.websocket("/ws/duplex")
@@ -481,8 +915,9 @@ async def ws_duplex(ws: WebSocket) -> None:
                     session.close()
                     session = None
 
+                t_start = time.perf_counter()
                 cfg_d = data.get("config") or {}
-                duplex_mode = str(cfg_d.get("duplex_mode") or "echo")  # echo | simultaneous | stt_only | llm
+                duplex_mode = str(cfg_d.get("duplex_mode") or "echo")
                 llm_url = str(cfg_d.get("llm_url") or "").strip()
                 audio_io = bool(cfg_d.get("audio_io", True))
 
@@ -526,6 +961,8 @@ async def ws_duplex(ws: WebSocket) -> None:
                     c.audio_proc.agc2_fixed_gain_db = float(cfg_d.get("agc2_fixed_gain_db") or 0.0)
                     c.audio_proc.agc2_headroom_db = float(cfg_d.get("agc2_headroom_db") or 6.0)
                     c.audio_proc.agc2_max_gain_db = float(cfg_d.get("agc2_max_gain_db") or 30.0)
+                    c.audio_stream.capture_device_index = int(cfg_d.get("capture_device_index") if cfg_d.get("capture_device_index") is not None else -1)
+                    c.audio_stream.playback_device_index = int(cfg_d.get("playback_device_index") if cfg_d.get("playback_device_index") is not None else -1)
                     c.pre_roll_ms = int(cfg_d.get("pre_roll_ms") or 200)
 
                 session = avf.VoiceSession(
@@ -575,7 +1012,8 @@ async def ws_duplex(ws: WebSocket) -> None:
                 session.on_partial_transcript(_on_partial)
                 session.on_utterance(_on_utt)
                 session.start()
-                send_evt({"type": "status", "state": "running", "duplex_mode": duplex_mode, "audio_io": audio_io})
+                init_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                send_evt({"type": "status", "state": "running", "duplex_mode": duplex_mode, "audio_io": audio_io, "init_ms": init_ms})
 
             elif cmd == "speak" and session is not None:
                 threading.Thread(target=_speak_async, args=(str(data.get("text") or ""),), daemon=True).start()

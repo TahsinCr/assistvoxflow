@@ -1,4 +1,4 @@
-/** Minimal 16 kHz mono WAV encoder & browser mic recorder (zero external deps). */
+/** 16 kHz WAV encoder/decoder, selectable browser mic stream, and live streaming PCM player. */
 
 export function encodeWav16k(samples: Float32Array, sampleRate = 16000): Blob {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
@@ -44,17 +44,29 @@ export function downsampleTo16k(input: Float32Array, inputRate: number): Float32
   return out;
 }
 
+export async function listBrowserMicrophones(): Promise<Array<{ deviceId: string; label: string }>> {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  return devs
+    .filter((d) => d.kind === 'audioinput')
+    .map((d, idx) => ({ deviceId: d.deviceId, label: d.label || `Browser Mic #${idx + 1}` }));
+}
+
 export class BrowserMicStream {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private proc: ScriptProcessorNode | null = null;
   private chunks: Float32Array[] = [];
 
-  async start(onChunk16k?: (chunk: Float32Array, rms: number) => void): Promise<void> {
+  async start(onChunk16k?: (chunk: Float32Array, rms: number) => void, deviceId?: string): Promise<void> {
     this.chunks = [];
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    const audioConstraint: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    };
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
     this.ctx = new AudioContext();
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.proc = this.ctx.createScriptProcessor(2048, 1, 1);
@@ -89,5 +101,59 @@ export class BrowserMicStream {
     this.stream = null;
     this.ctx = null;
     return out;
+  }
+}
+
+export class LivePcmPlayer {
+  private ctx: AudioContext | null = null;
+  private nextTime = 0;
+  private collected: Float32Array[] = [];
+  public sampleRate = 44100;
+
+  reset(sampleRate = 44100): void {
+    this.stop();
+    this.sampleRate = sampleRate;
+    this.ctx = new AudioContext({ sampleRate });
+    this.nextTime = this.ctx.currentTime + 0.03;
+    this.collected = [];
+  }
+
+  enqueue(samples: Float32Array, sampleRate: number): void {
+    if (!this.ctx || this.ctx.sampleRate !== sampleRate) {
+      this.reset(sampleRate);
+    }
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    this.collected.push(new Float32Array(samples));
+    const buf = ctx.createBuffer(1, samples.length, sampleRate);
+    buf.getChannelData(0).set(samples);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const startAt = Math.max(ctx.currentTime + 0.01, this.nextTime);
+    src.start(startAt);
+    this.nextTime = startAt + buf.duration;
+  }
+
+  getCombinedWavBlob(): Blob | null {
+    if (this.collected.length === 0) return null;
+    const total = this.collected.reduce((a, b) => a + b.length, 0);
+    const out = new Float32Array(total);
+    let off = 0;
+    for (const c of this.collected) {
+      out.set(c, off);
+      off += c.length;
+    }
+    return encodeWav16k(out, this.sampleRate);
+  }
+
+  stop(): void {
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+    this.nextTime = 0;
   }
 }

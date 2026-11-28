@@ -1,20 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AudioWaveform,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
+  HardDrive,
   Mic,
   Play,
+  Power,
   Radio,
   Sliders,
   Square,
+  Trash2,
   Upload,
   Volume2,
   Zap,
 } from 'lucide-react';
-import { BrowserMicStream, encodeWav16k } from './audioUtils';
-import type { TabId, WorkbenchInfo } from './types';
+import {
+  BrowserMicStream,
+  LivePcmPlayer,
+  encodeWav16k,
+  listBrowserMicrophones,
+} from './audioUtils';
+import type { CatalogModel, TabId, WorkbenchInfo } from './types';
 
 function b64ToAudioUrl(b64: string): string {
   const bin = atob(b64);
@@ -23,16 +33,29 @@ function b64ToAudioUrl(b64: string): string {
   return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
 }
 
+interface LogEntry {
+  ts: string;
+  level: 'info' | 'ok' | 'warn' | 'err';
+  msg: string;
+}
+
 export default function App() {
   const [info, setInfo] = useState<WorkbenchInfo | null>(null);
   const [tab, setTab] = useState<TabId>('stt');
-  const [statusMsg, setStatusMsg] = useState<string>('Ready');
+  const [logCollapsed, setLogCollapsed] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
 
   // Shared hardware & language
   const [backend, setBackend] = useState('auto');
   const [deviceIndex, setDeviceIndex] = useState(-1);
   const [threads, setThreads] = useState(0);
   const [language, setLanguage] = useState('auto');
+
+  // Browser mic selection
+  const [browserMics, setBrowserMics] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [nativeCapIdx, setNativeCapIdx] = useState(-1);
+  const [nativePlayIdx, setNativePlayIdx] = useState(-1);
 
   // STT params
   const [sttModel, setSttModel] = useState('auto');
@@ -50,7 +73,7 @@ export default function App() {
   const [alignAttTail, setAlignAttTail] = useState(0);
 
   // STT state
-  const [sttLiveMode, setSttLiveMode] = useState(false);
+  const [sttMode, setSttMode] = useState<'normal' | 'live_mic' | 'live_file'>('normal');
   const [sttRecording, setSttRecording] = useState(false);
   const [sttFile, setSttFile] = useState<File | null>(null);
   const [sttBusy, setSttBusy] = useState(false);
@@ -58,9 +81,11 @@ export default function App() {
   const [sttLivePartial, setSttLivePartial] = useState('');
   const [sttLiveFinal, setSttLiveFinal] = useState<string[]>([]);
 
-  // TTS params
+  // TTS params & state
   const [ttsModel, setTtsModel] = useState('auto');
-  const [ttsText, setTtsText] = useState('Merhaba, ben AssistVoxFlow. Gerçek zamanlı, çevrimdışı sesli asistan altyapısı.');
+  const [ttsText, setTtsText] = useState(
+    'Merhaba, ben AssistVoxFlow. Gerçek zamanlı, çevrimdışı sesli asistan altyapısıyım.',
+  );
   const [ttsLang, setTtsLang] = useState('tr');
   const [ttsVoice, setTtsVoice] = useState('');
   const [ttsSteps, setTtsSteps] = useState(0);
@@ -68,12 +93,12 @@ export default function App() {
   const [ttsSeed, setTtsSeed] = useState(42);
   const [ttsChunkTokens, setTtsChunkTokens] = useState(300);
   const [ttsPrewarm, setTtsPrewarm] = useState(true);
-  const [ttsStreaming, setTtsStreaming] = useState(false);
+  const [ttsMode, setTtsMode] = useState<'normal' | 'live_stream'>('live_stream');
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsRes, setTtsRes] = useState<any>(null);
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
 
-  // Denoise & VAD params
+  // Denoise & VAD
   const [denFile, setDenFile] = useState<File | null>(null);
   const [addNoise, setAddNoise] = useState(0.35);
   const [denBusy, setDenBusy] = useState(false);
@@ -81,7 +106,6 @@ export default function App() {
   const [denInUrl, setDenInUrl] = useState<string | null>(null);
   const [denOutUrl, setDenOutUrl] = useState<string | null>(null);
 
-  // VAD / AudioProc / Duplex params
   const [vadThreshold, setVadThreshold] = useState(0.5);
   const [minSpeechMs, setMinSpeechMs] = useState(250);
   const [minSilenceMs, setMinSilenceMs] = useState(100);
@@ -110,35 +134,148 @@ export default function App() {
   const [ttsActive, setTtsActive] = useState(false);
   const [micRms, setMicRms] = useState(0);
   const [duplexSpeakText, setDuplexSpeakText] = useState(
-    'Hello, I am speaking continuously via Supertonic 3 so you can test acoustic echo cancellation and barge-in interruption strategies.',
+    'Hello, I am speaking continuously via Supertonic 3 so you can test echo cancellation and barge-in interruption strategies.',
   );
-  const [duplexEvents, setDuplexEvents] = useState<string[]>([]);
   const [bargeBenchBusy, setBargeBenchBusy] = useState(false);
   const [bargeBenchRows, setBargeBenchRows] = useState<any[]>([]);
+  const [modelBusy, setModelBusy] = useState<string | null>(null);
 
   const micRef = useRef<BrowserMicStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const ttsWsRef = useRef<WebSocket | null>(null);
+  const livePlayerRef = useRef<LivePcmPlayer | null>(null);
 
-  useEffect(() => {
-    fetch('/api/info')
-      .then((r) => r.json())
-      .then((d: WorkbenchInfo) => {
-        setInfo(d);
-        if (d.models.stt.length > 0) setSttModel(d.models.stt[0].filename);
-        if (d.models.tts.length > 0) setTtsModel(d.models.tts[0].filename);
-      })
-      .catch((e) => setStatusMsg(`Backend error: ${e}`));
+  const addLog = useCallback((msg: string, level: LogEntry['level'] = 'info') => {
+    const ts = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    setLogs((prev) => [{ ts, level, msg }, ...prev.slice(0, 199)]);
   }, []);
 
-  const pushLog = (line: string) => {
-    const ts = new Date().toLocaleTimeString('en-GB', { hour12: false });
-    setDuplexEvents((prev) => [`[${ts}] ${line}`, ...prev.slice(0, 120)]);
+  const refreshInfo = useCallback(async () => {
+    const r = await fetch('/api/info');
+    const d: WorkbenchInfo = await r.json();
+    setInfo(d);
+    return d;
+  }, []);
+
+  useEffect(() => {
+    refreshInfo()
+      .then((d) => {
+        if (d.models.stt.length > 0 && sttModel === 'auto') setSttModel(d.models.stt[0].filename);
+        if (d.models.tts.length > 0 && ttsModel === 'auto') setTtsModel(d.models.tts[0].filename);
+        addLog(`Connected: ${d.compute_devices.map((x) => x.name).join(', ')}`, 'ok');
+      })
+      .catch((e) => addLog(`Backend connection error: ${e}`, 'err'));
+    listBrowserMicrophones().then(setBrowserMics).catch(() => {});
+  }, [addLog, refreshInfo]);
+
+  // Poll catalog while any download is active
+  useEffect(() => {
+    const downloading = info?.catalog.some((m) => m.download_state?.status === 'downloading');
+    if (!downloading) return;
+    const id = setInterval(() => {
+      void refreshInfo();
+    }, 1500);
+    return () => clearInterval(id);
+  }, [info, refreshInfo]);
+
+  // --- Model Load / Unload / Download / Delete ---
+  const loadModel = async (kind: 'stt' | 'tts' | 'vad' | 'denoiser', overrideFilename?: string) => {
+    setModelBusy(kind);
+    addLog(`Loading ${kind.toUpperCase()} model...`);
+    try {
+      const body: Record<string, unknown> = { kind, backend, device_index: deviceIndex, threads };
+      if (kind === 'stt') {
+        Object.assign(body, {
+          model: overrideFilename || sttModel,
+          language,
+          beam_size: beamSize,
+          temperature,
+          initial_prompt: initialPrompt,
+          flash_attn: flashAttn,
+          translate,
+          no_timestamps: noTimestamps,
+          suppress_blank: suppressBlank,
+        });
+      } else if (kind === 'tts') {
+        Object.assign(body, {
+          model: overrideFilename || ttsModel,
+          language: ttsLang,
+          voice: ttsVoice,
+          steps: ttsSteps,
+          speed: ttsSpeed,
+          seed: ttsSeed,
+          stream_chunk_tokens: ttsChunkTokens,
+          prewarm: ttsPrewarm,
+        });
+      } else if (kind === 'vad') {
+        Object.assign(body, {
+          model: overrideFilename || 'auto',
+          threshold: vadThreshold,
+          min_speech_ms: minSpeechMs,
+          min_silence_ms: minSilenceMs,
+          speech_pad_ms: speechPadMs,
+        });
+      } else {
+        Object.assign(body, { model: overrideFilename || 'auto' });
+      }
+      const r = await fetch('/api/models/load', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || 'Load failed');
+      await refreshInfo();
+      addLog(`LOADED ${kind.toUpperCase()}: ${d.meta.filename} -> ${d.meta.active_backend} (${d.meta.load_ms} ms)`, 'ok');
+    } catch (e: any) {
+      addLog(`Load ${kind} error: ${e.message}`, 'err');
+    } finally {
+      setModelBusy(null);
+    }
   };
 
-  // --- Normal STT ---
+  const unloadModel = async (kind: 'stt' | 'tts' | 'vad' | 'denoiser') => {
+    setModelBusy(kind);
+    try {
+      const r = await fetch('/api/models/unload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      if (!r.ok) throw new Error('Unload failed');
+      await refreshInfo();
+      addLog(`UNLOADED ${kind.toUpperCase()} from memory`, 'warn');
+    } catch (e: any) {
+      addLog(`Unload ${kind} error: ${e.message}`, 'err');
+    } finally {
+      setModelBusy(null);
+    }
+  };
+
+  const downloadModel = async (m: CatalogModel) => {
+    addLog(`Downloading ${m.filename}...`);
+    await fetch('/api/models/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: m.filename }),
+    });
+    await refreshInfo();
+  };
+
+  const deleteModel = async (m: CatalogModel) => {
+    await fetch('/api/models/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: m.filename }),
+    });
+    addLog(`Deleted ${m.filename}`, 'warn');
+    await refreshInfo();
+  };
+
+  // --- STT Normal & Live ---
   const runNormalStt = async (blobOrFile: Blob | File, filename = 'recording.wav') => {
     setSttBusy(true);
-    setStatusMsg('Transcribing...');
+    addLog(`STT transcribe started (${filename})...`);
     try {
       const fd = new FormData();
       fd.append('file', blobOrFile, filename);
@@ -161,34 +298,35 @@ export default function App() {
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'STT failed');
       setSttRes(data);
-      setStatusMsg(`STT done in ${data.wall_ms} ms (RTF ${data.rtf})`);
+      addLog(
+        `STT done (${data.used_preloaded ? 'warm' : `cold +${data.load_ms}ms`}): ${data.wall_ms} ms | RTF ${data.rtf} | ${data.active_backend}`,
+        'ok',
+      );
     } catch (e: any) {
-      setStatusMsg(`Error: ${e.message}`);
+      addLog(`STT error: ${e.message}`, 'err');
     } finally {
       setSttBusy(false);
     }
   };
 
-  const toggleSttRecord = async () => {
+  const toggleSttMic = async () => {
     if (sttRecording) {
       setSttRecording(false);
-      if (sttLiveMode) {
+      setMicRms(0);
+      if (sttMode === 'live_mic') {
         micRef.current?.stop();
         wsRef.current?.send(JSON.stringify({ cmd: 'stop' }));
         wsRef.current?.close();
         wsRef.current = null;
-        setStatusMsg('Live STT stopped');
+        addLog('Live STT mic stream stopped', 'warn');
       } else {
         const pcm = micRef.current?.stop() ?? new Float32Array(0);
-        setMicRms(0);
-        if (pcm.length > 0) {
-          await runNormalStt(encodeWav16k(pcm, 16000), 'mic_capture.wav');
-        }
+        if (pcm.length > 0) await runNormalStt(encodeWav16k(pcm, 16000), 'mic_capture.wav');
       }
       return;
     }
 
-    if (sttLiveMode) {
+    if (sttMode === 'live_mic') {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/ws/duplex`);
       wsRef.current = ws;
@@ -218,10 +356,16 @@ export default function App() {
       };
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'partial') setSttLivePartial(msg.text || '');
-        else if (msg.type === 'utterance') {
+        if (msg.type === 'status' && msg.state === 'running') {
+          addLog(`Live STT session ready in ${msg.init_ms} ms`, 'ok');
+        } else if (msg.type === 'partial') {
+          setSttLivePartial(msg.text || '');
+        } else if (msg.type === 'utterance') {
           setSttLivePartial('');
-          if (msg.text) setSttLiveFinal((prev) => [...prev, msg.text]);
+          if (msg.text) {
+            setSttLiveFinal((prev) => [...prev, msg.text]);
+            addLog(`STT Final (${msg.language}): "${msg.text}"`, 'ok');
+          }
         } else if (msg.type === 'speech_state') {
           setIsSpeaking(!!msg.speaking);
         }
@@ -231,60 +375,126 @@ export default function App() {
       await mic.start((chunk, rms) => {
         setMicRms(rms);
         if (ws.readyState === WebSocket.OPEN) ws.send(chunk.buffer);
-      });
+      }, selectedMicId || undefined);
       setSttRecording(true);
-      setStatusMsg('Live STT streaming...');
+      addLog('Live STT mic streaming started...');
     } else {
       const mic = new BrowserMicStream();
       micRef.current = mic;
-      await mic.start((_c, rms) => setMicRms(rms));
+      await mic.start((_c, rms) => setMicRms(rms), selectedMicId || undefined);
       setSttRecording(true);
-      setStatusMsg('Recording (Normal STT)...');
+      addLog('Recording normal mic sample...');
     }
   };
 
-  // --- TTS ---
+  // --- TTS Normal & Live Streaming Audio Playback ---
   const runTts = async () => {
-    setTtsBusy(true);
-    setStatusMsg('Synthesizing TTS...');
-    try {
-      const r = await fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: ttsModel,
-          text: ttsText,
-          language: ttsLang,
-          voice: ttsVoice,
-          steps: ttsSteps,
-          speed: ttsSpeed,
-          seed: ttsSeed,
-          stream_chunk_tokens: ttsChunkTokens,
-          prewarm: ttsPrewarm,
-          backend,
-          device_index: deviceIndex,
-          threads,
-          streaming_mode: ttsStreaming,
-        }),
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.detail || 'TTS failed');
-      setTtsRes(data);
-      if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
-      setTtsAudioUrl(b64ToAudioUrl(data.wav_base64));
-      setStatusMsg(`TTS ready in ${data.wall_ms} ms (RTF ${data.rtf})`);
-    } catch (e: any) {
-      setStatusMsg(`Error: ${e.message}`);
-    } finally {
-      setTtsBusy(false);
+    if (!ttsText.trim()) return;
+    if (ttsMode === 'normal') {
+      setTtsBusy(true);
+      addLog(`TTS normal synthesize (${ttsLang}, steps=${ttsSteps || 'auto'})...`);
+      try {
+        const r = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: ttsModel,
+            text: ttsText,
+            language: ttsLang,
+            voice: ttsVoice,
+            steps: ttsSteps,
+            speed: ttsSpeed,
+            seed: ttsSeed,
+            stream_chunk_tokens: ttsChunkTokens,
+            prewarm: ttsPrewarm,
+            backend,
+            device_index: deviceIndex,
+            threads,
+            streaming_mode: false,
+          }),
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || 'TTS failed');
+        setTtsRes(data);
+        if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
+        setTtsAudioUrl(b64ToAudioUrl(data.wav_base64));
+        addLog(
+          `TTS done (${data.used_preloaded ? 'warm' : `cold +${data.load_ms}ms`}): ${data.wall_ms} ms | audio=${data.audio_sec}s | RTF=${data.rtf}`,
+          'ok',
+        );
+      } catch (e: any) {
+        addLog(`TTS error: ${e.message}`, 'err');
+      } finally {
+        setTtsBusy(false);
+      }
+      return;
     }
+
+    // Live Streaming TTS over WebSocket -> real-time WebAudio chunk playback!
+    setTtsBusy(true);
+    setTtsRes(null);
+    addLog(`TTS Live Stream started (${ttsLang}, chunk_tokens=${ttsChunkTokens})...`);
+    const player = new LivePcmPlayer();
+    livePlayerRef.current = player;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws/tts-live`);
+    ttsWsRef.current = ws;
+
+    let lastMetaSr = 44100;
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      ws.send(JSON.stringify({
+        cmd: 'speak',
+        model: ttsModel,
+        text: ttsText,
+        language: ttsLang,
+        voice: ttsVoice,
+        steps: ttsSteps,
+        speed: ttsSpeed,
+        seed: ttsSeed,
+        stream_chunk_tokens: ttsChunkTokens,
+        prewarm: ttsPrewarm,
+        backend,
+        device_index: deviceIndex,
+        threads,
+      }));
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'chunk_meta') {
+          lastMetaSr = msg.sample_rate;
+          addLog(`TTS chunk #${msg.index} arrived at ${msg.elapsed_ms} ms (${msg.n_samples} samples)`);
+        } else if (msg.type === 'done') {
+          setTtsRes(msg);
+          const blob = player.getCombinedWavBlob();
+          if (blob) {
+            if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
+            setTtsAudioUrl(URL.createObjectURL(blob));
+          }
+          addLog(
+            `TTS Live Stream done (${msg.used_preloaded ? 'warm' : `cold +${msg.load_ms}ms`}): TTFA=${msg.ttfa_ms} ms | total=${msg.wall_ms} ms | RTF=${msg.rtf}`,
+            'ok',
+          );
+          setTtsBusy(false);
+          ws.close();
+        } else if (msg.type === 'error') {
+          addLog(`TTS stream error: ${msg.message}`, 'err');
+          setTtsBusy(false);
+          ws.close();
+        }
+      } else {
+        const samples = new Float32Array(ev.data as ArrayBuffer);
+        player.enqueue(samples, lastMetaSr);
+      }
+    };
   };
 
   // --- Denoise ---
   const runDenoise = async () => {
     if (!denFile) return;
     setDenBusy(true);
-    setStatusMsg('Running GTCRN Denoiser...');
+    addLog(`GTCRN Denoise running (noise=${addNoise.toFixed(2)})...`);
     try {
       const fd = new FormData();
       fd.append('file', denFile);
@@ -297,9 +507,9 @@ export default function App() {
       if (denOutUrl) URL.revokeObjectURL(denOutUrl);
       setDenInUrl(b64ToAudioUrl(data.input_wav_base64));
       setDenOutUrl(b64ToAudioUrl(data.denoised_wav_base64));
-      setStatusMsg(`GTCRN finished in ${data.wall_ms} ms (RTF ${data.rtf})`);
+      addLog(`GTCRN done (${data.used_preloaded ? 'warm' : 'cold'}): ${data.wall_ms} ms | RTF=${data.rtf}`, 'ok');
     } catch (e: any) {
-      setStatusMsg(`Error: ${e.message}`);
+      addLog(`GTCRN error: ${e.message}`, 'err');
     } finally {
       setDenBusy(false);
     }
@@ -310,7 +520,6 @@ export default function App() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws/duplex`);
     wsRef.current = ws;
-    setDuplexEvents([]);
     setSttLivePartial('');
     setSttLiveFinal([]);
 
@@ -321,6 +530,8 @@ export default function App() {
           duplex_mode: duplexMode,
           llm_url: llmUrl,
           audio_io: audioSource === 'native',
+          capture_device_index: nativeCapIdx,
+          playback_device_index: nativePlayIdx,
           stt_model: sttModel,
           tts_model: ttsModel,
           language,
@@ -365,38 +576,38 @@ export default function App() {
         await mic.start((chunk, rms) => {
           setMicRms(rms);
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk.buffer);
-        });
+        }, selectedMicId || undefined);
       }
       setDuplexRunning(true);
-      setStatusMsg(`Duplex session running (${duplexMode} / ${audioSource})`);
-      pushLog(`START mode=${duplexMode} audio=${audioSource} barge_in=${bargeStrategy}`);
     };
 
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
-      if (msg.type === 'speech_state') {
+      if (msg.type === 'status' && msg.state === 'running') {
+        addLog(`Duplex started (${msg.duplex_mode}/${audioSource}, init=${msg.init_ms} ms, barge=${bargeStrategy})`, 'ok');
+      } else if (msg.type === 'speech_state') {
         setIsSpeaking(!!msg.speaking);
-        pushLog(`VAD speaking=${msg.speaking} tts_active=${msg.tts_active}`);
+        addLog(`VAD speaking=${msg.speaking} tts_active=${msg.tts_active}`);
       } else if (msg.type === 'partial') {
         setSttLivePartial(msg.text || '');
       } else if (msg.type === 'utterance') {
         setSttLivePartial('');
         if (msg.text) {
           setSttLiveFinal((prev) => [...prev, msg.text]);
-          pushLog(`UTTERANCE (${msg.language}): "${msg.text}"`);
+          addLog(`UTTERANCE (${msg.language}): "${msg.text}"`, 'ok');
         }
       } else if (msg.type === 'tts_start') {
         setTtsActive(true);
-        pushLog(`TTS_START: "${msg.text}"`);
+        addLog(`TTS_START: "${msg.text}"`);
       } else if (msg.type === 'tts_end') {
         setTtsActive(false);
-        pushLog(`TTS_END (${msg.wall_ms} ms)`);
+        addLog(`TTS_END (${msg.wall_ms} ms)`, 'ok');
       } else if (msg.type === 'barge_in') {
-        pushLog(`BARGE_IN (${msg.source})`);
+        addLog(`BARGE_IN (${msg.source})`, 'warn');
       } else if (msg.type === 'llm_reply') {
-        pushLog(`LLM_REPLY: "${msg.text}"`);
+        addLog(`LLM_REPLY: "${msg.text}"`, 'ok');
       } else if (msg.type === 'error') {
-        pushLog(`ERROR: ${msg.message}`);
+        addLog(`ERROR: ${msg.message}`, 'err');
       }
     };
   };
@@ -412,12 +623,12 @@ export default function App() {
     setDuplexRunning(false);
     setIsSpeaking(false);
     setTtsActive(false);
-    setStatusMsg('Duplex session stopped');
+    addLog('Duplex session stopped', 'warn');
   };
 
   const runBargeBench = async () => {
     setBargeBenchBusy(true);
-    setStatusMsg('Running deterministic A/B barge-in strategy benchmark...');
+    addLog('Running 4-strategy Barge-in A/B benchmark...');
     try {
       const r = await fetch('/api/barge-in-benchmark', {
         method: 'POST',
@@ -431,12 +642,39 @@ export default function App() {
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || 'Benchmark failed');
       setBargeBenchRows(data.strategies || []);
-      setStatusMsg('Barge-in strategy A/B benchmark finished');
+      addLog('Barge-in A/B benchmark completed', 'ok');
     } catch (e: any) {
-      setStatusMsg(`Error: ${e.message}`);
+      addLog(`Benchmark error: ${e.message}`, 'err');
     } finally {
       setBargeBenchBusy(false);
     }
+  };
+
+  const renderLoadBar = (kind: 'stt' | 'tts' | 'vad' | 'denoiser') => {
+    const loaded = info?.loaded_models?.[kind];
+    return (
+      <div className="section" style={{ borderColor: loaded ? 'rgba(59,130,246,0.45)' : undefined }}>
+        <div className="section-hdr">
+          <span><Power size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{kind.toUpperCase()} Memory State</span>
+          <span style={{ color: loaded ? 'var(--ok)' : 'var(--muted)' }}>
+            {loaded ? `LOADED (${loaded.load_ms} ms)` : 'UNLOADED'}
+          </span>
+        </div>
+        {loaded && (
+          <div style={{ fontFamily: 'var(--mono)', fontSize: 11, color: '#a1a1aa', marginBottom: 8 }}>
+            {loaded.filename} · {loaded.active_backend}
+          </div>
+        )}
+        <div className="row-2">
+          <button className="btn sm primary" disabled={modelBusy === kind} onClick={() => loadModel(kind)}>
+            {modelBusy === kind ? 'Loading...' : loaded ? 'Reload' : 'Load Model'}
+          </button>
+          <button className="btn sm danger" disabled={!loaded || modelBusy === kind} onClick={() => unloadModel(kind)}>
+            Unload
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -461,9 +699,17 @@ export default function App() {
           <button className={`tab-btn ${tab === 'duplex' ? 'active' : ''}`} onClick={() => setTab('duplex')}>
             <Radio size={14} /> Duplex &amp; Barge-in
           </button>
+          <button className={`tab-btn ${tab === 'models' ? 'active' : ''}`} onClick={() => setTab('models')}>
+            <HardDrive size={14} /> Models ({info?.catalog.filter((m) => m.downloaded).length ?? 0}/{info?.catalog.length ?? 0})
+          </button>
         </nav>
 
         <div className="hw-strip">
+          {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) =>
+            info?.loaded_models?.[k] ? (
+              <span key={k} className="chip loaded">{k.toUpperCase()}: ON</span>
+            ) : null,
+          )}
           {info?.compute_devices.map((d) => (
             <span key={d.index} className={`chip ${d.type === 'gpu' ? 'gpu' : ''}`}>
               {d.name} ({d.type})
@@ -472,513 +718,649 @@ export default function App() {
         </div>
       </header>
 
-      <div className="workspace">
-        {/* LEFT INSPECTOR */}
-        <aside className="inspector">
-          <div className="section">
-            <div className="section-hdr">
-              <span><Cpu size={12} style={{ verticalAlign: -2, marginRight: 5 }} />Compute &amp; Backend</span>
-            </div>
-            <div className="row-2">
-              <div className="field">
-                <label>Backend</label>
-                <select value={backend} onChange={(e) => setBackend(e.target.value)}>
-                  {(info?.options.backends || ['auto', 'vulkan', 'gpu', 'cpu']).map((b) => (
-                    <option key={b} value={b}>{b}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label>Language</label>
-                <select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                  {(info?.options.languages || ['auto', 'tr', 'en']).map((l) => (
-                    <option key={l} value={l}>{l}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="row-2">
-              <div className="field">
-                <label>Device Index</label>
-                <input type="number" value={deviceIndex} onChange={(e) => setDeviceIndex(Number(e.target.value))} />
-              </div>
-              <div className="field">
-                <label>Threads (0=auto)</label>
-                <input type="number" min={0} max={64} value={threads} onChange={(e) => setThreads(Number(e.target.value))} />
-              </div>
-            </div>
-          </div>
-
-          {(tab === 'stt' || tab === 'duplex') && (
-            <div className="section">
-              <div className="section-hdr">
-                <span><Sliders size={12} style={{ verticalAlign: -2, marginRight: 5 }} />Whisper STT Tuning</span>
-              </div>
-              <div className="field">
-                <label>Model</label>
-                <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
-                  <option value="auto">auto (policy)</option>
-                  {info?.models.stt.map((m) => (
-                    <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
-                  ))}
-                </select>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Stream Mode</label>
-                  <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
-                    {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Beam Size (0=greedy)</label>
-                  <input type="number" min={0} max={10} value={beamSize} onChange={(e) => setBeamSize(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
-                  <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Step ms (0=auto)</label>
-                  <input type="number" min={0} step={50} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="field">
-                <label>Initial Prompt (Vocab hint)</label>
-                <input type="text" placeholder="Optional domain terms..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
-              </div>
-              <div className="field">
-                <label>AlignAtt Tail Frames (0=auto)</label>
-                <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
-              </div>
-              <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
-              <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
-              <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
-              <div className="check-row"><span>No Timestamps (faster)</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
-            </div>
-          )}
-
-          {(tab === 'tts' || tab === 'duplex') && (
-            <div className="section">
-              <div className="section-hdr">
-                <span><Volume2 size={12} style={{ verticalAlign: -2, marginRight: 5 }} />Supertonic 3 TTS Quality</span>
-              </div>
-              <div className="field">
-                <label>Model</label>
-                <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
-                  <option value="auto">auto (policy)</option>
-                  {info?.models.tts.map((m) => (
-                    <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
-                  ))}
-                </select>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>TTS Language</label>
-                  <select value={ttsLang} onChange={(e) => setTtsLang(e.target.value)}>
-                    <option value="tr">tr</option>
-                    <option value="en">en</option>
-                    <option value="de">de</option>
-                    <option value="fr">fr</option>
-                    <option value="es">es</option>
-                    <option value="ja">ja</option>
-                    <option value="ko">ko</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Voice</label>
-                  <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
-                    {(info?.options.tts_voices || ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5']).map((v) => (
-                      <option key={v} value={v}>{v || 'default'}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Diffusion Steps (0=default)</label>
-                  <input type="number" min={0} max={32} value={ttsSteps} onChange={(e) => setTtsSteps(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Speed (0=default) <span className="val">{ttsSpeed.toFixed(2)}</span></label>
-                  <input type="range" min={0} max={2} step={0.05} value={ttsSpeed} onChange={(e) => setTtsSpeed(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Seed</label>
-                  <input type="number" value={ttsSeed} onChange={(e) => setTtsSeed(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Chunk Tokens</label>
-                  <input type="number" min={0} step={50} value={ttsChunkTokens} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
-            </div>
-          )}
-
-          {(tab === 'denoise' || tab === 'duplex') && (
-            <div className="section">
-              <div className="section-hdr">
-                <span><Activity size={12} style={{ verticalAlign: -2, marginRight: 5 }} />VAD, GTCRN &amp; WebRTC AP</span>
-              </div>
-              <div className="field">
-                <label>VAD Threshold <span className="val">{vadThreshold.toFixed(2)}</span></label>
-                <input type="range" min={0.1} max={0.95} step={0.05} value={vadThreshold} onChange={(e) => setVadThreshold(Number(e.target.value))} />
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>End Silence (ms)</label>
-                  <input type="number" min={100} step={50} value={endSilenceMs} onChange={(e) => setEndSilenceMs(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Pre-roll (ms)</label>
-                  <input type="number" min={0} step={50} value={preRollMs} onChange={(e) => setPreRollMs(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Min Speech (ms)</label>
-                  <input type="number" min={50} step={25} value={minSpeechMs} onChange={(e) => setMinSpeechMs(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Min Silence (ms)</label>
-                  <input type="number" min={25} step={25} value={minSilenceMs} onChange={(e) => setMinSilenceMs(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="field">
-                <label>GTCRN Denoise Mode</label>
-                <select value={denoiseMode} onChange={(e) => setDenoiseMode(e.target.value)}>
-                  {(info?.options.denoise_modes || ['off', 'vad_only', 'stt_only', 'full']).map((m) => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="check-row"><span>WebRTC AEC3 (Echo Cancel)</span><input type="checkbox" checked={aec3} onChange={(e) => setAec3(e.target.checked)} /></div>
-              <div className="check-row"><span>WebRTC AGC2 (Gain Control)</span><input type="checkbox" checked={agc2} onChange={(e) => setAgc2(e.target.checked)} /></div>
-              <div className="check-row"><span>High-Pass Filter (&lt;80Hz)</span><input type="checkbox" checked={hpf} onChange={(e) => setHpf(e.target.checked)} /></div>
-              <div className="row-2" style={{ marginTop: 6 }}>
-                <div className="field">
-                  <label>Stream Delay (ms)</label>
-                  <input type="number" min={0} step={10} value={streamDelayMs} onChange={(e) => setStreamDelayMs(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>AGC2 Fixed dB</label>
-                  <input type="number" min={0} step={1} value={agc2FixedGain} onChange={(e) => setAgc2FixedGain(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="row-2">
-                <div className="field">
-                  <label>Headroom (dB)</label>
-                  <input type="number" min={0} step={1} value={agc2Headroom} onChange={(e) => setAgc2Headroom(Number(e.target.value))} />
-                </div>
-                <div className="field">
-                  <label>Max Gain (dB)</label>
-                  <input type="number" min={0} step={2} value={agc2MaxGain} onChange={(e) => setAgc2MaxGain(Number(e.target.value))} />
-                </div>
-              </div>
-              <div className="field" style={{ marginTop: 6 }}>
-                <label>Speech Pad (ms)</label>
-                <input type="number" min={0} step={10} value={speechPadMs} onChange={(e) => setSpeechPadMs(Number(e.target.value))} />
-              </div>
-            </div>
-          )}
-        </aside>
-
-        {/* MAIN STAGE */}
-        <main className="stage">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontFamily: 'var(--mono)', fontSize: 11.5, color: 'var(--muted)' }}>
-              STATUS: <span style={{ color: 'var(--text)' }}>{statusMsg}</span>
-            </span>
-            <span className={`vad-pill ${isSpeaking ? 'speaking' : ttsActive ? 'tts' : ''}`}>
-              {isSpeaking ? 'VAD: SPEECH' : ttsActive ? 'TTS: SPEAKING' : 'IDLE'}
-              {micRms > 0 && ` | RMS ${micRms.toFixed(3)}`}
-            </span>
-          </div>
-
-          {tab === 'stt' && (
-            <>
-              <div className="panel">
-                <div className="panel-title">
-                  <span>Speech-to-Text (Normal &amp; Live Streaming)</span>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 400 }}>
-                    <input type="checkbox" checked={sttLiveMode} onChange={(e) => setSttLiveMode(e.target.checked)} disabled={sttRecording} />
-                    Live Streaming Mode
-                  </label>
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  <button className={`btn ${sttRecording ? 'danger' : 'primary'}`} onClick={toggleSttRecord} disabled={sttBusy}>
-                    {sttRecording ? <><Square size={13} /> Stop Mic</> : <><Mic size={13} /> {sttLiveMode ? 'Start Live Mic' : 'Record Mic (Normal)'}</>}
-                  </button>
-                  <label className="btn" style={{ cursor: 'pointer' }}>
-                    <Upload size={13} /> {sttFile ? sttFile.name : 'Choose WAV File'}
-                    <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setSttFile(e.target.files?.[0] || null)} />
-                  </label>
-                  <button className="btn ok" disabled={!sttFile || sttBusy || sttRecording} onClick={() => sttFile && runNormalStt(sttFile, sttFile.name)}>
-                    <Play size={13} /> Transcribe File
-                  </button>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#a1a1aa' }}>
-                    <input type="checkbox" checked={sttUseVad} onChange={(e) => setSttUseVad(e.target.checked)} /> Silero VAD
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#a1a1aa' }}>
-                    <input type="checkbox" checked={sttDenoise} onChange={(e) => setSttDenoise(e.target.checked)} /> GTCRN Denoise
-                  </label>
-                </div>
-              </div>
-
-              {sttRes && !sttLiveMode && (
-                <div className="metrics-grid">
-                  <div className="metric-card"><div className="k">Backend</div><div className="v" style={{ fontSize: 12 }}>{sttRes.active_backend}</div></div>
-                  <div className="metric-card"><div className="k">Audio</div><div className="v">{sttRes.audio_sec} s</div></div>
-                  <div className="metric-card"><div className="k">Latency</div><div className="v">{sttRes.wall_ms} ms</div></div>
-                  <div className="metric-card"><div className="k">RTF</div><div className="v">{sttRes.rtf}</div></div>
-                  <div className="metric-card"><div className="k">Language</div><div className="v">{sttRes.detected_language}</div></div>
-                </div>
+      <div className="main-body">
+        <div className={`workspace ${tab === 'models' ? 'full-width' : ''}`}>
+          {/* LEFT INSPECTOR (hidden on full-width Models tab) */}
+          {tab !== 'models' && (
+            <aside className="inspector">
+              {tab === 'stt' && renderLoadBar('stt')}
+              {tab === 'tts' && renderLoadBar('tts')}
+              {tab === 'denoise' && (
+                <>
+                  {renderLoadBar('denoiser')}
+                  {renderLoadBar('vad')}
+                </>
               )}
 
-              <div className="panel">
-                <div className="panel-title"><span>Transcript Output</span></div>
-                <div className="transcript-box">
-                  {sttLiveMode ? (
-                    <>
-                      {sttLiveFinal.map((line, i) => <div key={i}>{line}</div>)}
-                      {sttLivePartial && <div className="partial-line">{sttLivePartial}</div>}
-                      {sttLiveFinal.length === 0 && !sttLivePartial && <span style={{ color: 'var(--muted)' }}>Start Live Mic to see partial and final transcripts...</span>}
-                    </>
-                  ) : (
-                    sttRes?.text || <span style={{ color: 'var(--muted)' }}>Record audio or upload a WAV file to transcribe.</span>
-                  )}
+              <div className="section">
+                <div className="section-hdr">
+                  <span><Cpu size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Compute &amp; Backend</span>
                 </div>
-              </div>
-            </>
-          )}
-
-          {tab === 'tts' && (
-            <>
-              <div className="panel">
-                <div className="panel-title">
-                  <span>Supertonic 3 Text-to-Speech</span>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 400 }}>
-                    <input type="checkbox" checked={ttsStreaming} onChange={(e) => setTtsStreaming(e.target.checked)} />
-                    Chunked Stream Mode (TTFA)
-                  </label>
-                </div>
-                <textarea value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
-                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                  <button className="btn primary" onClick={runTts} disabled={ttsBusy || !ttsText.trim()}>
-                    <Play size={13} /> {ttsBusy ? 'Synthesizing...' : 'Synthesize Speech'}
-                  </button>
-                  {ttsAudioUrl && (
-                    <a className="btn" href={ttsAudioUrl} download="assistvoxflow_tts.wav" style={{ textDecoration: 'none' }}>
-                      <Download size={13} /> Download WAV
-                    </a>
-                  )}
-                </div>
-              </div>
-
-              {ttsRes && (
-                <div className="metrics-grid">
-                  <div className="metric-card"><div className="k">Backend</div><div className="v" style={{ fontSize: 12 }}>{ttsRes.active_backend}</div></div>
-                  <div className="metric-card"><div className="k">Audio</div><div className="v">{ttsRes.audio_sec} s @ {ttsRes.sample_rate}Hz</div></div>
-                  <div className="metric-card"><div className="k">Wall Time</div><div className="v">{ttsRes.wall_ms} ms</div></div>
-                  <div className="metric-card"><div className="k">TTFA</div><div className="v">{ttsRes.ttfa_ms} ms</div></div>
-                  <div className="metric-card"><div className="k">RTF</div><div className="v">{ttsRes.rtf}</div></div>
-                  <div className="metric-card"><div className="k">Chunks</div><div className="v">{ttsRes.chunks}</div></div>
-                </div>
-              )}
-
-              {ttsAudioUrl && (
-                <div className="panel">
-                  <div className="panel-title"><span>Synthesized Audio Playback</span></div>
-                  <audio controls src={ttsAudioUrl} />
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === 'denoise' && (
-            <>
-              <div className="panel">
-                <div className="panel-title"><span>GTCRN Neural Denoiser A/B Tester</span></div>
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <label className="btn" style={{ cursor: 'pointer' }}>
-                    <Upload size={13} /> {denFile ? denFile.name : 'Choose WAV File'}
-                    <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setDenFile(e.target.files?.[0] || null)} />
-                  </label>
-                  <div style={{ width: 220 }}>
-                    <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#a1a1aa' }}>
-                      <span>Inject Synthetic Noise</span>
-                      <span style={{ fontFamily: 'var(--mono)', color: 'var(--text)' }}>{addNoise.toFixed(2)}</span>
-                    </label>
-                    <input type="range" min={0} max={0.8} step={0.05} value={addNoise} onChange={(e) => setAddNoise(Number(e.target.value))} />
-                  </div>
-                  <button className="btn primary" disabled={!denFile || denBusy} onClick={runDenoise}>
-                    <AudioWaveform size={13} /> {denBusy ? 'Processing...' : 'Run GTCRN Denoise'}
-                  </button>
-                </div>
-              </div>
-
-              {denRes && (
                 <div className="row-2">
-                  <div className="panel">
-                    <div className="panel-title"><span>Input (Noisy) Audio</span></div>
-                    {denInUrl && <audio controls src={denInUrl} />}
-                  </div>
-                  <div className="panel">
-                    <div className="panel-title"><span>Denoised Output ({denRes.wall_ms} ms | RTF {denRes.rtf})</span></div>
-                    {denOutUrl && <audio controls src={denOutUrl} />}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === 'duplex' && (
-            <>
-              <div className="panel">
-                <div className="panel-title">
-                  <span>Full-Duplex Live Session &amp; Barge-in Strategy</span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    {!duplexRunning ? (
-                      <button className="btn primary" onClick={startDuplex}><Radio size={13} /> Start Duplex Session</button>
-                    ) : (
-                      <button className="btn danger" onClick={stopDuplex}><Square size={13} /> Stop Session</button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="row-2" style={{ marginBottom: 10 }}>
                   <div className="field">
-                    <label>Duplex Loop Mode (No LLM needed)</label>
-                    <select value={duplexMode} onChange={(e) => setDuplexMode(e.target.value as any)} disabled={duplexRunning}>
-                      <option value="echo">Echo / Repeat-Back (STT → TTS → Barge-in)</option>
-                      <option value="simultaneous">Simultaneous Stress (Manual TTS + Live Mic)</option>
-                      <option value="stt_only">Live STT Only</option>
-                      <option value="llm">Optional Local LLM Endpoint</option>
+                    <label>Backend</label>
+                    <select value={backend} onChange={(e) => setBackend(e.target.value)}>
+                      {(info?.options.backends || ['auto', 'vulkan', 'gpu', 'cpu']).map((b) => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
                     </select>
                   </div>
                   <div className="field">
-                    <label>Audio I/O Source</label>
-                    <select value={audioSource} onChange={(e) => setAudioSource(e.target.value as any)} disabled={duplexRunning}>
-                      <option value="native">Native Miniaudio (Hardware AEC3 + Low Latency)</option>
-                      <option value="browser">Browser Mic (WebAudio → WebSocket PCM)</option>
+                    <label>Language</label>
+                    <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                      {(info?.options.languages || ['auto', 'tr', 'en']).map((l) => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
-
-                {duplexMode === 'llm' && (
-                  <div className="field" style={{ marginBottom: 10 }}>
-                    <label>OpenAI-compatible Local LLM URL</label>
-                    <input type="text" value={llmUrl} onChange={(e) => setLlmUrl(e.target.value)} disabled={duplexRunning} />
-                  </div>
-                )}
-
-                <div className="row-2" style={{ marginBottom: 10 }}>
+                <div className="row-2">
                   <div className="field">
-                    <label>Barge-in Strategy</label>
-                    <select value={bargeStrategy} onChange={(e) => setBargeStrategy(e.target.value)} disabled={duplexRunning}>
-                      <option value="immediate">immediate (First 32 ms speech frame)</option>
-                      <option value="sustained">sustained (Continuous speech &gt;= min_ms)</option>
-                      <option value="high_threshold">high_threshold (Raise VAD threshold during TTS)</option>
-                      <option value="stt_confirmed">stt_confirmed (Interrupt only on real STT text)</option>
+                    <label>Device Index</label>
+                    <input type="number" value={deviceIndex} onChange={(e) => setDeviceIndex(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label>Threads (0=auto)</label>
+                    <input type="number" min={0} max={64} value={threads} onChange={(e) => setThreads(Number(e.target.value))} />
+                  </div>
+                </div>
+              </div>
+
+              {(tab === 'stt' || tab === 'duplex') && (
+                <div className="section">
+                  <div className="section-hdr">
+                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Whisper STT Tuning</span>
+                  </div>
+                  <div className="field">
+                    <label>Model</label>
+                    <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
+                      <option value="auto">auto (policy)</option>
+                      {info?.models.stt.map((m) => (
+                        <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
+                      ))}
                     </select>
                   </div>
                   <div className="row-2">
                     <div className="field">
-                      <label>Sustained Min (ms)</label>
-                      <input type="number" min={32} step={32} value={bargeMinSpeechMs} onChange={(e) => setBargeMinSpeechMs(Number(e.target.value))} disabled={duplexRunning} />
+                      <label>Stream Mode</label>
+                      <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
+                        {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
                     </div>
                     <div className="field">
-                      <label>TTS VAD Thr <span className="val">{bargeVadThreshold.toFixed(2)}</span></label>
-                      <input type="range" min={0.5} max={0.95} step={0.05} value={bargeVadThreshold} onChange={(e) => setBargeVadThreshold(Number(e.target.value))} disabled={duplexRunning} />
+                      <label>Beam Size (0=greedy)</label>
+                      <input type="number" min={0} max={10} value={beamSize} onChange={(e) => setBeamSize(Number(e.target.value))} />
                     </div>
                   </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
+                      <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Step ms (0=auto)</label>
+                      <input type="number" min={0} step={50} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Initial Prompt</label>
+                    <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label>AlignAtt Tail Frames (0=auto)</label>
+                    <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                  </div>
+                  <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
+                  <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
+                  <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
+                  <div className="check-row"><span>No Timestamps</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
+                </div>
+              )}
+
+              {(tab === 'tts' || tab === 'duplex') && (
+                <div className="section">
+                  <div className="section-hdr">
+                    <span><Volume2 size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Supertonic 3 Quality</span>
+                  </div>
+                  <div className="field">
+                    <label>Model</label>
+                    <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
+                      <option value="auto">auto (policy)</option>
+                      {info?.models.tts.map((m) => (
+                        <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Language</label>
+                      <select value={ttsLang} onChange={(e) => setTtsLang(e.target.value)}>
+                        {['tr', 'en', 'de', 'fr', 'es', 'ja', 'ko'].map((l) => (
+                          <option key={l} value={l}>{l}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Voice</label>
+                      <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
+                        {(info?.options.tts_voices || ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5']).map((v) => (
+                          <option key={v} value={v}>{v || 'default'}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Diffusion Steps (0=auto)</label>
+                      <input type="number" min={0} max={32} value={ttsSteps} onChange={(e) => setTtsSteps(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Speed <span className="val">{ttsSpeed.toFixed(2)}</span></label>
+                      <input type="range" min={0} max={2} step={0.05} value={ttsSpeed} onChange={(e) => setTtsSpeed(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field">
+                      <label>Seed</label>
+                      <input type="number" value={ttsSeed} onChange={(e) => setTtsSeed(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Chunk Tokens</label>
+                      <input type="number" min={0} step={50} value={ttsChunkTokens} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
+                </div>
+              )}
+
+              {(tab === 'denoise' || tab === 'duplex') && (
+                <div className="section">
+                  <div className="section-hdr">
+                    <span><Activity size={11} style={{ verticalAlign: -2, marginRight: 4 }} />VAD, GTCRN &amp; WebRTC AP</span>
+                  </div>
+                  <div className="field">
+                    <label>VAD Threshold <span className="val">{vadThreshold.toFixed(2)}</span></label>
+                    <input type="range" min={0.1} max={0.95} step={0.05} value={vadThreshold} onChange={(e) => setVadThreshold(Number(e.target.value))} />
+                  </div>
+                  <div className="row-2">
+                    <div className="field"><label>End Silence (ms)</label><input type="number" min={100} step={50} value={endSilenceMs} onChange={(e) => setEndSilenceMs(Number(e.target.value))} /></div>
+                    <div className="field"><label>Pre-roll (ms)</label><input type="number" min={0} step={50} value={preRollMs} onChange={(e) => setPreRollMs(Number(e.target.value))} /></div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field"><label>Min Speech (ms)</label><input type="number" min={50} step={25} value={minSpeechMs} onChange={(e) => setMinSpeechMs(Number(e.target.value))} /></div>
+                    <div className="field"><label>Min Silence (ms)</label><input type="number" min={25} step={25} value={minSilenceMs} onChange={(e) => setMinSilenceMs(Number(e.target.value))} /></div>
+                  </div>
+                  <div className="field">
+                    <label>GTCRN Denoise Mode</label>
+                    <select value={denoiseMode} onChange={(e) => setDenoiseMode(e.target.value)}>
+                      {(info?.options.denoise_modes || ['off', 'vad_only', 'stt_only', 'full']).map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="check-row"><span>WebRTC AEC3</span><input type="checkbox" checked={aec3} onChange={(e) => setAec3(e.target.checked)} /></div>
+                  <div className="check-row"><span>WebRTC AGC2</span><input type="checkbox" checked={agc2} onChange={(e) => setAgc2(e.target.checked)} /></div>
+                  <div className="check-row"><span>High-Pass Filter (&lt;80Hz)</span><input type="checkbox" checked={hpf} onChange={(e) => setHpf(e.target.checked)} /></div>
+                  <div className="row-2" style={{ marginTop: 6 }}>
+                    <div className="field"><label>Delay (ms)</label><input type="number" min={0} step={10} value={streamDelayMs} onChange={(e) => setStreamDelayMs(Number(e.target.value))} /></div>
+                    <div className="field"><label>AGC2 Fixed dB</label><input type="number" min={0} step={1} value={agc2FixedGain} onChange={(e) => setAgc2FixedGain(Number(e.target.value))} /></div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field"><label>Headroom (dB)</label><input type="number" min={0} step={1} value={agc2Headroom} onChange={(e) => setAgc2Headroom(Number(e.target.value))} /></div>
+                    <div className="field"><label>Max Gain (dB)</label><input type="number" min={0} step={2} value={agc2MaxGain} onChange={(e) => setAgc2MaxGain(Number(e.target.value))} /></div>
+                  </div>
+                  <div className="field" style={{ marginTop: 6 }}>
+                    <label>Speech Pad (ms)</label>
+                    <input type="number" min={0} step={10} value={speechPadMs} onChange={(e) => setSpeechPadMs(Number(e.target.value))} />
+                  </div>
+                </div>
+              )}
+            </aside>
+          )}
+
+          {/* MAIN STAGE */}
+          <main className="stage">
+            {tab === 'stt' && (
+              <>
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Speech-to-Text — Normal &amp; Live Streaming</span>
+                    <span className={`vad-pill ${isSpeaking ? 'speaking' : ''}`}>
+                      {isSpeaking ? 'VAD: SPEECH' : 'IDLE'}{micRms > 0 && ` | RMS ${micRms.toFixed(3)}`}
+                    </span>
+                  </div>
+                  <div className="row-2" style={{ marginBottom: 10 }}>
+                    <div className="field">
+                      <label>Execution Mode</label>
+                      <select value={sttMode} onChange={(e) => setSttMode(e.target.value as any)} disabled={sttRecording}>
+                        <option value="normal">Normal (Record or File → Transcribe)</option>
+                        <option value="live_mic">Live Streaming (Real-time Mic → Partial/Final)</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Browser Microphone</label>
+                      <select value={selectedMicId} onChange={(e) => setSelectedMicId(e.target.value)} disabled={sttRecording}>
+                        <option value="">Default System Microphone</option>
+                        {browserMics.map((m) => (
+                          <option key={m.deviceId} value={m.deviceId}>{m.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button className={`btn ${sttRecording ? 'danger' : 'primary'}`} onClick={toggleSttMic} disabled={sttBusy}>
+                      {sttRecording ? <><Square size={13} /> Stop Mic</> : <><Mic size={13} /> {sttMode === 'live_mic' ? 'Start Live Mic Stream' : 'Record Sample'}</>}
+                    </button>
+                    {sttMode === 'normal' && (
+                      <>
+                        <label className="btn" style={{ cursor: 'pointer' }}>
+                          <Upload size={13} /> {sttFile ? sttFile.name : 'Choose WAV'}
+                          <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setSttFile(e.target.files?.[0] || null)} />
+                        </label>
+                        <button className="btn ok" disabled={!sttFile || sttBusy || sttRecording} onClick={() => sttFile && runNormalStt(sttFile, sttFile.name)}>
+                          <Play size={13} /> Transcribe File
+                        </button>
+                      </>
+                    )}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#a1a1aa' }}>
+                      <input type="checkbox" checked={sttUseVad} onChange={(e) => setSttUseVad(e.target.checked)} /> Silero VAD
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: '#a1a1aa' }}>
+                      <input type="checkbox" checked={sttDenoise} onChange={(e) => setSttDenoise(e.target.checked)} /> GTCRN Denoise
+                    </label>
+                  </div>
                 </div>
 
-                <div className="check-row" style={{ marginBottom: 8 }}>
-                  <span>Enable Barge-in Interruption</span>
-                  <input type="checkbox" checked={bargeIn} onChange={(e) => setBargeIn(e.target.checked)} disabled={duplexRunning} />
+                {sttRes && sttMode === 'normal' && (
+                  <div className="metrics-grid">
+                    <div className="metric-card"><div className="k">Backend</div><div className="v" style={{ fontSize: 12 }}>{sttRes.active_backend}</div></div>
+                    <div className="metric-card"><div className="k">Cache</div><div className="v">{sttRes.used_preloaded ? 'WARM' : `COLD (${sttRes.load_ms}ms)`}</div></div>
+                    <div className="metric-card"><div className="k">Audio</div><div className="v">{sttRes.audio_sec} s</div></div>
+                    <div className="metric-card"><div className="k">Inference</div><div className="v">{sttRes.wall_ms} ms</div></div>
+                    <div className="metric-card"><div className="k">RTF</div><div className="v">{sttRes.rtf}</div></div>
+                    <div className="metric-card"><div className="k">Language</div><div className="v">{sttRes.detected_language}</div></div>
+                  </div>
+                )}
+
+                <div className="panel" style={{ flex: 1 }}>
+                  <div className="panel-title"><span>Transcript Output</span></div>
+                  <div className="transcript-box" style={{ minHeight: 170 }}>
+                    {sttMode === 'live_mic' ? (
+                      <>
+                        {sttLiveFinal.map((line, i) => <div key={i}>{line}</div>)}
+                        {sttLivePartial && <div className="partial-line">{sttLivePartial}</div>}
+                        {sttLiveFinal.length === 0 && !sttLivePartial && <span style={{ color: 'var(--muted)' }}>Start Live Mic Stream to see real-time partial &amp; final transcripts...</span>}
+                      </>
+                    ) : (
+                      sttRes?.text || <span style={{ color: 'var(--muted)' }}>Record a sample or upload a WAV file to transcribe.</span>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {tab === 'tts' && (
+              <>
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Supertonic 3 Text-to-Speech — Normal &amp; Live Audio Streaming</span>
+                    <select style={{ width: 250 }} value={ttsMode} onChange={(e) => setTtsMode(e.target.value as any)} disabled={ttsBusy}>
+                      <option value="live_stream">Live Audio Stream (Instant Chunk Playback)</option>
+                      <option value="normal">Normal Batch Synthesis (WAV Output)</option>
+                    </select>
+                  </div>
+                  <textarea value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
+                  <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                    <button className="btn primary" onClick={runTts} disabled={ttsBusy || !ttsText.trim()}>
+                      <Play size={13} /> {ttsBusy ? 'Streaming / Synthesizing...' : ttsMode === 'live_stream' ? 'Stream & Play Live' : 'Synthesize WAV'}
+                    </button>
+                    {ttsBusy && ttsMode === 'live_stream' && (
+                      <button className="btn danger" onClick={() => { livePlayerRef.current?.stop(); ttsWsRef.current?.close(); setTtsBusy(false); }}>
+                        <Square size={13} /> Stop Playback
+                      </button>
+                    )}
+                    {ttsAudioUrl && (
+                      <a className="btn" href={ttsAudioUrl} download="assistvoxflow_tts.wav" style={{ textDecoration: 'none' }}>
+                        <Download size={13} /> Download WAV
+                      </a>
+                    )}
+                  </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input type="text" value={duplexSpeakText} onChange={(e) => setDuplexSpeakText(e.target.value)} />
-                  <button
-                    className="btn ok"
-                    disabled={!duplexRunning}
-                    onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'speak', text: duplexSpeakText }))}
-                  >
-                    <Volume2 size={13} /> Speak
-                  </button>
-                  <button
-                    className="btn danger"
-                    disabled={!duplexRunning}
-                    onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'interrupt' }))}
-                  >
-                    Interrupt
-                  </button>
-                </div>
-              </div>
+                {ttsRes && (
+                  <div className="metrics-grid">
+                    <div className="metric-card"><div className="k">Backend</div><div className="v" style={{ fontSize: 12 }}>{ttsRes.active_backend}</div></div>
+                    <div className="metric-card"><div className="k">Cache</div><div className="v">{ttsRes.used_preloaded ? 'WARM' : `COLD (${ttsRes.load_ms}ms)`}</div></div>
+                    <div className="metric-card"><div className="k">TTFA</div><div className="v">{ttsRes.ttfa_ms} ms</div></div>
+                    <div className="metric-card"><div className="k">Total Wall</div><div className="v">{ttsRes.wall_ms} ms</div></div>
+                    <div className="metric-card"><div className="k">RTF</div><div className="v">{ttsRes.rtf}</div></div>
+                    <div className="metric-card"><div className="k">Audio / Chunks</div><div className="v">{ttsRes.audio_sec}s / {ttsRes.chunks}</div></div>
+                  </div>
+                )}
 
-              <div className="row-2">
+                {ttsAudioUrl && (
+                  <div className="panel">
+                    <div className="panel-title"><span>Synthesized Audio Replay</span></div>
+                    <audio controls src={ttsAudioUrl} />
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'denoise' && (
+              <>
+                <div className="panel">
+                  <div className="panel-title"><span>GTCRN Neural Denoiser A/B Tester</span></div>
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <label className="btn" style={{ cursor: 'pointer' }}>
+                      <Upload size={13} /> {denFile ? denFile.name : 'Choose WAV File'}
+                      <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setDenFile(e.target.files?.[0] || null)} />
+                    </label>
+                    <div style={{ width: 230 }}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#a1a1aa' }}>
+                        <span>Inject Synthetic Noise</span>
+                        <span style={{ fontFamily: 'var(--mono)', color: 'var(--text)' }}>{addNoise.toFixed(2)}</span>
+                      </label>
+                      <input type="range" min={0} max={0.8} step={0.05} value={addNoise} onChange={(e) => setAddNoise(Number(e.target.value))} />
+                    </div>
+                    <button className="btn primary" disabled={!denFile || denBusy} onClick={runDenoise}>
+                      <AudioWaveform size={13} /> {denBusy ? 'Processing...' : 'Run GTCRN Denoise'}
+                    </button>
+                  </div>
+                </div>
+
+                {denRes && (
+                  <div className="row-2">
+                    <div className="panel">
+                      <div className="panel-title"><span>Input (Noisy) Audio</span></div>
+                      {denInUrl && <audio controls src={denInUrl} />}
+                    </div>
+                    <div className="panel">
+                      <div className="panel-title"><span>Denoised Output ({denRes.wall_ms} ms | RTF {denRes.rtf})</span></div>
+                      {denOutUrl && <audio controls src={denOutUrl} />}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'duplex' && (
+              <>
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Full-Duplex Live Session &amp; Barge-in</span>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <span className={`vad-pill ${isSpeaking ? 'speaking' : ttsActive ? 'tts' : ''}`}>
+                        {isSpeaking ? 'VAD: SPEECH' : ttsActive ? 'TTS: SPEAKING' : 'IDLE'}
+                        {micRms > 0 && ` | RMS ${micRms.toFixed(3)}`}
+                      </span>
+                      {!duplexRunning ? (
+                        <button className="btn primary" onClick={startDuplex}><Radio size={13} /> Start Duplex</button>
+                      ) : (
+                        <button className="btn danger" onClick={stopDuplex}><Square size={13} /> Stop Duplex</button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="row-2" style={{ marginBottom: 8 }}>
+                    <div className="field">
+                      <label>Duplex Loop Mode (No LLM needed)</label>
+                      <select value={duplexMode} onChange={(e) => setDuplexMode(e.target.value as any)} disabled={duplexRunning}>
+                        <option value="echo">Echo / Repeat-Back (STT → TTS → Barge-in)</option>
+                        <option value="simultaneous">Simultaneous Stress (Manual TTS + Live Mic)</option>
+                        <option value="stt_only">Live STT Only</option>
+                        <option value="llm">Optional Local LLM Endpoint</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Audio I/O Source</label>
+                      <select value={audioSource} onChange={(e) => setAudioSource(e.target.value as any)} disabled={duplexRunning}>
+                        <option value="native">Native Miniaudio (Hardware AEC3 + Low Latency)</option>
+                        <option value="browser">Browser Mic (WebAudio → WebSocket PCM)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {audioSource === 'native' ? (
+                    <div className="row-2" style={{ marginBottom: 8 }}>
+                      <div className="field">
+                        <label>Native Capture Mic</label>
+                        <select value={nativeCapIdx} onChange={(e) => setNativeCapIdx(Number(e.target.value))} disabled={duplexRunning}>
+                          <option value={-1}>System Default Capture</option>
+                          {info?.audio_devices.capture.map((a) => (
+                            <option key={a.index} value={a.index}>[{a.index}] {a.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Native Playback Speaker</label>
+                        <select value={nativePlayIdx} onChange={(e) => setNativePlayIdx(Number(e.target.value))} disabled={duplexRunning}>
+                          <option value={-1}>System Default Playback</option>
+                          {info?.audio_devices.playback.map((a) => (
+                            <option key={a.index} value={a.index}>[{a.index}] {a.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="field" style={{ marginBottom: 8 }}>
+                      <label>Browser Microphone</label>
+                      <select value={selectedMicId} onChange={(e) => setSelectedMicId(e.target.value)} disabled={duplexRunning}>
+                        <option value="">Default Browser Microphone</option>
+                        {browserMics.map((m) => (
+                          <option key={m.deviceId} value={m.deviceId}>{m.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {duplexMode === 'llm' && (
+                    <div className="field" style={{ marginBottom: 8 }}>
+                      <label>OpenAI-compatible Local LLM URL</label>
+                      <input type="text" value={llmUrl} onChange={(e) => setLlmUrl(e.target.value)} disabled={duplexRunning} />
+                    </div>
+                  )}
+
+                  <div className="row-2" style={{ marginBottom: 8 }}>
+                    <div className="field">
+                      <label>Barge-in Strategy</label>
+                      <select value={bargeStrategy} onChange={(e) => setBargeStrategy(e.target.value)} disabled={duplexRunning}>
+                        <option value="immediate">immediate (First 32 ms speech frame)</option>
+                        <option value="sustained">sustained (Continuous speech &gt;= min_ms)</option>
+                        <option value="high_threshold">high_threshold (Raise VAD threshold during TTS)</option>
+                        <option value="stt_confirmed">stt_confirmed (Interrupt only on real STT text)</option>
+                      </select>
+                    </div>
+                    <div className="row-2">
+                      <div className="field">
+                        <label>Sustained Min (ms)</label>
+                        <input type="number" min={32} step={32} value={bargeMinSpeechMs} onChange={(e) => setBargeMinSpeechMs(Number(e.target.value))} disabled={duplexRunning} />
+                      </div>
+                      <div className="field">
+                        <label>TTS VAD Thr <span className="val">{bargeVadThreshold.toFixed(2)}</span></label>
+                        <input type="range" min={0.5} max={0.95} step={0.05} value={bargeVadThreshold} onChange={(e) => setBargeVadThreshold(Number(e.target.value))} disabled={duplexRunning} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="check-row" style={{ marginBottom: 8 }}>
+                    <span>Enable Barge-in Interruption</span>
+                    <input type="checkbox" checked={bargeIn} onChange={(e) => setBargeIn(e.target.checked)} disabled={duplexRunning} />
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input type="text" value={duplexSpeakText} onChange={(e) => setDuplexSpeakText(e.target.value)} />
+                    <button className="btn ok" disabled={!duplexRunning} onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'speak', text: duplexSpeakText }))}>
+                      <Volume2 size={13} /> Speak
+                    </button>
+                    <button className="btn danger" disabled={!duplexRunning} onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'interrupt' }))}>
+                      Interrupt
+                    </button>
+                  </div>
+                </div>
+
                 <div className="panel">
                   <div className="panel-title"><span>Live Transcript Stream</span></div>
-                  <div className="transcript-box" style={{ minHeight: 160 }}>
+                  <div className="transcript-box" style={{ minHeight: 110 }}>
                     {sttLiveFinal.map((t, i) => <div key={i}>{t}</div>)}
                     {sttLivePartial && <div className="partial-line">{sttLivePartial}</div>}
-                    {sttLiveFinal.length === 0 && !sttLivePartial && <span style={{ color: 'var(--muted)' }}>Waiting for speech...</span>}
+                    {sttLiveFinal.length === 0 && !sttLivePartial && <span style={{ color: 'var(--muted)' }}>Start duplex session to see real-time partial &amp; final transcripts...</span>}
                   </div>
                 </div>
-                <div className="panel">
-                  <div className="panel-title"><span>Real-Time Event Telemetry</span></div>
-                  <div className="log-box">
-                    {duplexEvents.map((l, i) => <div key={i}>{l}</div>)}
-                  </div>
-                </div>
-              </div>
 
+                <div className="panel">
+                  <div className="panel-title">
+                    <span>Deterministic Barge-in Strategy A/B Benchmark (64 ms Blip vs Real Speech)</span>
+                    <button className="btn primary" onClick={runBargeBench} disabled={bargeBenchBusy}>
+                      <Zap size={13} /> {bargeBenchBusy ? 'Running A/B...' : 'Compare All 4 Strategies'}
+                    </button>
+                  </div>
+                  {bargeBenchRows.length > 0 && (
+                    <table className="bench">
+                      <thead>
+                        <tr>
+                          <th>Strategy</th>
+                          <th>64 ms Blip Trigger</th>
+                          <th>TTS Return (ms)</th>
+                          <th>Total Eval (ms)</th>
+                          <th>Captured Interruption</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bargeBenchRows.map((r) => (
+                          <tr key={r.strategy}>
+                            <td>{r.strategy}</td>
+                            <td style={{ color: r.blip_triggered_interrupt ? 'var(--warn)' : 'var(--ok)' }}>
+                              {String(r.blip_triggered_interrupt)}
+                            </td>
+                            <td>{r.tts_return_ms}</td>
+                            <td>{r.total_eval_ms}</td>
+                            <td>{r.captured_utterance}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </>
+            )}
+
+            {tab === 'models' && (
               <div className="panel">
                 <div className="panel-title">
-                  <span>Deterministic Barge-in Strategy A/B Benchmark (64 ms Blip vs Real Speech)</span>
-                  <button className="btn primary" onClick={runBargeBench} disabled={bargeBenchBusy}>
-                    <Zap size={13} /> {bargeBenchBusy ? 'Running A/B...' : 'Compare All 4 Strategies'}
-                  </button>
+                  <span>Model Catalog &amp; Memory Manager (shared `data/models/`)</span>
+                  <button className="btn sm" onClick={() => void refreshInfo()}>Refresh</button>
                 </div>
-                {bargeBenchRows.length > 0 && (
-                  <table className="bench">
-                    <thead>
-                      <tr>
-                        <th>Strategy</th>
-                        <th>64 ms Blip False Trigger</th>
-                        <th>TTS Return (ms)</th>
-                        <th>Total Eval (ms)</th>
-                        <th>Captured Interruption</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bargeBenchRows.map((r) => (
-                        <tr key={r.strategy}>
-                          <td>{r.strategy}</td>
-                          <td style={{ color: r.blip_triggered_interrupt ? 'var(--warn)' : 'var(--ok)' }}>
-                            {String(r.blip_triggered_interrupt)}
+                <table className="bench">
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Model / Quant</th>
+                      <th>Filename</th>
+                      <th>Req VRAM / RAM</th>
+                      <th>Disk Status</th>
+                      <th>Memory State</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {info?.catalog.map((m) => {
+                      const loaded = info.loaded_models?.[m.kind]?.filename === m.filename;
+                      const dl = m.download_state;
+                      return (
+                        <tr key={m.filename}>
+                          <td>{m.kind.toUpperCase()}</td>
+                          <td>{m.name} ({m.quant})</td>
+                          <td>{m.filename}</td>
+                          <td>{m.min_vram_mb} / {m.min_ram_mb} MB</td>
+                          <td>
+                            {m.downloaded ? (
+                              <span style={{ color: 'var(--ok)' }}>READY ({m.size_mb} MB)</span>
+                            ) : dl?.status === 'downloading' ? (
+                              <span style={{ color: 'var(--warn)' }}>DOWNLOADING {dl.pct}%</span>
+                            ) : dl?.status === 'error' ? (
+                              <span style={{ color: 'var(--err)' }}>ERR: {dl.error}</span>
+                            ) : (
+                              <span style={{ color: 'var(--muted)' }}>MISSING</span>
+                            )}
                           </td>
-                          <td>{r.tts_return_ms}</td>
-                          <td>{r.total_eval_ms}</td>
-                          <td>{r.captured_utterance}</td>
+                          <td>
+                            {loaded ? (
+                              <span style={{ color: '#93c5fd' }}>
+                                LOADED ({info.loaded_models[m.kind]?.active_backend})
+                              </span>
+                            ) : (
+                              <span style={{ color: 'var(--muted)' }}>—</span>
+                            )}
+                          </td>
+                          <td style={{ display: 'flex', gap: 6 }}>
+                            {!m.downloaded ? (
+                              <button
+                                className="btn sm primary"
+                                disabled={dl?.status === 'downloading'}
+                                onClick={() => void downloadModel(m)}
+                              >
+                                <Download size={12} /> Download
+                              </button>
+                            ) : (
+                              <>
+                                {loaded ? (
+                                  <button className="btn sm danger" onClick={() => void unloadModel(m.kind)}>
+                                    Unload
+                                  </button>
+                                ) : (
+                                  <button
+                                    className="btn sm ok"
+                                    disabled={modelBusy === m.kind}
+                                    onClick={() => void loadModel(m.kind, m.filename)}
+                                  >
+                                    Load
+                                  </button>
+                                )}
+                                <button className="btn sm" onClick={() => void deleteModel(m)} title="Delete from disk">
+                                  <Trash2 size={12} />
+                                </button>
+                              </>
+                            )}
+                          </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            </>
+            )}
+          </main>
+        </div>
+
+        {/* PERSISTENT EXECUTION & TIMING LOG */}
+        <footer className={`bottom-log ${logCollapsed ? 'collapsed' : ''}`}>
+          <div className="bottom-log-hdr">
+            <span>EXECUTION &amp; TIMING LOG ({logs.length})</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn sm" onClick={() => setLogs([])}>Clear</button>
+              <button className="btn sm" onClick={() => setLogCollapsed((c) => !c)}>
+                {logCollapsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            </div>
+          </div>
+          {!logCollapsed && (
+            <div className="bottom-log-body">
+              {logs.length === 0 ? (
+                <div style={{ color: 'var(--muted)' }}>No operations recorded yet.</div>
+              ) : (
+                logs.map((l, i) => (
+                  <div key={i} className={l.level === 'ok' ? 'log-ok' : l.level === 'warn' ? 'log-warn' : l.level === 'err' ? 'log-err' : ''}>
+                    [{l.ts}] {l.msg}
+                  </div>
+                ))
+              )}
+            </div>
           )}
-        </main>
+        </footer>
       </div>
     </div>
   );
