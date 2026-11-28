@@ -57,4 +57,58 @@ export interface WorkbenchInfo {
   };
 }
 
-export type TabId = 'stt' | 'tts' | 'denoise' | 'duplex' | 'models';
+export type TabId = 'stt' | 'tts' | 'denoise' | 'duplex' | 'models' | 'resources';
+
+export type ModelKind = 'stt' | 'tts' | 'vad' | 'denoiser';
+
+export interface ModelUsageStats {
+  calls: number;
+  busy_ms_total: number;
+  last_ms: number | null;
+  last_used: number | null;
+  duty_pct: number;
+}
+
+export interface ResidentModel {
+  filename: string;
+  active_backend: string;
+  load_ms: number;
+  size_mb?: number;
+  ram_mb?: number;
+  vram_mb?: number;
+  threads?: number;
+  threads_effective?: number;
+  uptime_s?: number;
+  usage?: ModelUsageStats | null;
+  [key: string]: unknown;
+}
+
+export interface GpuUsage {
+  index: number;
+  name: string;
+  mem_used_mb: number | null;
+  mem_total_mb: number | null;
+  util_pct: number | null;
+  temp_c: number | null;
+  power_w: number | null;
+}
+
+export interface SystemUsage {
+  process: {
+    pid: number;
+    rss_mb: number;
+    cpu_pct: number | null;
+    cpu_pct_norm: number | null;
+    threads: number;
+    vram_mb: number | null;
+  };
+  system: {
+    cpu_count: number;
+    cpu_pct: number | null;
+    ram_used_mb: number;
+    ram_total_mb: number;
+    load_avg: number[] | null;
+  };
+  gpus: GpuUsage[];
+  models: Record<ModelKind, ResidentModel | null>;
+}
