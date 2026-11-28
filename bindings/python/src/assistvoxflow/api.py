@@ -19,6 +19,7 @@ from ._models import ModelRegistry
 from ._native import (
     AUDIO_CAPTURE_CB,
     SESSION_ERROR_CB,
+    SESSION_PARTIAL_CB,
     SESSION_SPEECH_CB,
     SESSION_UTTERANCE_CB,
     STT_STREAM_CB,
@@ -620,6 +621,8 @@ class VoiceSession:
 
         self._utterances: queue.Queue[SttResult | None] = queue.Queue()
         self._speech_cb: Callable[[bool], None] | None = None
+        self._partial_cb: Callable[[str, bool], None] | None = None
+        self._utterance_cb: Callable[[SttResult], None] | None = None
 
         @SESSION_UTTERANCE_CB
         def _on_utt(res_ptr, _pcm, _n, _ud):
@@ -633,11 +636,19 @@ class VoiceSession:
                     )
                     for i in range(r.n_segments)
                 ]
-                self._utterances.put(SttResult(
+                res = SttResult(
                     text=r.text.decode("utf-8", errors="replace") if r.text else "",
                     language=r.language.decode("utf-8", errors="replace"),
                     segments=segs,
-                ))
+                )
+                self._utterances.put(res)
+                if self._utterance_cb:
+                    self._utterance_cb(res)
+
+        @SESSION_PARTIAL_CB
+        def _on_partial(text_ptr, is_final, _ud):
+            if self._partial_cb and text_ptr:
+                self._partial_cb(text_ptr.decode("utf-8", errors="replace"), bool(is_final))
 
         @SESSION_SPEECH_CB
         def _on_speech(speaking, _ud):
@@ -648,8 +659,9 @@ class VoiceSession:
         def _on_err(_st, _msg, _ud):
             pass
 
-        self._cb_refs = (_on_utt, _on_speech, _on_err)
+        self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_err)
         cfg.on_utterance = ctypes.cast(_on_utt, ctypes.c_void_p)
+        cfg.on_partial_transcript = ctypes.cast(_on_partial, ctypes.c_void_p)
         cfg.on_speech_state = ctypes.cast(_on_speech, ctypes.c_void_p)
         cfg.on_error = ctypes.cast(_on_err, ctypes.c_void_p)
 
@@ -674,6 +686,12 @@ class VoiceSession:
 
     def on_speech_state(self, callback: Callable[[bool], None] | None) -> None:
         self._speech_cb = callback
+
+    def on_partial_transcript(self, callback: Callable[[str, bool], None] | None) -> None:
+        self._partial_cb = callback
+
+    def on_utterance(self, callback: Callable[[SttResult], None] | None) -> None:
+        self._utterance_cb = callback
 
     def start(self) -> None:
         check(self._lib.avf_session_start(self._handle))

@@ -170,9 +170,9 @@ struct avf_stt_stream {
         }
         last_partial = trailing_partial;
 
-        // Trim committed audio prefix when window exceeds half max_window_ms
+        // Trim committed audio prefix immediately so confirmed words are never re-decoded
         const size_t max_samples = static_cast<size_t>(max_window_ms) * 16;
-        if (!is_final && commit_audio_ms > 500 && audio_window.size() > max_samples / 2) {
+        if (!is_final && commit_audio_ms > 200 && audio_window.size() > 3200) {
             const size_t trim_samples = std::min(
                 audio_window.size() - 1600,
                 static_cast<size_t>(commit_audio_ms) * 16);

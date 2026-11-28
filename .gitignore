@@ -33,6 +33,7 @@ node_modules/
 .DS_Store
 
 # Downloaded models & test artifacts
+data/
 models/*.bin
 models/*.gguf
 models/*.safetensors
