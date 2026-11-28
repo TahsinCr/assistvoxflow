@@ -34,6 +34,17 @@ export function downsampleTo16k(input: Float32Array, inputRate: number): Float32
   const ratio = inputRate / 16000;
   const outLen = Math.floor(input.length / ratio);
   const out = new Float32Array(outLen);
+  if (ratio > 1.0) {
+    // Anti-aliased box-filter decimation (avoids high-frequency foldback into speech band)
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = start; j < end; j++) sum += input[j];
+      out[i] = sum / (end - start);
+    }
+    return out;
+  }
   for (let i = 0; i < outLen; i++) {
     const idx = i * ratio;
     const i0 = Math.floor(idx);
@@ -57,18 +68,22 @@ export class BrowserMicStream {
   private stream: MediaStream | null = null;
   private proc: ScriptProcessorNode | null = null;
   private chunks: Float32Array[] = [];
+  public analyser: AnalyserNode | null = null;
 
   async start(onChunk16k?: (chunk: Float32Array, rms: number) => void, deviceId?: string): Promise<void> {
     this.chunks = [];
     const audioConstraint: MediaTrackConstraints = {
       echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false,
+      noiseSuppression: true,
+      autoGainControl: true,
       ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
     this.ctx = new AudioContext();
     const src = this.ctx.createMediaStreamSource(this.stream);
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 256;
+    this.analyser.smoothingTimeConstant = 0.72;
     this.proc = this.ctx.createScriptProcessor(2048, 1, 1);
     const sr = this.ctx.sampleRate;
     this.proc.onaudioprocess = (ev) => {
@@ -81,12 +96,14 @@ export class BrowserMicStream {
         onChunk16k(pcm16k, Math.sqrt(sum / Math.max(1, pcm16k.length)));
       }
     };
-    src.connect(this.proc);
+    src.connect(this.analyser);
+    this.analyser.connect(this.proc);
     this.proc.connect(this.ctx.destination);
   }
 
   stop(): Float32Array {
     this.proc?.disconnect();
+    this.analyser?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
     const total = this.chunks.reduce((acc, c) => acc + c.length, 0);
@@ -98,6 +115,7 @@ export class BrowserMicStream {
     }
     this.chunks = [];
     this.proc = null;
+    this.analyser = null;
     this.stream = null;
     this.ctx = null;
     return out;
@@ -109,6 +127,7 @@ export class LivePcmPlayer {
   private nextTime = 0;
   private collected: Float32Array[] = [];
   private activeSources: Set<AudioBufferSourceNode> = new Set();
+  public analyser: AnalyserNode | null = null;
   public sampleRate = 44100;
 
   warmUp(sampleRate = 44100): void {
@@ -126,6 +145,10 @@ export class LivePcmPlayer {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 256;
+    this.analyser.smoothingTimeConstant = 0.72;
+    this.analyser.connect(this.ctx.destination);
     this.nextTime = this.ctx.currentTime + 0.04;
     this.collected = [];
   }
@@ -143,7 +166,7 @@ export class LivePcmPlayer {
     buf.getChannelData(0).set(samples);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
+    src.connect(this.analyser ?? ctx.destination);
     this.activeSources.add(src);
     src.onended = () => {
       this.activeSources.delete(src);

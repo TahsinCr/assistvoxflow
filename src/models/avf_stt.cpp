@@ -79,7 +79,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         handle->threads = config->threads;
     } else {
         const unsigned hc = std::thread::hardware_concurrency();
-        handle->threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 6u)));
+        handle->threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
     }
     handle->translate = config->translate;
     handle->beam_size = config->beam_size;

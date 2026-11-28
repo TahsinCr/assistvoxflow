@@ -347,6 +347,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_vad_reset.argtypes = [c_void_p]
     lib.avf_vad_detect.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_bool)]
     lib.avf_vad_detect.restype = c_int32
+    lib.avf_vad_last_prob.argtypes = [c_void_p]
+    lib.avf_vad_last_prob.restype = c_float
 
     # Denoiser
     lib.avf_denoiser_config_default.restype = AvfDenoiserConfig
@@ -424,6 +426,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_interrupt.argtypes = [c_void_p]
     lib.avf_session_push_capture_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
     lib.avf_session_push_capture_pcm.restype = c_int32
+    lib.avf_session_last_vad_prob.argtypes = [c_void_p]
+    lib.avf_session_last_vad_prob.restype = c_float
     return lib
 
 

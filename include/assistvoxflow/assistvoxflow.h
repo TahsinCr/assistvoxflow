@@ -185,6 +185,7 @@ AVF_API avf_status_t avf_vad_detect(avf_vad_t * vad,
                                     const float * samples_16k_f32,
                                     size_t n_samples,
                                     bool * out_is_speech);
+AVF_API float avf_vad_last_prob(const avf_vad_t * vad);
 
 /* -------------------------------------------------------------------------- */
 /* Level 1: Independent GTCRN Neural Denoiser                                 */
@@ -423,6 +424,7 @@ AVF_API void avf_session_interrupt(avf_session_t * session);
 AVF_API avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                                   const float * samples_16k_f32,
                                                   size_t n_samples);
+AVF_API float avf_session_last_vad_prob(const avf_session_t * session);
 
 #ifdef __cplusplus
 }
