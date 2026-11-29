@@ -141,6 +141,9 @@ struct avf_balbal {
     std::vector<float> basis_host; // [514, 512]
     std::vector<float> fb_host;    // [80, 257]
     std::vector<float> inv_temp_host; // [pkm_heads]
+    static constexpr int64_t kMaxPosCache = 2048;
+    std::vector<float> sin_pos_cache; // [(2*kMaxPosCache - 1) * d_model]
+    std::vector<float> ref_pos_cache; // [kMaxPosCache * refiner_width]
 
     float temperature = 1.0f;
     float blank_bias = 0.0f;
@@ -272,7 +275,11 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     if (b.backend != b.cpu_backend) backends.push_back(b.backend);
     backends.push_back(b.cpu_backend);
     b.sched = ggml_backend_sched_new(backends.data(), nullptr, static_cast<int>(backends.size()), 8192, false, false);
-    return b.sched != nullptr;
+    if (!b.sched) return false;
+
+    build_sin_pos_emb(avf_balbal::kMaxPosCache, b.hp.d_model, b.sin_pos_cache);
+    build_refiner_pos_emb(avf_balbal::kMaxPosCache, b.hp.refiner_width, b.ref_pos_cache);
+    return true;
 }
 
 void compute_balbal_mel(
@@ -791,14 +798,25 @@ avf_status_t avf_balbal_transcribe(
 
     ggml_backend_tensor_set(mel_in, mel_data.data(), 0, mel_data.size() * sizeof(float));
     if (pos_in->buffer) {
-        std::vector<float> pos_data;
-        build_sin_pos_emb(T_enc, d_model, pos_data);
-        ggml_backend_tensor_set(pos_in, pos_data.data(), 0, pos_data.size() * sizeof(float));
+        if (T_enc <= avf_balbal::kMaxPosCache && !balbal->sin_pos_cache.empty()) {
+            const size_t start_row = static_cast<size_t>(avf_balbal::kMaxPosCache - T_enc);
+            const size_t n_floats = static_cast<size_t>((2 * T_enc - 1) * d_model);
+            ggml_backend_tensor_set(pos_in, balbal->sin_pos_cache.data() + start_row * static_cast<size_t>(d_model), 0, n_floats * sizeof(float));
+        } else {
+            std::vector<float> pos_data;
+            build_sin_pos_emb(T_enc, d_model, pos_data);
+            ggml_backend_tensor_set(pos_in, pos_data.data(), 0, pos_data.size() * sizeof(float));
+        }
     }
     if (ref_pos_in->buffer) {
-        std::vector<float> ref_pos_data;
-        build_refiner_pos_emb(T_enc, rw, ref_pos_data);
-        ggml_backend_tensor_set(ref_pos_in, ref_pos_data.data(), 0, ref_pos_data.size() * sizeof(float));
+        if (T_enc <= avf_balbal::kMaxPosCache && !balbal->ref_pos_cache.empty()) {
+            const size_t n_floats = static_cast<size_t>(T_enc * rw);
+            ggml_backend_tensor_set(ref_pos_in, balbal->ref_pos_cache.data(), 0, n_floats * sizeof(float));
+        } else {
+            std::vector<float> ref_pos_data;
+            build_refiner_pos_emb(T_enc, rw, ref_pos_data);
+            ggml_backend_tensor_set(ref_pos_in, ref_pos_data.data(), 0, ref_pos_data.size() * sizeof(float));
+        }
     }
 
     if (ggml_backend_sched_graph_compute(balbal->sched, gf0) != GGML_STATUS_SUCCESS) {

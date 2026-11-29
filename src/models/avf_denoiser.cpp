@@ -31,6 +31,7 @@ struct avf_denoiser {
     std::array<float, kGtcrnFft> analysis_buf{};
     std::array<float, kGtcrnFft> overlap_buf{};
     std::vector<float> in_fifo;
+    size_t in_fifo_head = 0;
     std::array<float, kGtcrnFft> windowed{};
     std::array<std::complex<float>, kGtcrnBins> fft_out{};
     std::array<float, kGtcrnBins * 2> spec_in{};
@@ -49,6 +50,7 @@ struct avf_denoiser {
         analysis_buf.fill(0.0F);
         overlap_buf.fill(0.0F);
         in_fifo.clear();
+        in_fifo_head = 0;
     }
 };
 
@@ -140,7 +142,7 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
         const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
 
-        size_t consumed = 0;
+        size_t consumed = denoiser->in_fifo_head;
         size_t written = 0;
         while (denoiser->in_fifo.size() - consumed >= kGtcrnHop &&
                written + kGtcrnHop <= out_capacity) {
@@ -183,9 +185,15 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
             written += kGtcrnHop;
         }
 
-        if (consumed > 0) {
-            denoiser->in_fifo.erase(denoiser->in_fifo.begin(),
-                                    denoiser->in_fifo.begin() + static_cast<std::ptrdiff_t>(consumed));
+        denoiser->in_fifo_head = consumed;
+        if (denoiser->in_fifo_head == denoiser->in_fifo.size()) {
+            denoiser->in_fifo.clear();
+            denoiser->in_fifo_head = 0;
+        } else if (denoiser->in_fifo_head >= 16384) {
+            const size_t rem = denoiser->in_fifo.size() - denoiser->in_fifo_head;
+            std::memmove(denoiser->in_fifo.data(), denoiser->in_fifo.data() + denoiser->in_fifo_head, rem * sizeof(float));
+            denoiser->in_fifo.resize(rem);
+            denoiser->in_fifo_head = 0;
         }
         *out_written = written;
         assistvoxflow::core::clear_last_error();

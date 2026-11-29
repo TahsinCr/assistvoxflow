@@ -91,6 +91,7 @@ export class AudioProcessor {
 export class Denoiser {
   static create(opts?: { model?: string; threads?: number; registry?: ModelRegistry }): Promise<Denoiser>;
   processPcm(samples16k: Float32Array): Float32Array;
+  denoiseOffline(samples16k: Float32Array): Float32Array;
 }
 
 export class VAD {
