@@ -38,6 +38,7 @@ tools/workbench/server/dist/
 
 # Downloaded models & test artifacts
 data/
+hf_release/
 models/*.bin
 models/*.gguf
 models/*.safetensors
