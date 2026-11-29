@@ -369,10 +369,10 @@
       "name": "balbal-v2-manas",
       "quant": "q8_0",
       "filename": "balbal-v2-manas-q8_0.gguf",
-      "url": "local-gguf://tools/models/convert-balbal-to-gguf.py",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-q8_0.gguf",
       "min_vram_mb": 512,
       "min_ram_mb": 768,
-      "sha256": null,
+      "sha256": "e40d2f767949cca92646cf72452f6cdab8c4d8d2f23e783c586169a6e928ce92",
       "download_size_mb": 323.0
     },
     {
@@ -380,22 +380,55 @@
       "name": "balbal-v2-manas",
       "quant": "f16",
       "filename": "balbal-v2-manas-f16.gguf",
-      "url": "local-gguf://tools/models/convert-balbal-to-gguf.py",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-f16.gguf",
       "min_vram_mb": 768,
       "min_ram_mb": 1024,
-      "sha256": null,
-      "download_size_mb": 605.0
+      "sha256": "f278e5e722dce3a74a5d498646460be5a875190254bf6e1202690bc511d31372",
+      "download_size_mb": 601.7
+    },
+    {
+      "kind": "stt",
+      "name": "balbal-v2-manas",
+      "quant": "f32",
+      "filename": "balbal-v2-manas-f32.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-f32.gguf",
+      "min_vram_mb": 1536,
+      "min_ram_mb": 2048,
+      "sha256": "98f0b980b87f83a8f161b75114dd4567938169c321ffe41499364144dbbf0196",
+      "download_size_mb": 1196.4
     },
     {
       "kind": "stt",
       "name": "balbal-v2",
       "quant": "q8_0",
       "filename": "balbal-v2-q8_0.gguf",
-      "url": "local-gguf://tools/models/convert-balbal-to-gguf.py",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-q8_0.gguf",
       "min_vram_mb": 128,
       "min_ram_mb": 256,
-      "sha256": null,
-      "download_size_mb": 50.0
+      "sha256": "42958fd25f23bed954ce7d6b3195430de2f1bf27e6b880a8dbcbbfbaa4481e1e",
+      "download_size_mb": 83.3
+    },
+    {
+      "kind": "stt",
+      "name": "balbal-v2",
+      "quant": "f16",
+      "filename": "balbal-v2-f16.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-f16.gguf",
+      "min_vram_mb": 128,
+      "min_ram_mb": 256,
+      "sha256": "d504d5ef83371ee94ec62ecd42c1033dff74bb7686ffae14bec3627ca287ef3b",
+      "download_size_mb": 89.1
+    },
+    {
+      "kind": "stt",
+      "name": "balbal-v2",
+      "quant": "f32",
+      "filename": "balbal-v2-f32.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-f32.gguf",
+      "min_vram_mb": 256,
+      "min_ram_mb": 512,
+      "sha256": "f8c72b909fe4bbd5eb85802be9fb6341118a00e00bab3d9a4700481776915468",
+      "download_size_mb": 174.2
     },
     {
       "kind": "stt",
@@ -487,33 +520,33 @@
       "name": "supertonic-3",
       "quant": "q8_0",
       "filename": "supertonic-3-q8_0.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-3",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-q8_0.gguf",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
-      "sha256": null,
-      "download_size_mb": 247.0
+      "sha256": "e0ca1e477a37501f439ca2aabd4104af84dbb5dc59c73ebe83f16bfced3be4a9",
+      "download_size_mb": 183.9
     },
     {
       "kind": "tts",
       "name": "supertonic-3",
       "quant": "f16",
       "filename": "supertonic-3-f16.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-3",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-f16.gguf",
       "min_vram_mb": 1024,
       "min_ram_mb": 2048,
-      "sha256": null,
-      "download_size_mb": 397.0
+      "sha256": "7b2cfab99e8e0223cfd6b9b511def030a36260332da19ab83a84755628a065f1",
+      "download_size_mb": 190.7
     },
     {
       "kind": "tts",
       "name": "supertonic-3",
       "quant": "f32",
       "filename": "supertonic-3-f32.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-3",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-f32.gguf",
       "min_vram_mb": 1536,
       "min_ram_mb": 2048,
-      "sha256": null,
-      "download_size_mb": 794.0
+      "sha256": "c08233d224c158e1a1ef306bef9f07f1345edd7b4587807736d8cd4b9f95ad13",
+      "download_size_mb": 357.2
     },
     {
       "kind": "tts",
