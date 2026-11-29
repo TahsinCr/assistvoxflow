@@ -28,6 +28,8 @@
 #include <map>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -198,10 +200,9 @@ bool should_stage_f32_expansion(enum ggml_type src_type, enum ggml_type dst_type
 
 namespace {
 
-std::vector<float> expand_supertonic_tensor_to_f32(const ggml_tensor * src) {
+std::vector<float> expand_supertonic_tensor_to_f32(const ggml_tensor * src, const void * data) {
     const int64_t n = ggml_nelements(src);
     std::vector<float> out((size_t) n);
-    const void * data = ggml_get_data(src);
     // Use the public ggml_get_type_traits() API instead of the
     // internal ggml-quants.h helpers.  ggml-quants.h lives under
     // ggml/src/ and isn't shipped by the qvac-fabric vcpkg port,
@@ -224,10 +225,10 @@ std::vector<float> expand_supertonic_tensor_to_f32(const ggml_tensor * src) {
 // traits cover: F32 ↔ F16 ↔ Q8_0.  Always converts via f32 as the pivot
 // because that's the only API surface ggml exports publicly.
 void convert_supertonic_tensor_data(const ggml_tensor * src,
+                                    const void * src_data,
                                     enum ggml_type dst_type,
                                     std::vector<uint8_t> & out_buf) {
     const int64_t n = ggml_nelements(src);
-    const void * src_data = ggml_get_data(src);
 
     if (src->type == dst_type) {
         // No conversion needed — caller should ideally have skipped this path
@@ -2136,9 +2137,10 @@ static bool load_supertonic_gguf_impl(const std::string & path,
     //   plain `ggml_mul`) expand to f32 so they don't trip `ggml_metal_op_bin`'s
     //   f32-only assertion.  Pretranspose pass covers f16 alongside f32/q8_0.
     ggml_context * tmp_ctx = nullptr;
-    // Measure mode reads shapes only; the real load keeps the historical
-    // full-copy open (its transient host cost is charged by the measure).
-    gguf_init_params gp = { /*.no_alloc=*/ measure != nullptr, /*.ctx=*/ &tmp_ctx };
+    // Always open with no_alloc=true and stream tensor payloads directly from
+    // the GGUF file in bounded scratch buffers, eliminating the ~300-600 MB
+    // duplicate full-model host RAM allocation.
+    gguf_init_params gp = { /*.no_alloc=*/ true, /*.ctx=*/ &tmp_ctx };
     gguf_context * gguf_ctx = gguf_init_from_file(path.c_str(), gp);
     if (!gguf_ctx) {
         fprintf(stderr, "load_supertonic_gguf: failed to open '%s'\n", path.c_str());
@@ -2546,43 +2548,83 @@ static bool load_supertonic_gguf_impl(const std::string & path,
         if (!measure)
         ggml_backend_buffer_set_usage(model.buffer_w, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
-        if (!measure)
-        for (ggml_tensor * cur = ggml_get_first_tensor(model.ctx_w);
-             cur;
-             cur = ggml_get_next_tensor(model.ctx_w, cur)) {
-            ggml_tensor * src = ggml_get_tensor(tmp_ctx, ggml_get_name(cur));
-            if (!src) {
-                // Pre-baked tensor (F2 / F6 / future audit phases):
-                // declared in model.ctx_w earlier in this function but
-                // doesn't have a GGUF source row — data is uploaded by
-                // the dedicated post-bind hook further down.  Skip
-                // here so we don't deref a null `src`.
-                continue;
+        if (!measure) {
+            std::ifstream gguf_fin(std::filesystem::path(path), std::ios::binary);
+            if (!gguf_fin) {
+                throw std::runtime_error("failed to reopen GGUF file for streaming upload: " + path);
             }
-            // Preserve the curated F16 materialisation path's conversion
-            // semantics while limiting both scratch arrays to one tensor.
-            if (f16_materialised_names.count(ggml_get_name(cur)) != 0) {
-                std::vector<float> src_f32;
-                if (should_expand_supertonic_tensor(src->type)) {
-                    src_f32 = expand_supertonic_tensor_to_f32(src);
-                } else {
-                    const int64_t n = ggml_nelements(src);
-                    src_f32.resize((size_t) n);
-                    std::memcpy(src_f32.data(), ggml_get_data(src), (size_t) n * sizeof(float));
+            const size_t data_base = gguf_get_data_offset(gguf_ctx);
+            static constexpr size_t kUploadChunkBytes = 8ULL * 1024ULL * 1024ULL;
+            std::vector<uint8_t> scratch_read;
+            std::vector<float> src_f32;
+            std::vector<uint16_t> f16_buf;
+            std::vector<uint8_t> converted;
+
+            for (ggml_tensor * cur = ggml_get_first_tensor(model.ctx_w);
+                 cur;
+                 cur = ggml_get_next_tensor(model.ctx_w, cur)) {
+                const char * tname = ggml_get_name(cur);
+                ggml_tensor * src = ggml_get_tensor(tmp_ctx, tname);
+                if (!src) {
+                    // Pre-baked tensor (declared in model.ctx_w, no GGUF source row).
+                    continue;
                 }
-                std::vector<uint16_t> f16(src_f32.size());
-                ggml_fp32_to_fp16_row(src_f32.data(),
-                                      reinterpret_cast<ggml_fp16_t *>(f16.data()),
-                                      (int64_t) src_f32.size());
-                ggml_backend_tensor_set(cur, f16.data(), 0, f16.size() * sizeof(uint16_t));
-                continue;
-            }
-            if (needs_supertonic_tensor_conversion(src->type, cur->type)) {
-                std::vector<uint8_t> converted;
-                convert_supertonic_tensor_data(src, cur->type, converted);
-                ggml_backend_tensor_set(cur, converted.data(), 0, converted.size());
-            } else {
-                ggml_backend_tensor_set(cur, ggml_get_data(src), 0, ggml_nbytes(src));
+                const int64_t tidx = gguf_find_tensor(gguf_ctx, tname);
+                if (tidx < 0) {
+                    throw std::runtime_error(std::string("GGUF tensor index missing for ") + tname);
+                }
+                const size_t nbytes_src = gguf_get_tensor_size(gguf_ctx, tidx);
+                const size_t foff = data_base + gguf_get_tensor_offset(gguf_ctx, tidx);
+                gguf_fin.seekg(static_cast<std::streamoff>(foff), std::ios::beg);
+                if (!gguf_fin) {
+                    throw std::runtime_error(std::string("GGUF seek failed for ") + tname);
+                }
+
+                const bool need_f16_mat = f16_materialised_names.count(tname) != 0;
+                const bool need_conv = !need_f16_mat && needs_supertonic_tensor_conversion(src->type, cur->type);
+
+                if (!need_f16_mat && !need_conv && nbytes_src > kUploadChunkBytes) {
+                    scratch_read.resize(kUploadChunkBytes);
+                    size_t done = 0;
+                    while (done < nbytes_src) {
+                        const size_t take = std::min(kUploadChunkBytes, nbytes_src - done);
+                        gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(take));
+                        if (!gguf_fin) {
+                            throw std::runtime_error(std::string("GGUF read failed for ") + tname);
+                        }
+                        ggml_backend_tensor_set(cur, scratch_read.data(), done, take);
+                        done += take;
+                    }
+                    continue;
+                }
+
+                scratch_read.resize(nbytes_src);
+                if (nbytes_src > 0) {
+                    gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(nbytes_src));
+                    if (!gguf_fin) {
+                        throw std::runtime_error(std::string("GGUF read failed for ") + tname);
+                    }
+                }
+
+                if (need_f16_mat) {
+                    if (should_expand_supertonic_tensor(src->type)) {
+                        src_f32 = expand_supertonic_tensor_to_f32(src, scratch_read.data());
+                    } else {
+                        const int64_t n = ggml_nelements(src);
+                        src_f32.resize((size_t) n);
+                        std::memcpy(src_f32.data(), scratch_read.data(), (size_t) n * sizeof(float));
+                    }
+                    f16_buf.resize(src_f32.size());
+                    ggml_fp32_to_fp16_row(src_f32.data(),
+                                          reinterpret_cast<ggml_fp16_t *>(f16_buf.data()),
+                                          (int64_t) src_f32.size());
+                    ggml_backend_tensor_set(cur, f16_buf.data(), 0, f16_buf.size() * sizeof(uint16_t));
+                } else if (need_conv) {
+                    convert_supertonic_tensor_data(src, scratch_read.data(), cur->type, converted);
+                    ggml_backend_tensor_set(cur, converted.data(), 0, converted.size());
+                } else if (nbytes_src > 0) {
+                    ggml_backend_tensor_set(cur, scratch_read.data(), 0, nbytes_src);
+                }
             }
         }
 

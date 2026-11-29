@@ -823,7 +823,7 @@ static void on_tts_stream_chunk(
 static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info) {
     size_t argc = 3; napi_value argv[3];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
     if (!h || argc < 3) return NULL;
     char * text = dup_js_str(env, argv[1]);
     NodeTtsStreamCtx sctx = { env, argv[2] };
@@ -836,7 +836,7 @@ static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info
 static napi_value js_tts_cancel(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
     if (h) avf_tts_cancel(h);
     return NULL;
 }
@@ -844,7 +844,7 @@ static napi_value js_tts_cancel(napi_env env, napi_callback_info info) {
 static napi_value js_tts_synthesize(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value argv[2];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_tts_t * h = (avf_tts_t *)unwrap_ptr(env, argv[0]);
+    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
     if (!h) return NULL;
     char * text = dup_js_str(env, argv[1]);
     avf_audio_buffer_t buf = {0};

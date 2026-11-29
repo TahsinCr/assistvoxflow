@@ -728,6 +728,9 @@ struct Engine::Impl {
             }
             if (on_chunk) on_chunk(emit.data(), emit.size(), k, is_last);
 
+            if (k == 0 && n_chunks > 1 && !emit.empty()) {
+                full.pcm.reserve(emit.size() * n_chunks);
+            }
             full.pcm.insert(full.pcm.end(), emit.begin(), emit.end());
             full.duration_s += chunk_res.duration_s;
             if (k == 0) full.vector_estimator_synthesis_backend = std::move(chunk_res.vector_estimator_synthesis_backend);

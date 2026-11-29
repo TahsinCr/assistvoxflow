@@ -61,10 +61,10 @@ if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
 endif()
 
 # ----------------------------------------------------------------------------
-# 3. QVAC Supertonic 3 TTS (pruned: Supertonic + shared helpers only, NoBLAS)
+# 3. AssistVoxFlow Native Supertonic 3 TTS Engine
 # ----------------------------------------------------------------------------
 if (AVF_ENABLE_TTS)
-    set(AVF_TTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qvac-speech/engines/tts")
+    set(AVF_TTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/src/models/supertonic")
     add_library(avf_supertonic STATIC
         "${AVF_TTS_ROOT}/src/supertonic_gguf.cpp"
         "${AVF_TTS_ROOT}/src/supertonic_preprocess.cpp"
@@ -176,7 +176,7 @@ endif()
 if (AVF_ENABLE_GTCRN)
     target_include_directories(assistvoxflow PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gtcrn/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qvac-speech/engines/tts/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/models/supertonic/src"
     )
     set_source_files_properties(
         third_party/gtcrn/src/framework/modules/activation_modules.cpp
