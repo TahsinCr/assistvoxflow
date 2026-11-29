@@ -32,10 +32,47 @@ struct avf_session {
     // 10 ms frame / VAD segmentation state (16 kHz)
     static constexpr size_t kFrame10ms = 160;
     static constexpr size_t kVadWindow = 512; // Silero VAD native 32 ms window @ 16 kHz
+    struct PreRollRing {
+        std::vector<float> buf;
+        size_t head = 0;
+        size_t count = 0;
+
+        void push(float v, size_t max_cap) {
+            if (max_cap == 0) return;
+            if (buf.size() != max_cap) {
+                buf.assign(max_cap, 0.0f);
+                head = 0;
+                count = 0;
+            }
+            const size_t idx = (head + count) % max_cap;
+            buf[idx] = v;
+            if (count < max_cap) {
+                ++count;
+            } else {
+                head = (head + 1) % max_cap;
+            }
+        }
+
+        void copy_to(std::vector<float> & dst) const {
+            dst.resize(count);
+            if (count == 0) return;
+            const size_t first = std::min(count, buf.size() - head);
+            std::memcpy(dst.data(), buf.data() + head, first * sizeof(float));
+            if (count > first) {
+                std::memcpy(dst.data() + first, buf.data(), (count - first) * sizeof(float));
+            }
+        }
+
+        void clear() {
+            head = 0;
+            count = 0;
+        }
+    };
+
     std::vector<float> capture_fifo;
     std::vector<float> vad_fifo;
     std::vector<float> stt_fifo;
-    std::deque<float> pre_roll_ring;
+    PreRollRing pre_roll_ring;
     std::vector<float> utterance_buf;
     std::vector<float> denoise_scratch;
     std::vector<float> pending_speech_buf;
@@ -142,7 +179,7 @@ struct avf_session {
                         in_speech = true;
                         silence_ms = 0;
                         speech_ms = pending_speech_ms;
-                        utterance_buf.assign(pre_roll_ring.begin(), pre_roll_ring.end());
+                        pre_roll_ring.copy_to(utterance_buf);
                         utterance_buf.insert(utterance_buf.end(),
                                              pending_speech_buf.begin(), pending_speech_buf.end());
                         pending_speech_buf.clear();
@@ -169,15 +206,12 @@ struct avf_session {
                     silence_ms += step_ms;
                 } else {
                     if (!pending_speech_buf.empty()) {
-                        for (float s : pending_speech_buf) pre_roll_ring.push_back(s);
+                        for (float s : pending_speech_buf) pre_roll_ring.push(s, max_pre_roll);
                         pending_speech_buf.clear();
                         pending_speech_ms = 0;
                     }
                     for (size_t i = 0; i < stt_take; ++i) {
-                        pre_roll_ring.push_back(stt_in[i]);
-                    }
-                    while (pre_roll_ring.size() > max_pre_roll) {
-                        pre_roll_ring.pop_front();
+                        pre_roll_ring.push(stt_in[i], max_pre_roll);
                     }
                     ++silent_frames;
                     // Reset Silero VAD internal state periodically during silence so detect_no_reset stays ~1ms
@@ -221,6 +255,9 @@ struct avf_session {
                     }
                 }
                 utterance_buf.clear();
+                if (utterance_buf.capacity() > 480000) {
+                    utterance_buf.shrink_to_fit();
+                }
                 if (vad) avf_vad_reset(vad);
             }
         }

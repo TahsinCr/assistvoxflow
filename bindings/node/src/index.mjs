@@ -110,6 +110,12 @@ export class AudioProcessor {
   processCapture(capture10ms) {
     return native.audioProcProcessCapture(this._h, capture10ms);
   }
+  close() {
+    if (this._h) {
+      native.audioProcFree(this._h);
+      this._h = null;
+    }
+  }
 }
 
 export class Denoiser {
@@ -126,6 +132,12 @@ export class Denoiser {
   denoiseOffline(samples16k) {
     return native.denoiserDenoiseOffline(this._h, samples16k);
   }
+  close() {
+    if (this._h) {
+      native.denoiserFree(this._h);
+      this._h = null;
+    }
+  }
 }
 
 export class VAD {
@@ -138,6 +150,12 @@ export class VAD {
   }
   detect(samples16k) {
     return native.vadDetect(this._h, samples16k);
+  }
+  close() {
+    if (this._h) {
+      native.vadFree(this._h);
+      this._h = null;
+    }
   }
 }
 
@@ -177,6 +195,12 @@ export class STT {
   transcribe(input) {
     if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
     return native.sttTranscribePcm(this._h, input);
+  }
+  close() {
+    if (this._h) {
+      native.sttFree(this._h);
+      this._h = null;
+    }
   }
 }
 
@@ -220,6 +244,12 @@ export class BalbalSTT {
       return native.balbalTranscribePcm(this._h, buf.samples);
     }
     return native.balbalTranscribePcm(this._h, input);
+  }
+  close() {
+    if (this._h) {
+      native.balbalFree(this._h);
+      this._h = null;
+    }
   }
 }
 
@@ -274,6 +304,12 @@ export class TTS {
   }
   cancel() {
     return native.ttsCancel(this._h);
+  }
+  close() {
+    if (this._h) {
+      native.ttsFree(this._h);
+      this._h = null;
+    }
   }
 }
 

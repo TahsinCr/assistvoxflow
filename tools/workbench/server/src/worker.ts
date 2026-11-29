@@ -347,15 +347,19 @@ function applyAudioPipeline(
       agc2: Boolean(opts.useAgc2),
       highPassFilter: Boolean(opts.useHpf),
     });
-    const out = new Float32Array(pcm.length);
-    for (let off = 0; off < pcm.length; off += 160) {
-      const len = Math.min(160, pcm.length - off);
-      const chunk = new Float32Array(160);
-      chunk.set(pcm.subarray(off, off + len));
-      const proc = ap.processCapture(chunk);
-      out.set(proc.subarray(0, len), off);
+    try {
+      const out = new Float32Array(pcm.length);
+      for (let off = 0; off < pcm.length; off += 160) {
+        const len = Math.min(160, pcm.length - off);
+        const chunk = new Float32Array(160);
+        chunk.set(pcm.subarray(off, off + len));
+        const proc = ap.processCapture(chunk);
+        out.set(proc.subarray(0, len), off);
+      }
+      pcm = out;
+    } finally {
+      ap.close();
     }
-    pcm = out;
     if (opts.useHpf) applied.push('hpf');
     if (opts.useAgc2) applied.push('agc2');
   }
@@ -470,50 +474,54 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         isTemp = true;
       }
 
-      const t0 = performance.now();
-      let ttfaMs: number | null = null;
-      let chunksCount = 0;
-      let sr = 44100;
-      let samples: Float32Array;
+      try {
+        const t0 = performance.now();
+        let ttfaMs: number | null = null;
+        let chunksCount = 0;
+        let sr = 44100;
+        let samples: Float32Array;
 
-      if (p.streaming_mode) {
-        const parts: Float32Array[] = [];
-        ttsInst.synthesizeStream(text, (chunk: Float32Array, rate: number) => {
-          if (ttfaMs === null) ttfaMs = performance.now() - t0;
-          sr = rate;
-          parts.push(new Float32Array(chunk));
-          chunksCount += 1;
-        });
-        const total = parts.reduce((acc, a) => acc + a.length, 0);
-        samples = new Float32Array(total);
-        let off = 0;
-        for (const a of parts) {
-          samples.set(a, off);
-          off += a.length;
+        if (p.streaming_mode) {
+          const parts: Float32Array[] = [];
+          ttsInst.synthesizeStream(text, (chunk: Float32Array, rate: number) => {
+            if (ttfaMs === null) ttfaMs = performance.now() - t0;
+            sr = rate;
+            parts.push(new Float32Array(chunk));
+            chunksCount += 1;
+          });
+          const total = parts.reduce((acc, a) => acc + a.length, 0);
+          samples = new Float32Array(total);
+          let off = 0;
+          for (const a of parts) {
+            samples.set(a, off);
+            off += a.length;
+          }
+        } else {
+          const buf = ttsInst.synthesize(text);
+          samples = new Float32Array(buf.samples);
+          sr = buf.sampleRate;
+          chunksCount = 1;
+          ttfaMs = performance.now() - t0;
         }
-      } else {
-        const buf = ttsInst.synthesize(text);
-        samples = new Float32Array(buf.samples);
-        sr = buf.sampleRate;
-        chunksCount = 1;
-        ttfaMs = performance.now() - t0;
-      }
 
-      const wallMs = performance.now() - t0;
-      if (!isTemp) recordUse('tts', wallMs);
-      const audioSec = samples.length / Math.max(1, sr);
-      return {
-        active_backend: ttsInst.activeBackend,
-        used_preloaded: !isTemp,
-        load_ms: loadMs,
-        sample_rate: sr,
-        audio_sec: Math.round(audioSec * 1000) / 1000,
-        wall_ms: Math.round(wallMs * 100) / 100,
-        ttfa_ms: ttfaMs !== null ? Math.round(ttfaMs * 100) / 100 : null,
-        rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
-        chunks: chunksCount,
-        samples,
-      };
+        const wallMs = performance.now() - t0;
+        if (!isTemp) recordUse('tts', wallMs);
+        const audioSec = samples.length / Math.max(1, sr);
+        return {
+          active_backend: ttsInst.activeBackend,
+          used_preloaded: !isTemp,
+          load_ms: loadMs,
+          sample_rate: sr,
+          audio_sec: Math.round(audioSec * 1000) / 1000,
+          wall_ms: Math.round(wallMs * 100) / 100,
+          ttfa_ms: ttfaMs !== null ? Math.round(ttfaMs * 100) / 100 : null,
+          rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
+          chunks: chunksCount,
+          samples,
+        };
+      } finally {
+        if (isTemp) closeInst(ttsInst);
+      }
     }
 
     case 'tts_stream_start': {
@@ -573,81 +581,97 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const origSr = buf.sampleRate;
       const audioSec = pcm.length / 16000;
 
-      let denInst = resident.denoiser?.inst;
-      if (p.denoise && !denInst) {
-        const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
-        if (dp) denInst = await avf.Denoiser.create({ model: dp });
-      }
-      const pipe = applyAudioPipeline(pcm, {
-        useHpf: p.use_hpf,
-        useAgc2: p.use_agc2,
-        useDenoiser: p.denoise,
-        denoiseInst: denInst,
-      });
-      pcm = pipe.pcm;
-
-      let vadSpeech: boolean | null = null;
-      if (p.use_vad) {
-        let vadInst = resident.vad?.inst;
-        if (!vadInst) {
-          const vp = resolveModelPath('vad', 'auto');
-          if (vp) vadInst = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
+      let tempDen: any = null;
+      let tempVad: any = null;
+      let tempStt: any = null;
+      try {
+        let denInst = resident.denoiser?.inst;
+        if (p.denoise && !denInst) {
+          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          if (dp) {
+            tempDen = await avf.Denoiser.create({ model: dp });
+            denInst = tempDen;
+          }
         }
-        if (vadInst) vadSpeech = Boolean(vadInst.detect(pcm));
-      }
+        const pipe = applyAudioPipeline(pcm, {
+          useHpf: p.use_hpf,
+          useAgc2: p.use_agc2,
+          useDenoiser: p.denoise,
+          denoiseInst: denInst,
+        });
+        pcm = pipe.pcm;
 
-      let sttEntry = p.use_loaded !== false ? resident.stt : null;
-      let sttInst = sttEntry?.inst;
-      let isBalbal = sttEntry?.isBalbal ?? false;
-      let loadMs = 0;
-      if (!sttInst) {
-        const sp = resolveModelPath('stt', String(p.model || 'auto'));
-        if (!sp) throw new Error(`STT model not found: ${p.model}`);
-        const tLd = performance.now();
-        isBalbal = isBalbalFile(sp);
-        if (isBalbal) {
-          sttInst = await avf.BalbalSTT.create({
-            model: sp,
-            backend: String(p.backend || 'auto'),
-            deviceIndex: Number(p.device_index ?? -1),
-            threads: Number(p.threads || 0),
-            temperature: Number(p.balbal_temperature ?? 1.0),
-            blankBias: Number(p.balbal_blank_bias ?? 0.0),
-            itn: Boolean(p.balbal_itn ?? true),
-          });
-        } else {
-          sttInst = await avf.STT.create({
-            model: sp,
-            language: String(p.language || 'auto'),
-            backend: String(p.backend || 'auto'),
-            threads: Number(p.threads || 0),
-            flashAttn: Boolean(p.flash_attn ?? true),
-            beamSize: Number(p.beam_size || 0),
-            temperature: Number(p.temperature || 0),
-            initialPrompt: p.initial_prompt || null,
-          });
+        let vadSpeech: boolean | null = null;
+        if (p.use_vad) {
+          let vadInst = resident.vad?.inst;
+          if (!vadInst) {
+            const vp = resolveModelPath('vad', 'auto');
+            if (vp) {
+              tempVad = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
+              vadInst = tempVad;
+            }
+          }
+          if (vadInst) vadSpeech = Boolean(vadInst.detect(pcm));
         }
-        loadMs = Math.round((performance.now() - tLd) * 100) / 100;
+
+        let sttEntry = p.use_loaded !== false ? resident.stt : null;
+        let sttInst = sttEntry?.inst;
+        let isBalbal = sttEntry?.isBalbal ?? false;
+        let loadMs = 0;
+        if (!sttInst) {
+          const sp = resolveModelPath('stt', String(p.model || 'auto'));
+          if (!sp) throw new Error(`STT model not found: ${p.model}`);
+          const tLd = performance.now();
+          isBalbal = isBalbalFile(sp);
+          if (isBalbal) {
+            tempStt = await avf.BalbalSTT.create({
+              model: sp,
+              backend: String(p.backend || 'auto'),
+              deviceIndex: Number(p.device_index ?? -1),
+              threads: Number(p.threads || 0),
+              temperature: Number(p.balbal_temperature ?? 1.0),
+              blankBias: Number(p.balbal_blank_bias ?? 0.0),
+              itn: Boolean(p.balbal_itn ?? true),
+            });
+          } else {
+            tempStt = await avf.STT.create({
+              model: sp,
+              language: String(p.language || 'auto'),
+              backend: String(p.backend || 'auto'),
+              threads: Number(p.threads || 0),
+              flashAttn: Boolean(p.flash_attn ?? true),
+              beamSize: Number(p.beam_size || 0),
+              temperature: Number(p.temperature || 0),
+              initialPrompt: p.initial_prompt || null,
+            });
+          }
+          sttInst = tempStt;
+          loadMs = Math.round((performance.now() - tLd) * 100) / 100;
+        }
+
+        const t0 = performance.now();
+        const res = sttInst.transcribe(pcm);
+        const wallMs = performance.now() - t0;
+        if (sttEntry && !tempStt) recordUse('stt', wallMs);
+
+        return {
+          active_backend: sttInst.activeBackend,
+          used_preloaded: Boolean(sttEntry && !tempStt),
+          load_ms: loadMs,
+          orig_sample_rate: origSr,
+          audio_sec: Math.round(audioSec * 1000) / 1000,
+          wall_ms: Math.round(wallMs * 100) / 100,
+          rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
+          detected_language: res.language || 'auto',
+          text: String(res.text || '').trim(),
+          vad_speech: vadSpeech,
+          segments: (res.segments || []).map((s: any) => ({ t0_ms: s.t0Ms, t1_ms: s.t1Ms, text: s.text })),
+        };
+      } finally {
+        closeInst(tempStt);
+        closeInst(tempVad);
+        closeInst(tempDen);
       }
-
-      const t0 = performance.now();
-      const res = sttInst.transcribe(pcm);
-      const wallMs = performance.now() - t0;
-      if (sttEntry) recordUse('stt', wallMs);
-
-      return {
-        active_backend: sttInst.activeBackend,
-        used_preloaded: Boolean(sttEntry),
-        load_ms: loadMs,
-        orig_sample_rate: origSr,
-        audio_sec: Math.round(audioSec * 1000) / 1000,
-        wall_ms: Math.round(wallMs * 100) / 100,
-        rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
-        detected_language: res.language || 'auto',
-        text: String(res.text || '').trim(),
-        vad_speech: vadSpeech,
-        segments: (res.segments || []).map((s: any) => ({ t0_ms: s.t0Ms, t1_ms: s.t1Ms, text: s.text })),
-      };
     }
 
     case 'denoise': {
@@ -656,107 +680,129 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const pcmIn = pipe.pcm;
       let denInst = p.use_loaded !== false ? resident.denoiser?.inst : null;
       const preloaded = Boolean(denInst);
+      let tempDen: any = null;
       if (!denInst) {
         const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
         if (!dp) throw new Error('gtcrn_streaming.safetensors not found in data/models/');
-        denInst = await avf.Denoiser.create({ model: dp });
+        tempDen = await avf.Denoiser.create({ model: dp });
+        denInst = tempDen;
       }
-      const t0 = performance.now();
-      const out = new Float32Array(denInst.denoiseOffline(pcmIn));
-      const wallMs = performance.now() - t0;
-      if (preloaded) recordUse('denoiser', wallMs);
-      const audioSec = pcmIn.length / 16000;
-      return {
-        used_preloaded: preloaded,
-        audio_sec: Math.round(audioSec * 1000) / 1000,
-        wall_ms: Math.round(wallMs * 100) / 100,
-        rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
-        pcmIn,
-        pcmOut: out,
-      };
+      try {
+        const t0 = performance.now();
+        const out = new Float32Array(denInst.denoiseOffline(pcmIn));
+        const wallMs = performance.now() - t0;
+        if (preloaded) recordUse('denoiser', wallMs);
+        const audioSec = pcmIn.length / 16000;
+        return {
+          used_preloaded: preloaded,
+          audio_sec: Math.round(audioSec * 1000) / 1000,
+          wall_ms: Math.round(wallMs * 100) / 100,
+          rtf: Math.round(((wallMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
+          pcmIn,
+          pcmOut: out,
+        };
+      } finally {
+        closeInst(tempDen);
+      }
     }
 
     case 'audio_lab': {
       const buf = avf.loadAudio(p.wavPath, 16000, 1);
       const pcmRaw = new Float32Array(buf.samples);
-      let denInst = resident.denoiser?.inst;
-      if (p.use_denoiser && !denInst) {
-        const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
-        if (dp) denInst = await avf.Denoiser.create({ model: dp });
-      }
-      const t0 = performance.now();
-      const noisyPipe = applyAudioPipeline(pcmRaw, { addNoiseLevel: Number(p.add_noise_level || 0) });
-      const pcmIn = noisyPipe.pcm;
-      const outPipe = applyAudioPipeline(pcmIn, {
-        useHpf: p.use_hpf,
-        useAgc2: p.use_agc2,
-        useDenoiser: p.use_denoiser,
-        denoiseInst: denInst,
-      });
-      const pcmOut = outPipe.pcm;
-      const wallMs = Math.round((performance.now() - t0) * 100) / 100;
-      const [inRmsDb, inPeakDb] = dbfs(pcmIn);
-      const [outRmsDb, outPeakDb] = dbfs(pcmOut);
-
-      let vadSpeech: boolean | null = null;
-      if (p.run_vad) {
-        let vadInst = resident.vad?.inst;
-        if (!vadInst) {
-          const vp = resolveModelPath('vad', 'auto');
-          if (vp) vadInst = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
+      let tempDen: any = null;
+      let tempVad: any = null;
+      let tempStt: any = null;
+      try {
+        let denInst = resident.denoiser?.inst;
+        if (p.use_denoiser && !denInst) {
+          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          if (dp) {
+            tempDen = await avf.Denoiser.create({ model: dp });
+            denInst = tempDen;
+          }
         }
-        if (vadInst) vadSpeech = Boolean(vadInst.detect(pcmOut));
-      }
+        const t0 = performance.now();
+        const noisyPipe = applyAudioPipeline(pcmRaw, { addNoiseLevel: Number(p.add_noise_level || 0) });
+        const pcmIn = noisyPipe.pcm;
+        const outPipe = applyAudioPipeline(pcmIn, {
+          useHpf: p.use_hpf,
+          useAgc2: p.use_agc2,
+          useDenoiser: p.use_denoiser,
+          denoiseInst: denInst,
+        });
+        const pcmOut = outPipe.pcm;
+        const wallMs = Math.round((performance.now() - t0) * 100) / 100;
+        const [inRmsDb, inPeakDb] = dbfs(pcmIn);
+        const [outRmsDb, outPeakDb] = dbfs(pcmOut);
 
-      let sttText: string | null = null;
-      let sttLang: string | null = null;
-      let sttMetrics: any = null;
-      let rawSttText: string | null = null;
-      let rawSttLang: string | null = null;
-      let rawSttMetrics: any = null;
-
-      if (p.run_stt) {
-        let sttEntry = resident.stt;
-        let sttInst = sttEntry?.inst;
-        if (!sttInst) {
-          const sp = resolveModelPath('stt', String(p.stt_model || 'auto'));
-          if (!sp) throw new Error(`STT model not found: ${p.stt_model}`);
-          sttInst = isBalbalFile(sp)
-            ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
-            : await avf.STT.create({ model: sp, language: String(p.language || 'auto'), backend: String(p.backend || 'auto') });
+        let vadSpeech: boolean | null = null;
+        if (p.run_vad) {
+          let vadInst = resident.vad?.inst;
+          if (!vadInst) {
+            const vp = resolveModelPath('vad', 'auto');
+            if (vp) {
+              tempVad = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
+              vadInst = tempVad;
+            }
+          }
+          if (vadInst) vadSpeech = Boolean(vadInst.detect(pcmOut));
         }
-        const tStt = performance.now();
-        const r = sttInst.transcribe(pcmOut);
-        if (sttEntry) recordUse('stt', performance.now() - tStt);
-        sttText = String(r.text || '').trim();
-        sttLang = r.language || 'auto';
-        if (String(p.reference_text || '').trim()) sttMetrics = werCer(p.reference_text, sttText);
-        if (p.compare_raw_stt && outPipe.applied.length > 0) {
-          const rRaw = sttInst.transcribe(pcmIn);
-          rawSttText = String(rRaw.text || '').trim();
-          rawSttLang = rRaw.language || 'auto';
-          if (String(p.reference_text || '').trim()) rawSttMetrics = werCer(p.reference_text, rawSttText);
-        }
-      }
 
-      return {
-        audio_sec: Math.round((pcmIn.length / 16000) * 1000) / 1000,
-        wall_ms: wallMs,
-        applied: outPipe.applied,
-        in_rms_db: inRmsDb,
-        in_peak_db: inPeakDb,
-        out_rms_db: outRmsDb,
-        out_peak_db: outPeakDb,
-        vad_speech: vadSpeech,
-        stt_text: sttText,
-        stt_lang: sttLang,
-        stt_metrics: sttMetrics,
-        raw_stt_text: rawSttText,
-        raw_stt_lang: rawSttLang,
-        raw_stt_metrics: rawSttMetrics,
-        pcmIn,
-        pcmOut,
-      };
+        let sttText: string | null = null;
+        let sttLang: string | null = null;
+        let sttMetrics: any = null;
+        let rawSttText: string | null = null;
+        let rawSttLang: string | null = null;
+        let rawSttMetrics: any = null;
+
+        if (p.run_stt) {
+          const sttEntry = resident.stt;
+          let sttInst = sttEntry?.inst;
+          if (!sttInst) {
+            const sp = resolveModelPath('stt', String(p.stt_model || 'auto'));
+            if (!sp) throw new Error(`STT model not found: ${p.stt_model}`);
+            tempStt = isBalbalFile(sp)
+              ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
+              : await avf.STT.create({ model: sp, language: String(p.language || 'auto'), backend: String(p.backend || 'auto') });
+            sttInst = tempStt;
+          }
+          const tStt = performance.now();
+          const r = sttInst.transcribe(pcmOut);
+          if (sttEntry) recordUse('stt', performance.now() - tStt);
+          sttText = String(r.text || '').trim();
+          sttLang = r.language || 'auto';
+          if (String(p.reference_text || '').trim()) sttMetrics = werCer(p.reference_text, sttText);
+          if (p.compare_raw_stt && outPipe.applied.length > 0) {
+            const rRaw = sttInst.transcribe(pcmIn);
+            rawSttText = String(rRaw.text || '').trim();
+            rawSttLang = rRaw.language || 'auto';
+            if (String(p.reference_text || '').trim()) rawSttMetrics = werCer(p.reference_text, rawSttText);
+          }
+        }
+
+        return {
+          audio_sec: Math.round((pcmIn.length / 16000) * 1000) / 1000,
+          wall_ms: wallMs,
+          applied: outPipe.applied,
+          in_rms_db: inRmsDb,
+          in_peak_db: inPeakDb,
+          out_rms_db: outRmsDb,
+          out_peak_db: outPeakDb,
+          vad_speech: vadSpeech,
+          stt_text: sttText,
+          stt_lang: sttLang,
+          stt_metrics: sttMetrics,
+          raw_stt_text: rawSttText,
+          raw_stt_lang: rawSttLang,
+          raw_stt_metrics: rawSttMetrics,
+          pcmIn,
+          pcmOut,
+        };
+      } finally {
+        closeInst(tempStt);
+        closeInst(tempVad);
+        closeInst(tempDen);
+      }
     }
 
     case 'audio_lab_bench': {
@@ -765,24 +811,32 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const audioSec = Math.round((basePcm.length / 16000) * 1000) / 1000;
       const [inRmsDb, inPeakDb] = dbfs(basePcm);
       let denInst = resident.denoiser?.inst;
-      if (!denInst) {
-        const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
-        if (dp) denInst = await avf.Denoiser.create({ model: dp });
-      }
+      let tempDen: any = null;
       const presets: string[] = p.presets?.length ? p.presets : ['raw', 'hpf', 'agc2', 'hpf+agc2', 'gtcrn', 'hpf+agc2+gtcrn'];
       const presetAudio: Record<string, Float32Array> = {};
       const presetStats: Record<string, any> = {};
-      for (const name of presets) {
-        const tP = performance.now();
-        const pipe = applyAudioPipeline(basePcm, {
-          useHpf: name.includes('hpf'),
-          useAgc2: name.includes('agc2'),
-          useDenoiser: name.includes('gtcrn'),
-          denoiseInst: denInst,
-        });
-        presetAudio[name] = pipe.pcm;
-        const [rDb, pDb] = dbfs(pipe.pcm);
-        presetStats[name] = { prep_ms: Math.round((performance.now() - tP) * 100) / 100, rms_db: rDb, peak_db: pDb };
+      try {
+        if (!denInst) {
+          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          if (dp) {
+            tempDen = await avf.Denoiser.create({ model: dp });
+            denInst = tempDen;
+          }
+        }
+        for (const name of presets) {
+          const tP = performance.now();
+          const pipe = applyAudioPipeline(basePcm, {
+            useHpf: name.includes('hpf'),
+            useAgc2: name.includes('agc2'),
+            useDenoiser: name.includes('gtcrn'),
+            denoiseInst: denInst,
+          });
+          presetAudio[name] = pipe.pcm;
+          const [rDb, pDb] = dbfs(pipe.pcm);
+          presetStats[name] = { prep_ms: Math.round((performance.now() - tP) * 100) / 100, rms_db: rDb, peak_db: pDb };
+        }
+      } finally {
+        closeInst(tempDen);
       }
 
       const models: string[] = p.stt_models || [];
@@ -799,26 +853,30 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         const sttInst = isB
           ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
           : await avf.STT.create({ model: sp, language: String(p.language || 'auto'), backend: String(p.backend || 'auto') });
-        const loadMs = Math.round((performance.now() - tLd) * 100) / 100;
-        for (const pName of presets) {
-          const tS = performance.now();
-          const r = sttInst.transcribe(presetAudio[pName]);
-          const sttMs = Math.round((performance.now() - tS) * 100) / 100;
-          const txt = String(r.text || '').trim();
-          results.push({
-            model: path.basename(sp),
-            preset: pName,
-            mode: 'Normal',
-            active_backend: sttInst.activeBackend,
-            load_ms: loadMs,
-            prep_ms: presetStats[pName].prep_ms,
-            stt_ms: sttMs,
-            rtf: Math.round(((sttMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
-            rms_db: presetStats[pName].rms_db,
-            detected_language: r.language || p.language,
-            text: txt,
-            ...(refText ? werCer(refText, txt) : {}),
-          });
+        try {
+          const loadMs = Math.round((performance.now() - tLd) * 100) / 100;
+          for (const pName of presets) {
+            const tS = performance.now();
+            const r = sttInst.transcribe(presetAudio[pName]);
+            const sttMs = Math.round((performance.now() - tS) * 100) / 100;
+            const txt = String(r.text || '').trim();
+            results.push({
+              model: path.basename(sp),
+              preset: pName,
+              mode: 'Normal',
+              active_backend: sttInst.activeBackend,
+              load_ms: loadMs,
+              prep_ms: presetStats[pName].prep_ms,
+              stt_ms: sttMs,
+              rtf: Math.round(((sttMs / 1000) / Math.max(audioSec, 1e-6)) * 10000) / 10000,
+              rms_db: presetStats[pName].rms_db,
+              detected_language: r.language || p.language,
+              text: txt,
+              ...(refText ? werCer(refText, txt) : {}),
+            });
+          }
+        } finally {
+          closeInst(sttInst);
         }
       }
       return {
@@ -840,11 +898,17 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       }
       const ttsInst = await avf.TTS.create({ model: ttsPath, language: 'en', prewarm: true });
       const resamp = new avf.Resampler({ inSampleRate: 44100, outSampleRate: 16000, inChannels: 1, outChannels: 1 });
-      const blipBuf = ttsInst.synthesize('Hi');
-      const interBuf = ttsInst.synthesize('Stop immediately please');
-      const blipPcm = resamp.process(blipBuf.samples).subarray(0, 1024);
-      const interPcm = resamp.process(interBuf.samples);
-      resamp.close();
+      let blipPcm: Float32Array;
+      let interPcm: Float32Array;
+      try {
+        const blipBuf = ttsInst.synthesize('Hi');
+        const interBuf = ttsInst.synthesize('Stop immediately please');
+        blipPcm = resamp.process(blipBuf.samples).subarray(0, 1024);
+        interPcm = resamp.process(interBuf.samples);
+      } finally {
+        resamp.close();
+        closeInst(ttsInst);
+      }
 
       const strategies = ['immediate', 'sustained', 'high_threshold', 'stt_confirmed'];
       const rows: any[] = [];
@@ -1033,8 +1097,13 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       return { ok: true };
 
     case 'duplex_stop':
-      if (activeDuplex?.sess) activeDuplex.sess.close();
-      activeDuplex = null;
+      if (activeDuplex) {
+        if (activeDuplex.sess) activeDuplex.sess.close();
+        closeInst(activeDuplex.balbalStt);
+        closeInst(activeDuplex.vad);
+        closeInst(activeDuplex.den);
+        activeDuplex = null;
+      }
       return { ok: true };
 
     default:

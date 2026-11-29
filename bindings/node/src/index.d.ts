@@ -86,29 +86,34 @@ export class AudioProcessor {
   constructor(opts?: { sampleRate?: number; channels?: number; aec3?: boolean; agc2?: boolean; highPassFilter?: boolean; streamDelayMs?: number });
   analyzeRender(render10ms: Float32Array): void;
   processCapture(capture10ms: Float32Array): Float32Array;
+  close(): void;
 }
 
 export class Denoiser {
   static create(opts?: { model?: string; threads?: number; registry?: ModelRegistry }): Promise<Denoiser>;
   processPcm(samples16k: Float32Array): Float32Array;
   denoiseOffline(samples16k: Float32Array): Float32Array;
+  close(): void;
 }
 
 export class VAD {
   static create(opts?: { model?: string; threshold?: number; threads?: number; registry?: ModelRegistry }): Promise<VAD>;
   detect(samples16k: Float32Array): boolean;
+  close(): void;
 }
 
 export class STT {
   static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; registry?: ModelRegistry }): Promise<STT>;
   readonly activeBackend: string;
   transcribe(input: string | Float32Array): SttResult;
+  close(): void;
 }
 
 export class BalbalSTT {
   static create(opts?: { model?: string; quant?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<BalbalSTT>;
   readonly activeBackend: string;
   transcribe(input: string | Float32Array): SttResult;
+  close(): void;
 }
 
 export class TTS {
@@ -117,6 +122,7 @@ export class TTS {
   synthesize(text: string): AudioBuffer;
   synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void): void;
   cancel(): void;
+  close(): void;
 }
 
 export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';

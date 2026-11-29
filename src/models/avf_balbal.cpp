@@ -141,7 +141,7 @@ struct avf_balbal {
     std::vector<float> basis_host; // [514, 512]
     std::vector<float> fb_host;    // [80, 257]
     std::vector<float> inv_temp_host; // [pkm_heads]
-    static constexpr int64_t kMaxPosCache = 2048;
+    static constexpr int64_t kMaxPosCache = 1024;
     std::vector<float> sin_pos_cache; // [(2*kMaxPosCache - 1) * d_model]
     std::vector<float> ref_pos_cache; // [kMaxPosCache * refiner_width]
 
@@ -232,6 +232,7 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     if (!fin) return false;
     const size_t data_off = gguf_get_data_offset(b.gguf_ctx);
     const int64_t n_tensors = gguf_get_n_tensors(b.gguf_ctx);
+    constexpr size_t kChunkBytes = 8 * 1024 * 1024; // 8 MB streaming upload to avoid ~212 MB RSS spike
     std::vector<uint8_t> tmp_buf;
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(b.gguf_ctx, i);
@@ -239,10 +240,31 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         if (!t) continue;
         const size_t nb = ggml_nbytes(t);
         const size_t off = data_off + gguf_get_tensor_offset(b.gguf_ctx, i);
+        b.tensors[name] = t;
+
+        if (nb > kChunkBytes &&
+            std::strcmp(name, "frontend.basis") != 0 &&
+            std::strcmp(name, "frontend.fb") != 0 &&
+            std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") != 0 &&
+            std::strcmp(name, "ctc_extra.acoustic_memory.keys") != 0) {
+            tmp_buf.resize(kChunkBytes);
+            fin.seekg(static_cast<std::streamoff>(off));
+            size_t done = 0;
+            while (done < nb) {
+                const size_t take = std::min(kChunkBytes, nb - done);
+                fin.read(reinterpret_cast<char *>(tmp_buf.data()), static_cast<std::streamsize>(take));
+                if (!fin) return false;
+                ggml_backend_tensor_set(t, tmp_buf.data(), done, take);
+                done += take;
+            }
+            continue;
+        }
+
         tmp_buf.resize(nb);
         fin.seekg(static_cast<std::streamoff>(off));
         fin.read(reinterpret_cast<char *>(tmp_buf.data()), static_cast<std::streamsize>(nb));
         if (!fin) return false;
+
         if (std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0 && t->type == GGML_TYPE_F32) {
             // Pre-normalize PKM keys once at load time (saves 3 GPU L2_NORM dispatches per utterance)
             float * kp = reinterpret_cast<float *>(tmp_buf.data());
@@ -257,7 +279,6 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
             }
         }
         ggml_backend_tensor_set(t, tmp_buf.data(), 0, nb);
-        b.tensors[name] = t;
 
         if (std::strcmp(name, "frontend.basis") == 0) {
             b.basis_host.resize(nb / sizeof(float));
@@ -649,7 +670,7 @@ avf_status_t avf_balbal_transcribe(
     }
 
     // Build GGML graph for pre_encode -> Conformer layers -> CTC head -> 3-pass Refiner + PKM
-    const size_t meta_mem = 64 * 1024 * 1024;
+    const size_t meta_mem = 4 * 1024 * 1024;
     struct ggml_init_params cparams{meta_mem, nullptr, true};
     struct ggml_context * ctx = ggml_init(cparams);
     if (!ctx) {
@@ -854,7 +875,7 @@ avf_status_t avf_balbal_transcribe(
 
         // Subgraph A: recalled + PKM query & top-k candidate selection
         {
-            struct ggml_init_params pparams{16 * 1024 * 1024, nullptr, true};
+            struct ggml_init_params pparams{1 * 1024 * 1024, nullptr, true};
             struct ggml_context * pctx = ggml_init(pparams);
             struct ggml_tensor * st_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
@@ -995,7 +1016,7 @@ avf_status_t avf_balbal_transcribe(
 
         // Subgraph B: PKM value gather + 2-layer Transformer Decoder + state/probs update
         {
-            struct ggml_init_params pparams{16 * 1024 * 1024, nullptr, true};
+            struct ggml_init_params pparams{1 * 1024 * 1024, nullptr, true};
             struct ggml_context * pctx = ggml_init(pparams);
             struct ggml_tensor * rec_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
