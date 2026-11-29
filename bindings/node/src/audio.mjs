@@ -21,12 +21,10 @@ export class Resampler extends NativeHandle {
       }),
       native.resamplerFree,
     );
-    this._inSr = inSampleRate;
-    this._outSr = outSampleRate;
   }
 
   process(samples) {
-    return native.resamplerProcess(this._h, samples, this._inSr, this._outSr);
+    return native.resamplerProcess(this._h, samples);
   }
 }
 

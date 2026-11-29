@@ -48,6 +48,7 @@ class Resampler(NativeHandle):
         cfg.quality = 1 if quality == "sinc" else 0
         self._in_sr = in_sample_rate
         self._out_sr = out_sample_rate
+        self._in_ch = in_channels
         self._out_ch = out_channels
         handle = ctypes.c_void_p()
         check(lib.avf_resampler_create(ctypes.byref(cfg), ctypes.byref(handle)))
@@ -58,10 +59,13 @@ class Resampler(NativeHandle):
 
     def process(self, samples: Sequence[float] | object) -> Float32Array:
         ptr, n, _keep = to_c_float_array(samples)
-        cap_frames = int((n * self._out_sr) // self._in_sr) + 64
+        frames, remainder = divmod(n, self._in_ch)
+        if remainder:
+            raise ValueError("PCM length must be a multiple of input channels")
+        cap_frames = (frames * self._out_sr) // self._in_sr + 64
         out, out_ptr = empty_c_float_array(cap_frames * self._out_ch)
         written = ctypes.c_size_t(0)
-        check(self._lib.avf_resampler_process(self._handle, ptr, n, out_ptr, cap_frames, ctypes.byref(written)))
+        check(self._lib.avf_resampler_process(self._handle, ptr, frames, out_ptr, cap_frames, ctypes.byref(written)))
         return out[: int(written.value) * self._out_ch]
 
     __call__ = process
@@ -100,6 +104,7 @@ class AudioProcessor(NativeHandle):
         handle = ctypes.c_void_p()
         check(lib.avf_audio_proc_create(ctypes.byref(cfg), ctypes.byref(handle)))
         super().__init__(lib, handle)
+        self._channels = channels
 
     def reset(self) -> None:
         self._lib.avf_audio_proc_reset(self._handle)
@@ -109,12 +114,18 @@ class AudioProcessor(NativeHandle):
 
     def analyze_render(self, render_10ms: Sequence[float] | object) -> None:
         ptr, n, _keep = to_c_float_array(render_10ms)
-        check(self._lib.avf_audio_proc_analyze_render(self._handle, ptr, n))
+        frames, remainder = divmod(n, self._channels)
+        if remainder:
+            raise ValueError("PCM length must be a multiple of audio processor channels")
+        check(self._lib.avf_audio_proc_analyze_render(self._handle, ptr, frames))
 
     def process_capture(self, capture_10ms: Sequence[float] | object) -> Float32Array:
         ptr, n, _keep = to_c_float_array(capture_10ms)
+        frames, remainder = divmod(n, self._channels)
+        if remainder:
+            raise ValueError("PCM length must be a multiple of audio processor channels")
         out, out_ptr = empty_c_float_array(n)
-        check(self._lib.avf_audio_proc_process_capture(self._handle, ptr, n, out_ptr))
+        check(self._lib.avf_audio_proc_process_capture(self._handle, ptr, frames, out_ptr))
         return out
 
     __call__ = process_capture

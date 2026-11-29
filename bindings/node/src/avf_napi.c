@@ -193,23 +193,43 @@ static napi_value stt_result_to_js(napi_env env, const avf_stt_result_t * res) {
     return obj;
 }
 
-typedef struct { void * h; } NodeHandleWrap;
+typedef struct {
+    void * h;
+    size_t channels;
+} NodeHandleWrap;
 
-static napi_value wrap_handle(napi_env env, void * h, napi_finalize fin) {
+static napi_value wrap_handle_with_channels(napi_env env, void * h, napi_finalize fin, size_t channels) {
     NodeHandleWrap * w = (NodeHandleWrap *)malloc(sizeof(NodeHandleWrap));
-    w->h = h;
+    if (!w) {
+        napi_throw_error(env, NULL, "Could not allocate native handle");
+        return NULL;
+    }
+    *w = (NodeHandleWrap){h, channels};
     napi_value ext = NULL;
-    napi_create_external(env, w, fin, NULL, &ext);
+    if (napi_create_external(env, w, fin, NULL, &ext) != napi_ok) {
+        free(w);
+        napi_throw_error(env, NULL, "Could not create native handle");
+        return NULL;
+    }
     return ext;
 }
 
-static void * unwrap_handle(napi_env env, napi_value ext) {
+static napi_value wrap_handle(napi_env env, void * h, napi_finalize fin) {
+    return wrap_handle_with_channels(env, h, fin, 0);
+}
+
+static NodeHandleWrap * unwrap_handle_wrapper(napi_env env, napi_value ext) {
     NodeHandleWrap * w = NULL;
     if (napi_get_value_external(env, ext, (void **)&w) != napi_ok || !w || !w->h) {
         napi_throw_error(env, NULL, "Handle has been closed");
         return NULL;
     }
-    return w->h;
+    return w;
+}
+
+static void * unwrap_handle(napi_env env, napi_value ext) {
+    NodeHandleWrap * w = unwrap_handle_wrapper(env, ext);
+    return w ? w->h : NULL;
 }
 
 #define DEFINE_HANDLE_OPS(fin_name, js_free_name, c_type, free_fn) \
@@ -229,7 +249,11 @@ static void * unwrap_handle(napi_env env, napi_value ext) {
         return NULL; \
     }
 
-typedef struct { avf_resampler_t * h; } NodeResamplerWrap;
+typedef struct {
+    avf_resampler_t * h;
+    size_t in_rate, out_rate;
+    size_t in_channels, out_channels;
+} NodeResamplerWrap;
 
 static void fin_resampler(napi_env env, void * data, void * hint) {
     (void)env; (void)hint;
@@ -461,30 +485,55 @@ static napi_value js_resampler_create(napi_env env, napi_callback_info info) {
     avf_resampler_t * h = NULL;
     if (!check_avf(env, avf_resampler_create(&cfg, &h))) return NULL;
     NodeResamplerWrap * w = (NodeResamplerWrap *)malloc(sizeof(NodeResamplerWrap));
-    w->h = h;
+    if (!w) {
+        avf_resampler_free(h);
+        napi_throw_error(env, NULL, "Could not allocate resampler handle");
+        return NULL;
+    }
+    *w = (NodeResamplerWrap){h, cfg.in_sample_rate, cfg.out_sample_rate, cfg.in_channels, cfg.out_channels};
     napi_value ext = NULL;
-    napi_create_external(env, w, fin_resampler, NULL, &ext);
+    if (napi_create_external(env, w, fin_resampler, NULL, &ext) != napi_ok) {
+        fin_resampler(env, w, NULL);
+        napi_throw_error(env, NULL, "Could not create resampler handle");
+        return NULL;
+    }
     return ext;
 }
 
 static napi_value js_resampler_process(napi_env env, napi_callback_info info) {
-    size_t argc = 4;
-    napi_value argv[4];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    size_t argc = 2;
+    napi_value argv[2];
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, NULL, "Expected resampler handle and Float32Array");
+        return NULL;
+    }
     NodeResamplerWrap * w = (NodeResamplerWrap *)unwrap_ptr(env, argv[0]);
     if (!w || !w->h) return NULL;
     const float * ptr = NULL;
     size_t n = 0;
     if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
-    int32_t in_sr = 48000, out_sr = 16000;
-    if (argc >= 3) napi_get_value_int32(env, argv[2], &in_sr);
-    if (argc >= 4) napi_get_value_int32(env, argv[3], &out_sr);
-    size_t cap = (n * (size_t)out_sr) / (size_t)in_sr + 128;
-    float * out = (float *)malloc(cap * sizeof(float));
+    if (n % w->in_channels != 0) {
+        napi_throw_range_error(env, NULL, "PCM length must be a multiple of input channels");
+        return NULL;
+    }
+    if (n == 0) return make_float32_copy(env, NULL, 0);
+    const size_t frames = n / w->in_channels;
+    const size_t max_frames = SIZE_MAX / sizeof(float) / w->out_channels;
+    if (frames > SIZE_MAX / w->out_rate || max_frames < 128 ||
+        frames * w->out_rate / w->in_rate > max_frames - 128) {
+        napi_throw_range_error(env, NULL, "Resampler output is too large");
+        return NULL;
+    }
+    const size_t cap = frames * w->out_rate / w->in_rate + 128;
+    float * out = (float *)malloc(cap * w->out_channels * sizeof(float));
+    if (!out) {
+        napi_throw_error(env, NULL, "Could not allocate resampler output");
+        return NULL;
+    }
     size_t written = 0;
-    avf_status_t st = avf_resampler_process(w->h, ptr, n, out, cap, &written);
+    avf_status_t st = avf_resampler_process(w->h, ptr, frames, out, cap, &written);
     if (!check_avf(env, st)) { free(out); return NULL; }
-    napi_value res = make_float32_copy(env, out, written);
+    napi_value res = make_float32_copy(env, out, written * w->out_channels);
     free(out);
     return res;
 }
@@ -525,33 +574,56 @@ static napi_value js_audio_proc_create(napi_env env, napi_callback_info info) {
     }
     avf_audio_proc_t * h = NULL;
     if (!check_avf(env, avf_audio_proc_create(&cfg, &h))) return NULL;
-    napi_value ext = wrap_handle(env, h, fin_audio_proc);
+    napi_value ext = wrap_handle_with_channels(env, h, fin_audio_proc, cfg.channels);
+    if (!ext) avf_audio_proc_free(h);
     return ext;
 }
 
-static napi_value js_audio_proc_analyze_render(napi_env env, napi_callback_info info) {
+static NodeHandleWrap * audio_proc_input(napi_env env, napi_callback_info info,
+                                         const float ** ptr, size_t * frames) {
     size_t argc = 2; napi_value argv[2];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_audio_proc_t * h = (avf_audio_proc_t *)unwrap_handle(env, argv[0]);
-    if (!h) return NULL;
-    const float * ptr = NULL; size_t n = 0;
-    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
-    check_avf(env, avf_audio_proc_analyze_render(h, ptr, n));
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, NULL, "Expected audio processor handle and Float32Array");
+        return NULL;
+    }
+    NodeHandleWrap * w = unwrap_handle_wrapper(env, argv[0]);
+    if (!w) return NULL;
+    size_t n = 0;
+    if (!get_float32_view(env, argv[1], ptr, &n)) return NULL;
+    if (!w->channels || n % w->channels != 0) {
+        napi_throw_range_error(env, NULL, "PCM length must be a multiple of audio processor channels");
+        return NULL;
+    }
+    *frames = n / w->channels;
+    return w;
+}
+
+static napi_value js_audio_proc_analyze_render(napi_env env, napi_callback_info info) {
+    const float * ptr = NULL;
+    size_t frames = 0;
+    NodeHandleWrap * w = audio_proc_input(env, info, &ptr, &frames);
+    if (w) check_avf(env, avf_audio_proc_analyze_render(w->h, ptr, frames));
     return NULL;
 }
 
 static napi_value js_audio_proc_process_capture(napi_env env, napi_callback_info info) {
-    size_t argc = 2; napi_value argv[2];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_audio_proc_t * h = (avf_audio_proc_t *)unwrap_handle(env, argv[0]);
-    if (!h) return NULL;
-    const float * ptr = NULL; size_t n = 0;
-    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
-    float * out = (float *)malloc(n * sizeof(float));
-    avf_status_t st = avf_audio_proc_process_capture(h, ptr, n, out);
-    if (!check_avf(env, st)) { free(out); return NULL; }
-    napi_value res = make_float32_copy(env, out, n);
-    free(out);
+    const float * ptr = NULL;
+    size_t frames = 0;
+    NodeHandleWrap * w = audio_proc_input(env, info, &ptr, &frames);
+    if (!w) return NULL;
+    const size_t n = frames * w->channels;
+    napi_value buffer = NULL;
+    void * out = NULL;
+    if (napi_create_arraybuffer(env, n * sizeof(float), &out, &buffer) != napi_ok) {
+        napi_throw_error(env, NULL, "Could not allocate capture output");
+        return NULL;
+    }
+    if (!check_avf(env, avf_audio_proc_process_capture(w->h, ptr, frames, out))) return NULL;
+    napi_value res = NULL;
+    if (napi_create_typedarray(env, napi_float32_array, n, buffer, 0, &res) != napi_ok) {
+        napi_throw_error(env, NULL, "Could not create capture output");
+        return NULL;
+    }
     return res;
 }
 
@@ -571,6 +643,7 @@ static napi_value js_denoiser_create(napi_env env, napi_callback_info info) {
     free(mp);
     if (!check_avf(env, st)) return NULL;
     napi_value ext = wrap_handle(env, h, fin_denoiser);
+    if (!ext) avf_denoiser_free(h);
     return ext;
 }
 
@@ -620,6 +693,7 @@ static napi_value js_vad_create(napi_env env, napi_callback_info info) {
     free(mp);
     if (!check_avf(env, st)) return NULL;
     napi_value ext = wrap_handle(env, h, fin_vad);
+    if (!ext) avf_vad_free(h);
     return ext;
 }
 
@@ -679,6 +753,7 @@ static napi_value js_stt_create(napi_env env, napi_callback_info info) {
     free(mp); free(lang); free(prompt);
     if (!check_avf(env, st)) return NULL;
     napi_value ext = wrap_handle(env, h, fin_stt);
+    if (!ext) avf_stt_free(h);
     return ext;
 }
 
@@ -819,6 +894,7 @@ static napi_value js_balbal_create(napi_env env, napi_callback_info info) {
     free(mp);
     if (!check_avf(env, st)) return NULL;
     napi_value ext = wrap_handle(env, h, fin_balbal);
+    if (!ext) avf_balbal_free(h);
     return ext;
 }
 
@@ -875,6 +951,7 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     free(mp); free(voice); free(lang);
     if (!check_avf(env, st)) return NULL;
     napi_value ext = wrap_handle(env, h, fin_tts);
+    if (!ext) avf_tts_free(h);
     return ext;
 }
 
