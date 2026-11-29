@@ -36,6 +36,15 @@ int main() {
                     d.index, (int)d.type, d.vulkan_index, d.name, d.description);
     }
 
+    avf_hardware_profile_t prof{};
+    prof.struct_size = sizeof(prof);
+    assert(avf_get_hardware_profile(&prof) == AVF_OK);
+    assert(prof.ram_mb > 0 && prof.cpu_cores >= 1);
+    avf_model_spec_t rec{};
+    rec.struct_size = sizeof(rec);
+    assert(avf_recommend_model(AVF_MODEL_STT, "auto", "auto", &rec) == AVF_OK);
+    assert(std::strlen(rec.filename) > 0);
+
     // 1. Missing model -> AVF_ERR_NOT_FOUND
     avf_stt_config_t stt_cfg = avf_stt_config_default();
     stt_cfg.model_path = "/nonexistent/whisper.bin";

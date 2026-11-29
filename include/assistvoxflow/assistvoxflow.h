@@ -34,6 +34,11 @@ AVF_API const char * avf_status_string(avf_status_t status);
 AVF_API const char * avf_last_error(void);
 
 AVF_API avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps);
+AVF_API avf_status_t avf_get_hardware_profile(avf_hardware_profile_t * out_profile);
+AVF_API avf_status_t avf_recommend_model(avf_model_kind_t kind,
+                                         const char * preferred_model,
+                                         const char * preferred_quant,
+                                         avf_model_spec_t * out_spec);
 AVF_API avf_status_t avf_list_devices(avf_device_info_t * out_devices,
                                       size_t max_devices,
                                       size_t * out_count);
@@ -42,7 +47,7 @@ AVF_API void avf_audio_buffer_free(avf_audio_buffer_t * buf);
 AVF_API void avf_stt_result_free(avf_stt_result_t * res);
 
 /* -------------------------------------------------------------------------- */
-/* Level 1: Independent Whisper STT                                           */
+/* Level 1: Unified STT (Whisper GGML & Balbal CTC/PKM GGUF, auto-detected)   */
 /* -------------------------------------------------------------------------- */
 
 typedef struct avf_stt avf_stt_t;
@@ -54,19 +59,22 @@ typedef struct avf_stt_config_t {
     avf_backend_mode_t backend;
     int32_t device_index;        /* -1 => auto-select best matching device */
     int32_t threads;             /* 0 => auto */
-    bool translate;
-    bool flash_attn;
-    int32_t beam_size;           /* 0 => greedy/auto; >1 => beam search */
-    float temperature;           /* 0.0f => deterministic default */
-    const char * initial_prompt; /* optional prompt/vocabulary hint (NULL => none) */
-    bool no_timestamps;          /* true => faster token-only decoding */
-    bool suppress_blank;         /* true => default Whisper blank suppression */
+    bool translate;              /* Whisper only */
+    bool flash_attn;             /* Whisper only */
+    int32_t beam_size;           /* Whisper: 0 => greedy/auto; >1 => beam search */
+    float temperature;           /* <=0.0f => engine default (Whisper 0.0 / Balbal 1.0) */
+    const char * initial_prompt; /* Whisper: optional prompt/vocabulary hint (NULL => none) */
+    bool no_timestamps;          /* Whisper: true => faster token-only decoding */
+    bool suppress_blank;         /* Whisper: true => default blank suppression */
+    float blank_bias;            /* Balbal CTC: blank logit bias (0.0f => default) */
+    bool itn;                    /* Balbal CTC: Turkish inverse text normalization (default true) */
 } avf_stt_config_t;
 
 AVF_API avf_stt_config_t avf_stt_config_default(void);
 AVF_API avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_stt);
 AVF_API void avf_stt_free(avf_stt_t * stt);
 AVF_API const char * avf_stt_active_backend(const avf_stt_t * stt);
+AVF_API const char * avf_stt_engine_name(const avf_stt_t * stt); /* "whisper" or "balbal" */
 
 /* Input must be 16 kHz mono float32 PCM. */
 AVF_API avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
@@ -361,6 +369,10 @@ typedef void (*avf_session_utterance_callback_t)(const avf_stt_result_t * result
 
 typedef void (*avf_session_speech_callback_t)(bool is_speaking, void * user_data);
 
+typedef void (*avf_session_vad_callback_t)(float vad_prob,
+                                           bool is_speaking,
+                                           void * user_data);
+
 typedef void (*avf_session_error_callback_t)(avf_status_t status,
                                              const char * message,
                                              void * user_data);
@@ -403,6 +415,7 @@ typedef struct avf_session_config_t {
     avf_barge_in_strategy_t barge_in_strategy;
     int32_t barge_in_min_speech_ms;
     float barge_in_vad_threshold;
+    avf_session_vad_callback_t on_vad_prob;
 } avf_session_config_t;
 
 AVF_API avf_session_config_t avf_session_config_default(void);

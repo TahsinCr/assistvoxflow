@@ -63,7 +63,19 @@ export interface ModelSpec {
   sha256: string | null;
 }
 
+export interface HardwareProfile {
+  bestDevice: 'cpu' | 'igpu' | 'gpu' | 'npu';
+  vramMb: number;
+  ramMb: number;
+  cpuCores: number;
+  vulkanAvailable: boolean;
+  cudaAvailable: boolean;
+  metalAvailable: boolean;
+}
+
 export function capabilities(): Capabilities;
+export function hardwareProfile(): HardwareProfile;
+export function recommendModel(kind: 'stt' | 'tts' | 'vad' | 'denoiser', model?: string, quant?: string): ModelSpec;
 export function listDevices(): DeviceInfo[];
 export function listAudioDevices(capture?: boolean): AudioDeviceInfo[];
 export function loadAudio(filePath: string, sampleRate?: number, channels?: number): AudioBuffer;
@@ -103,15 +115,18 @@ export class VAD {
 }
 
 export class STT {
-  static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; registry?: ModelRegistry }): Promise<STT>;
+  static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<STT>;
   readonly activeBackend: string;
+  readonly engineName: string;
   transcribe(input: string | Float32Array): SttResult;
   close(): void;
 }
 
+/** @deprecated Prefer unified STT.create(). */
 export class BalbalSTT {
   static create(opts?: { model?: string; quant?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<BalbalSTT>;
   readonly activeBackend: string;
+  readonly engineName: string;
   transcribe(input: string | Float32Array): SttResult;
   close(): void;
 }
@@ -129,7 +144,45 @@ export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';
 export type DenoiseMode = 'off' | 'vad_only' | 'stt_only' | 'full';
 
 export class VoiceSession {
-  static create(opts?: { sttModel?: string | null; ttsModel?: string | null; vadModel?: string | null; denoiserModel?: string | null; language?: string; sttStreamMode?: SttStreamMode; denoiseMode?: DenoiseMode; aec3?: boolean; agc2?: boolean; audioIo?: boolean; bargeIn?: boolean; endSilenceMs?: number; onSpeechState?: ((speaking: boolean) => void) | null; onUtterance?: ((result: SttResult) => void) | null; registry?: ModelRegistry }): Promise<VoiceSession>;
+  static create(opts?: {
+    sttModel?: string | null;
+    ttsModel?: string | null;
+    vadModel?: string | null;
+    denoiserModel?: string | null;
+    language?: string;
+    backend?: BackendMode;
+    sttBackend?: BackendMode | null;
+    ttsBackend?: BackendMode | null;
+    deviceIndex?: number;
+    sttDeviceIndex?: number | null;
+    ttsDeviceIndex?: number | null;
+    sttThreads?: number;
+    beamSize?: number;
+    flashAttn?: boolean;
+    initialPrompt?: string | null;
+    sttTemperature?: number;
+    blankBias?: number;
+    itn?: boolean;
+    vadThreshold?: number;
+    sttStreamMode?: SttStreamMode;
+    stepMs?: number;
+    maxWindowMs?: number;
+    alignAttTailFrames?: number;
+    denoiseMode?: DenoiseMode;
+    highPassFilter?: boolean;
+    aec3?: boolean;
+    agc2?: boolean;
+    audioIo?: boolean;
+    bargeIn?: boolean;
+    endSilenceMs?: number;
+    preRollMs?: number;
+    maxUtteranceMs?: number;
+    onSpeechState?: ((speaking: boolean) => void) | null;
+    onUtterance?: ((result: SttResult) => void) | null;
+    onPartial?: ((ev: { confirmed: string; partial: string; isFinal: boolean }) => void) | null;
+    onVadProb?: ((ev: { prob: number; isSpeaking: boolean }) => void) | null;
+    registry?: ModelRegistry;
+  }): Promise<VoiceSession>;
   start(): void;
   stop(): void;
   pushCapturePcm(samples16k: Float32Array): void;

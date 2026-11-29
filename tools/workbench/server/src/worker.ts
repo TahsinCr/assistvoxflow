@@ -153,30 +153,22 @@ async function loadKind(kind: ModelKind, cfg: Record<string, any>): Promise<Reco
   let engine = kind as string;
 
   if (kind === 'stt') {
-    if (isBalbalFile(modelPath)) {
-      isBalbal = true;
-      engine = 'balbal-ggml';
-      inst = await avf.BalbalSTT.create({
-        model: modelPath,
-        backend,
-        deviceIndex,
-        threads,
-      });
-      activeBackend = inst.activeBackend;
-    } else {
-      engine = 'whisper-ggml';
-      inst = await avf.STT.create({
-        model: modelPath,
-        language: String(cfg.language || 'auto'),
-        backend,
-        threads,
-        flashAttn: Boolean(cfg.flash_attn ?? true),
-        beamSize: Number(cfg.beam_size || 0),
-        temperature: Number(cfg.temperature || 0),
-        initialPrompt: cfg.initial_prompt || null,
-      });
-      activeBackend = inst.activeBackend;
-    }
+    isBalbal = isBalbalFile(modelPath);
+    inst = await avf.STT.create({
+      model: modelPath,
+      language: String(cfg.language || 'auto'),
+      backend,
+      deviceIndex,
+      threads,
+      flashAttn: Boolean(cfg.flash_attn ?? true),
+      beamSize: Number(cfg.beam_size || 0),
+      temperature: isBalbal ? Number(cfg.balbal_temperature ?? 1.0) : Number(cfg.temperature || 0),
+      initialPrompt: cfg.initial_prompt || null,
+      blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
+      itn: Boolean(cfg.balbal_itn ?? true),
+    });
+    engine = inst.engineName === 'balbal' ? 'balbal-ggml' : 'whisper-ggml';
+    activeBackend = inst.activeBackend;
   } else if (kind === 'tts') {
     engine = 'supertonic-ggml';
     inst = await avf.TTS.create({
@@ -373,24 +365,10 @@ function applyAudioPipeline(
   return { pcm, applied };
 }
 
-// Active duplex session state (if any)
+// Active duplex session state (if any) — delegates 100% of audio DSP, VAD, Pre-Roll, Denoiser & Streaming STT to core C++ avf_session
 let activeDuplex: {
-  sess?: any;
-  isBalbal: boolean;
-  vad?: any;
-  den?: any;
-  ap?: any;
-  balbalStt?: any;
-  ownsBalbalStt?: boolean;
-  buf: Float32Array[];
-  speechBuf: Float32Array[];
-  speaking: boolean;
-  silenceMs: number;
-  lastStepTime: number;
-  stepMs: number;
-  endSilenceMs: number;
-  ttsBusy: boolean;
-  ttsCancelled: boolean;
+  sess: any;
+  sttStreamMode: string;
 } | null = null;
 
 async function handleCommand(cmd: string, p: any): Promise<any> {
@@ -624,28 +602,20 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           if (!sp) throw new Error(`STT model not found: ${p.model}`);
           const tLd = performance.now();
           isBalbal = isBalbalFile(sp);
-          if (isBalbal) {
-            tempStt = await avf.BalbalSTT.create({
-              model: sp,
-              backend: String(p.backend || 'auto'),
-              deviceIndex: Number(p.device_index ?? -1),
-              threads: Number(p.threads || 0),
-              temperature: Number(p.balbal_temperature ?? 1.0),
-              blankBias: Number(p.balbal_blank_bias ?? 0.0),
-              itn: Boolean(p.balbal_itn ?? true),
-            });
-          } else {
-            tempStt = await avf.STT.create({
-              model: sp,
-              language: String(p.language || 'auto'),
-              backend: String(p.backend || 'auto'),
-              threads: Number(p.threads || 0),
-              flashAttn: Boolean(p.flash_attn ?? true),
-              beamSize: Number(p.beam_size || 0),
-              temperature: Number(p.temperature || 0),
-              initialPrompt: p.initial_prompt || null,
-            });
-          }
+          tempStt = await avf.STT.create({
+            model: sp,
+            language: String(p.language || 'auto'),
+            backend: String(p.backend || 'auto'),
+            deviceIndex: Number(p.device_index ?? -1),
+            threads: Number(p.threads || 0),
+            flashAttn: Boolean(p.flash_attn ?? true),
+            beamSize: Number(p.beam_size || 0),
+            temperature: isBalbal ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
+            initialPrompt: p.initial_prompt || null,
+            blankBias: Number(p.balbal_blank_bias ?? 0.0),
+            itn: Boolean(p.balbal_itn ?? true),
+          });
+          isBalbal = tempStt.engineName === 'balbal';
           sttInst = tempStt;
           loadMs = Math.round((performance.now() - tLd) * 100) / 100;
         }
@@ -762,9 +732,15 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           if (!sttInst) {
             const sp = await resolveModelPath('stt', String(p.stt_model || 'auto'));
             if (!sp) throw new Error(`STT model not found: ${p.stt_model}`);
-            tempStt = isBalbalFile(sp)
-              ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
-              : await avf.STT.create({ model: sp, language: String(p.language || 'auto'), backend: String(p.backend || 'auto') });
+            tempStt = await avf.STT.create({
+              model: sp,
+              language: String(p.language || 'auto'),
+              backend: String(p.backend || 'auto'),
+              deviceIndex: Number(p.device_index ?? -1),
+              itn: Boolean(p.balbal_itn ?? true),
+              temperature: isBalbalFile(sp) ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
+              blankBias: Number(p.balbal_blank_bias ?? 0.0),
+            });
             sttInst = tempStt;
           }
           const tStt = performance.now();
@@ -850,10 +826,15 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           continue;
         }
         const tLd = performance.now();
-        const isB = isBalbalFile(sp);
-        const sttInst = isB
-          ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
-          : await avf.STT.create({ model: sp, language: String(p.language || 'auto'), backend: String(p.backend || 'auto') });
+        const sttInst = await avf.STT.create({
+          model: sp,
+          language: String(p.language || 'auto'),
+          backend: String(p.backend || 'auto'),
+          deviceIndex: Number(p.device_index ?? -1),
+          itn: Boolean(p.balbal_itn ?? true),
+          temperature: isBalbalFile(sp) ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
+          blankBias: Number(p.balbal_blank_bias ?? 0.0),
+        });
         try {
           const loadMs = Math.round((performance.now() - tLd) * 100) / 100;
           for (const pName of presets) {
@@ -952,138 +933,108 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'duplex_start': {
       const tInit = performance.now();
       const cfg = (p && typeof p.config === 'object' && p.config) ? { ...p, ...p.config } : p;
-      if (activeDuplex?.sess) activeDuplex.sess.close();
+      if (activeDuplex?.sess) {
+        activeDuplex.sess.close();
+        activeDuplex = null;
+      }
       const sp = await resolveModelPath('stt', String(cfg.stt_model || 'auto'));
       const vp = await resolveModelPath('vad', 'auto');
-      const dp = cfg.denoise_mode && cfg.denoise_mode !== 'off' ? await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors') : null;
+      const dp = cfg.denoise_mode && cfg.denoise_mode !== 'off'
+        ? await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors')
+        : null;
       if (!sp || !vp) throw new Error('STT and VAD models are required for duplex');
 
-      if (isBalbalFile(sp)) {
-        const canReuseResident = Boolean(resident.stt?.isBalbal && resident.stt?.filename === path.basename(sp));
-        const balbalStt = canReuseResident
-          ? resident.stt!.inst
-          : await avf.BalbalSTT.create({
-              model: sp,
-              backend: String(cfg.backend || 'auto'),
-              deviceIndex: Number(cfg.device_index ?? -1),
-              itn: Boolean(cfg.balbal_itn ?? true),
-              temperature: Number(cfg.balbal_temperature ?? 1.0),
-              blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
-            });
-        const vad = await avf.VAD.create({ model: vp, threshold: Number(cfg.vad_threshold ?? 0.5) });
-        const den = dp ? await avf.Denoiser.create({ model: dp }) : null;
-        activeDuplex = {
-          isBalbal: true,
-          balbalStt,
-          ownsBalbalStt: !canReuseResident,
-          vad,
-          den,
-          buf: [],
-          speechBuf: [],
-          speaking: false,
-          silenceMs: 0,
-          lastStepTime: performance.now(),
-          stepMs: Number(cfg.step_ms || 0) || 1200,
-          endSilenceMs: Number(cfg.end_silence_ms ?? 450),
-          ttsBusy: false,
-          ttsCancelled: false,
-        };
-      } else {
-        const sess = await avf.VoiceSession.create({
-          sttModel: sp,
-          ttsModel: await resolveModelPath('tts', String(cfg.tts_model || 'auto')),
-          vadModel: vp,
-          denoiserModel: dp,
-          language: String(cfg.language || 'auto'),
-          sttStreamMode: cfg.stt_stream_mode || 'auto',
-          denoiseMode: cfg.denoise_mode || 'off',
-          aec3: Boolean(cfg.aec3 ?? true),
-          agc2: Boolean(cfg.agc2 ?? true),
-          audioIo: false,
-          bargeIn: Boolean(cfg.barge_in ?? true),
-          endSilenceMs: Number(cfg.end_silence_ms ?? 450),
-          onSpeechState: (s: boolean) => parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } }),
-          onUtterance: (r: any) =>
+      const sttOnly = cfg.duplex_mode === 'stt_only';
+      const tp = (!sttOnly && cfg.tts_model) ? await resolveModelPath('tts', String(cfg.tts_model || 'auto')) : null;
+      const isBalbal = isBalbalFile(sp);
+      const reqStreamMode = String(cfg.stt_stream_mode || 'auto');
+      const effectiveStreamMode = (reqStreamMode === 'none') ? 'auto' : reqStreamMode;
+      let partialStep = 0;
+      let lastStepTs = performance.now();
+      let lastVadEmitTs = 0;
+
+      const sess = await avf.VoiceSession.create({
+        sttModel: sp,
+        ttsModel: tp,
+        vadModel: vp,
+        denoiserModel: dp,
+        language: String(cfg.language || 'auto'),
+        backend: String(cfg.backend || 'auto'),
+        deviceIndex: Number(cfg.device_index ?? -1),
+        beamSize: Number(cfg.beam_size || 0),
+        flashAttn: Boolean(cfg.flash_attn ?? true),
+        initialPrompt: cfg.initial_prompt || null,
+        sttTemperature: isBalbal ? Number(cfg.balbal_temperature ?? 1.0) : Number(cfg.temperature || 0),
+        blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
+        itn: Boolean(cfg.balbal_itn ?? true),
+        vadThreshold: Number(cfg.vad_threshold ?? 0.5),
+        sttStreamMode: effectiveStreamMode as any,
+        stepMs: Number(cfg.step_ms || 0),
+        maxWindowMs: Number(cfg.max_window_ms || 15000),
+        alignAttTailFrames: Number(cfg.align_att_tail_frames || 20),
+        denoiseMode: (cfg.denoise_mode || (dp ? 'full' : 'off')) as any,
+        highPassFilter: Boolean(cfg.high_pass_filter ?? true),
+        aec3: sttOnly ? false : Boolean(cfg.aec3 ?? true),
+        agc2: Boolean(cfg.agc2 ?? true),
+        audioIo: false,
+        bargeIn: sttOnly ? false : Boolean(cfg.barge_in ?? true),
+        endSilenceMs: Number(cfg.end_silence_ms ?? 450),
+        preRollMs: Number(cfg.pre_roll_ms ?? 200),
+        onSpeechState: (s: boolean) => {
+          parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } });
+        },
+        onVadProb: (ev: { prob: number; isSpeaking: boolean }) => {
+          const now = performance.now();
+          if (now - lastVadEmitTs >= 80) {
+            lastVadEmitTs = now;
             parentPort?.postMessage({
               event: 'duplex',
               wsId: p.wsId,
-              msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || 'auto' },
-            }),
-        });
-        sess.start();
-        activeDuplex = {
-          isBalbal: false,
-          sess,
-          buf: [],
-          speechBuf: [],
-          speaking: false,
-          silenceMs: 0,
-          lastStepTime: performance.now(),
-          stepMs: 1200,
-          endSilenceMs: 450,
-          ttsBusy: false,
-          ttsCancelled: false,
-        };
-      }
+              msg: { type: 'vad_level', prob: Math.round(ev.prob * 1000) / 1000, speaking: ev.isSpeaking },
+            });
+          }
+        },
+        onPartial: (ev: { confirmed: string; partial: string; isFinal: boolean }) => {
+          if (ev.isFinal) return;
+          const now = performance.now();
+          partialStep += 1;
+          const joined = [ev.confirmed, ev.partial].filter(Boolean).join(' ').trim();
+          parentPort?.postMessage({
+            event: 'duplex',
+            wsId: p.wsId,
+            msg: {
+              type: 'partial',
+              text: joined,
+              is_final: false,
+              step: partialStep,
+              step_elapsed_ms: Math.round((now - lastStepTs) * 100) / 100,
+              stream_mode: effectiveStreamMode,
+            },
+          });
+          lastStepTs = now;
+        },
+        onUtterance: (r: any) => {
+          partialStep = 0;
+          lastStepTs = performance.now();
+          parentPort?.postMessage({
+            event: 'duplex',
+            wsId: p.wsId,
+            msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || (isBalbal ? 'tr' : 'auto') },
+          });
+        },
+      });
+      sess.start();
+      activeDuplex = { sess, sttStreamMode: effectiveStreamMode };
       return {
         started: true,
         init_ms: Math.round((performance.now() - tInit) * 100) / 100,
-        stt_stream_mode: isBalbalFile(sp) ? 'balbal_vad_chunk' : String(cfg.stt_stream_mode || 'auto'),
+        stt_stream_mode: effectiveStreamMode,
       };
     }
 
     case 'duplex_pcm': {
-      if (!activeDuplex) return { ok: false };
-      const pcm: Float32Array = p.pcm;
-      if (!activeDuplex.isBalbal && activeDuplex.sess) {
-        activeDuplex.sess.pushCapturePcm(pcm);
-        return { ok: true };
-      }
-      // Buffered Balbal live mode
-      const d = activeDuplex;
-      const chunk = d.den ? new Float32Array(d.den.processPcm(pcm)) : pcm;
-      const isSp = d.vad.detect(chunk);
-      if (isSp !== d.speaking) {
-        d.speaking = isSp;
-        parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: isSp } });
-      }
-      if (isSp) {
-        d.speechBuf.push(chunk);
-        d.silenceMs = 0;
-        const now = performance.now();
-        if (now - d.lastStepTime >= d.stepMs && d.speechBuf.length > 0) {
-          d.lastStepTime = now;
-          const total = d.speechBuf.reduce((a, b) => a + b.length, 0);
-          const merged = new Float32Array(total);
-          let off = 0;
-          for (const a of d.speechBuf) {
-            merged.set(a, off);
-            off += a.length;
-          }
-          const r = d.balbalStt.transcribe(merged);
-          parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'partial', text: String(r.text || '').trim(), is_final: false } });
-        }
-      } else if (d.speechBuf.length > 0) {
-        d.speechBuf.push(chunk);
-        d.silenceMs += (chunk.length / 16000) * 1000;
-        if (d.silenceMs >= d.endSilenceMs) {
-          const total = d.speechBuf.reduce((a, b) => a + b.length, 0);
-          const merged = new Float32Array(total);
-          let off = 0;
-          for (const a of d.speechBuf) {
-            merged.set(a, off);
-            off += a.length;
-          }
-          d.speechBuf = [];
-          d.silenceMs = 0;
-          const r = d.balbalStt.transcribe(merged);
-          parentPort?.postMessage({
-            event: 'duplex',
-            wsId: p.wsId,
-            msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || 'tr' },
-          });
-        }
-      }
+      if (!activeDuplex?.sess) return { ok: false };
+      activeDuplex.sess.pushCapturePcm(p.pcm as Float32Array);
       return { ok: true };
     }
 
@@ -1110,10 +1061,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
     case 'duplex_stop':
       if (activeDuplex) {
-        if (activeDuplex.sess) activeDuplex.sess.close();
-        if (activeDuplex.ownsBalbalStt) closeInst(activeDuplex.balbalStt);
-        closeInst(activeDuplex.vad);
-        closeInst(activeDuplex.den);
+        activeDuplex.sess?.close();
         activeDuplex = null;
       }
       return { ok: true };

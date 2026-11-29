@@ -19,19 +19,21 @@ from ._compat import (
     parse_backend,
     to_c_float_array,
 )
-from ._models import ModelRegistry
+from ._models import ModelRegistry, ModelSpec
 from ._native import (
     AUDIO_CAPTURE_CB,
     SESSION_ERROR_CB,
     SESSION_PARTIAL_CB,
     SESSION_SPEECH_CB,
     SESSION_UTTERANCE_CB,
+    SESSION_VAD_CB,
     STT_STREAM_CB,
     TTS_CHUNK_CB,
     AvfAudioBuffer,
     AvfAudioDeviceInfo,
     AvfCapabilities,
     AvfDeviceInfo,
+    AvfHardwareProfile,
     AvfSttResult,
     check,
     get_lib,
@@ -54,6 +56,17 @@ class Capabilities:
     cuda_enabled: bool
     metal_enabled: bool
     device_count: int
+
+
+@dataclass(frozen=True)
+class HardwareProfile:
+    best_device: str
+    vram_mb: int
+    ram_mb: int
+    cpu_cores: int
+    vulkan_available: bool
+    cuda_available: bool
+    metal_available: bool
 
 
 @dataclass(frozen=True)
@@ -118,6 +131,26 @@ def capabilities() -> Capabilities:
         metal_enabled=bool(c.metal_enabled),
         device_count=int(c.device_count),
     )
+
+
+def hardware_profile() -> HardwareProfile:
+    lib = get_lib()
+    p = AvfHardwareProfile()
+    p.struct_size = ctypes.sizeof(AvfHardwareProfile)
+    check(lib.avf_get_hardware_profile(ctypes.byref(p)))
+    return HardwareProfile(
+        best_device=DEVICE_TYPE_NAMES.get(p.best_device, "cpu"),
+        vram_mb=int(p.vram_mb),
+        ram_mb=int(p.ram_mb),
+        cpu_cores=int(p.cpu_cores),
+        vulkan_available=bool(p.vulkan_available),
+        cuda_available=bool(p.cuda_available),
+        metal_available=bool(p.metal_available),
+    )
+
+
+def recommend_model(kind: str, model: str = "auto", quant: str = "auto") -> ModelSpec:
+    return _DEFAULT_REGISTRY.recommend(kind, model=model, quant=quant)
 
 
 def list_devices() -> list[DeviceInfo]:
@@ -433,10 +466,13 @@ class STT:
         initial_prompt: str | None = None,
         no_timestamps: bool = False,
         suppress_blank: bool = True,
+        blank_bias: float = 0.0,
+        itn: bool = True,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
         self._lib = get_lib()
-        path = registry.resolve("stt", model, quant=quant)
+        p = Path(model)
+        path = p if p.is_file() else registry.resolve("stt", model, quant=quant)
         cfg = self._lib.avf_stt_config_default()
         cfg.model_path = c_str(str(path))
         cfg.language = c_str(language)
@@ -450,6 +486,8 @@ class STT:
         cfg.initial_prompt = c_str(initial_prompt)
         cfg.no_timestamps = no_timestamps
         cfg.suppress_blank = suppress_blank
+        cfg.blank_bias = blank_bias
+        cfg.itn = itn
         self._handle = ctypes.c_void_p()
         check(self._lib.avf_stt_create(ctypes.byref(cfg), ctypes.byref(self._handle)))
 
@@ -472,6 +510,11 @@ class STT:
         val = self._lib.avf_stt_active_backend(self._handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
+    @property
+    def engine_name(self) -> str:
+        val = self._lib.avf_stt_engine_name(self._handle)
+        return val.decode("utf-8", errors="replace") if val else ""
+
     def transcribe(self, audio: str | Path | Sequence[float] | object,
                    denoiser: Denoiser | None = None,
                    vad: VAD | None = None) -> SttResult:
@@ -487,8 +530,8 @@ class STT:
         return _stt_from_c(res)
 
 
-class BalbalSTT:
-    """Native GGML + Vulkan/CPU Balbal Conformer-CTC + PKM Refiner STT engine."""
+class BalbalSTT(STT):
+    """Deprecated compatibility alias; prefer unified STT()."""
 
     def __init__(
         self,
@@ -502,48 +545,18 @@ class BalbalSTT:
         itn: bool = True,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
-        self._lib = get_lib()
-        p = Path(model)
-        if not p.is_file():
-            p = registry.resolve("stt", str(model), quant=quant)
-        cfg = self._lib.avf_balbal_config_default()
-        cfg.model_path = c_str(str(p))
-        cfg.backend = parse_backend(backend)
-        cfg.device_index = device_index
-        cfg.threads = threads
-        cfg.temperature = temperature
-        cfg.blank_bias = blank_bias
-        cfg.itn = itn
-        self._handle = ctypes.c_void_p()
-        check(self._lib.avf_balbal_create(ctypes.byref(cfg), ctypes.byref(self._handle)))
-
-    def close(self) -> None:
-        if getattr(self, "_handle", None) and self._handle.value:
-            self._lib.avf_balbal_free(self._handle)
-            self._handle = ctypes.c_void_p()
-
-    def __del__(self) -> None:
-        self.close()
-
-    def __enter__(self) -> BalbalSTT:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-    @property
-    def active_backend(self) -> str:
-        val = self._lib.avf_balbal_active_backend(self._handle)
-        return val.decode("utf-8", errors="replace") if val else ""
-
-    def transcribe(self, audio: str | Path | Sequence[float] | object) -> SttResult:
-        if isinstance(audio, (str, Path)):
-            loaded = load_audio(audio, sample_rate=16000, channels=1)
-            audio = loaded.samples
-        ptr, n, _keep = to_c_float_array(audio)
-        res = AvfSttResult()
-        check(self._lib.avf_balbal_transcribe(self._handle, ptr, n, ctypes.byref(res)))
-        return _stt_from_c(res)
+        super().__init__(
+            model=model,
+            quant=quant,
+            language="tr",
+            backend=backend,
+            device_index=device_index,
+            threads=threads,
+            temperature=temperature,
+            blank_bias=blank_bias,
+            itn=itn,
+            registry=registry,
+        )
 
 
 class TTS:
@@ -691,8 +704,25 @@ class VoiceSession:
         denoiser_model: str | Path | None = None,
         language: str = "auto",
         backend: str | int = "auto",
+        stt_backend: str | int | None = None,
+        tts_backend: str | int | None = None,
+        device_index: int = -1,
+        stt_device_index: int | None = None,
+        tts_device_index: int | None = None,
+        stt_threads: int = 0,
+        beam_size: int = 0,
+        flash_attn: bool = True,
+        initial_prompt: str | None = None,
+        stt_temperature: float = 0.0,
+        blank_bias: float = 0.0,
+        itn: bool = True,
+        vad_threshold: float = 0.5,
         stt_stream_mode: str = "none",
+        step_ms: int = 0,
+        max_window_ms: int = 15000,
+        align_att_tail_frames: int = 20,
         denoise_mode: str = "off",
+        high_pass_filter: bool | None = None,
         aec3: bool = True,
         agc2: bool = True,
         audio_io: bool = True,
@@ -701,6 +731,8 @@ class VoiceSession:
         barge_in_min_speech_ms: int = 180,
         barge_in_vad_threshold: float = 0.75,
         end_silence_ms: int = 450,
+        pre_roll_ms: int = 200,
+        max_utterance_ms: int = 15000,
         configure: Callable[[object], None] | None = None,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
@@ -708,43 +740,70 @@ class VoiceSession:
         cfg = self._lib.avf_session_config_default()
 
         if stt_model is not None:
-            cfg.stt.model_path = c_str(str(registry.resolve("stt", stt_model)))
+            sp = Path(stt_model)
+            resolved_stt = sp if sp.is_file() else registry.resolve("stt", stt_model)
+            cfg.stt.model_path = c_str(str(resolved_stt))
             cfg.stt.language = c_str(language)
-            cfg.stt.backend = parse_backend(backend)
+            cfg.stt.backend = parse_backend(stt_backend if stt_backend is not None else backend)
+            cfg.stt.device_index = stt_device_index if stt_device_index is not None else device_index
+            cfg.stt.threads = stt_threads
+            cfg.stt.beam_size = beam_size
+            cfg.stt.flash_attn = flash_attn
+            cfg.stt.initial_prompt = c_str(initial_prompt)
+            cfg.stt.temperature = stt_temperature
+            cfg.stt.blank_bias = blank_bias
+            cfg.stt.itn = itn
             cfg.enable_stt = True
         else:
             cfg.enable_stt = False
 
         if tts_model is not None:
-            cfg.tts.model_path = c_str(str(registry.resolve("tts", tts_model)))
-            cfg.tts.backend = parse_backend(backend)
+            tp = Path(tts_model)
+            resolved_tts = tp if tp.is_file() else registry.resolve("tts", tts_model)
+            cfg.tts.model_path = c_str(str(resolved_tts))
+            cfg.tts.backend = parse_backend(tts_backend if tts_backend is not None else backend)
+            cfg.tts.device_index = tts_device_index if tts_device_index is not None else device_index
+            if language and language != "auto":
+                cfg.tts.language = c_str(language)
             cfg.enable_tts = True
         else:
             cfg.enable_tts = False
 
         if vad_model is not None:
-            cfg.vad.model_path = c_str(str(registry.resolve("vad", vad_model)))
+            vp = Path(vad_model)
+            resolved_vad = vp if vp.is_file() else registry.resolve("vad", vad_model)
+            cfg.vad.model_path = c_str(str(resolved_vad))
+            cfg.vad.threshold = vad_threshold
             cfg.enable_vad = True
         else:
             cfg.enable_vad = False
 
         if denoiser_model is not None:
-            cfg.denoiser.model_path = c_str(str(registry.resolve("denoiser", denoiser_model)))
+            dp = Path(denoiser_model)
+            resolved_den = dp if dp.is_file() else registry.resolve("denoiser", denoiser_model)
+            cfg.denoiser.model_path = c_str(str(resolved_den))
             cfg.enable_denoiser = True
         else:
             cfg.enable_denoiser = False
 
+        eff_hpf = (aec3 or agc2) if high_pass_filter is None else bool(high_pass_filter)
+        cfg.audio_proc.enable_high_pass_filter = eff_hpf
         cfg.audio_proc.enable_aec3 = aec3
         cfg.audio_proc.enable_agc2 = agc2
-        cfg.enable_audio_proc = aec3 or agc2
+        cfg.enable_audio_proc = eff_hpf or aec3 or agc2
         cfg.enable_audio_io = audio_io
         cfg.enable_barge_in = barge_in
         cfg.barge_in_strategy = BARGE_IN_STRATEGY_MAP.get(barge_in_strategy.lower(), 0)
         cfg.barge_in_min_speech_ms = barge_in_min_speech_ms
         cfg.barge_in_vad_threshold = barge_in_vad_threshold
         cfg.stt_stream_mode = STT_STREAM_MODE_MAP.get(stt_stream_mode.lower(), 0)
+        cfg.stt_stream.step_ms = step_ms
+        cfg.stt_stream.max_window_ms = max_window_ms
+        cfg.stt_stream.align_att_tail_frames = align_att_tail_frames
         cfg.denoise_mode = DENOISE_MODE_MAP.get(denoise_mode.lower(), 0)
         cfg.end_silence_ms = end_silence_ms
+        cfg.pre_roll_ms = pre_roll_ms
+        cfg.max_utterance_ms = max_utterance_ms
         if configure is not None:
             configure(cfg)
 
@@ -752,6 +811,7 @@ class VoiceSession:
         self._speech_cb: Callable[[bool], None] | None = None
         self._partial_cb: Callable[[str, bool], None] | None = None
         self._utterance_cb: Callable[[SttResult], None] | None = None
+        self._vad_cb: Callable[[float, bool], None] | None = None
 
         @SESSION_UTTERANCE_CB
         def _on_utt(res_ptr, _pcm, _n, _ud):
@@ -787,14 +847,20 @@ class VoiceSession:
             if self._speech_cb:
                 self._speech_cb(bool(speaking))
 
+        @SESSION_VAD_CB
+        def _on_vad(prob, speaking, _ud):
+            if self._vad_cb:
+                self._vad_cb(float(prob), bool(speaking))
+
         @SESSION_ERROR_CB
         def _on_err(_st, _msg, _ud):
             pass
 
-        self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_err)
+        self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_vad, _on_err)
         cfg.on_utterance = ctypes.cast(_on_utt, ctypes.c_void_p)
         cfg.on_partial_transcript = ctypes.cast(_on_partial, ctypes.c_void_p)
         cfg.on_speech_state = ctypes.cast(_on_speech, ctypes.c_void_p)
+        cfg.on_vad_prob = ctypes.cast(_on_vad, ctypes.c_void_p)
         cfg.on_error = ctypes.cast(_on_err, ctypes.c_void_p)
 
         self._handle = ctypes.c_void_p()
@@ -824,6 +890,9 @@ class VoiceSession:
 
     def on_utterance(self, callback: Callable[[SttResult], None] | None) -> None:
         self._utterance_cb = callback
+
+    def on_vad_prob(self, callback: Callable[[float, bool], None] | None) -> None:
+        self._vad_cb = callback
 
     def start(self) -> None:
         check(self._lib.avf_session_start(self._handle))

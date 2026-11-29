@@ -36,6 +36,22 @@ inline avf_capabilities_t capabilities() {
     return caps;
 }
 
+inline avf_hardware_profile_t hardware_profile() {
+    avf_hardware_profile_t prof{};
+    prof.struct_size = sizeof(prof);
+    check(avf_get_hardware_profile(&prof));
+    return prof;
+}
+
+inline avf_model_spec_t recommend_model(avf_model_kind_t kind,
+                                        const std::string & model = "auto",
+                                        const std::string & quant = "auto") {
+    avf_model_spec_t spec{};
+    spec.struct_size = sizeof(spec);
+    check(avf_recommend_model(kind, model.c_str(), quant.c_str(), &spec));
+    return spec;
+}
+
 inline std::vector<avf_device_info_t> list_devices() {
     size_t count = 0;
     check(avf_list_devices(nullptr, 0, &count));
@@ -209,6 +225,7 @@ public:
                                       vad ? vad->raw() : nullptr, &raw));
         return SttResult::from_c(&raw);
     }
+    std::string engine_name() const { return avf_stt_engine_name(handle_.get()); }
     avf_stt_t * raw() const noexcept { return handle_.get(); }
 
 private:

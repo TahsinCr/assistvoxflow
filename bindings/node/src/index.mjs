@@ -59,6 +59,14 @@ export function capabilities() {
   return native.capabilities();
 }
 
+export function hardwareProfile() {
+  return native.hardwareProfile();
+}
+
+export function recommendModel(kind, model = 'auto', quant = 'auto') {
+  return defaultRegistry.recommend(kind, model, quant);
+}
+
 export function listDevices() {
   return native.listDevices();
 }
@@ -168,29 +176,40 @@ export class STT {
     quant = 'auto',
     language = 'auto',
     backend = 'auto',
+    deviceIndex = -1,
     threads = 0,
     flashAttn = true,
     beamSize = 0,
     temperature = 0.0,
     initialPrompt = null,
+    blankBias = 0.0,
+    itn = true,
     registry = defaultRegistry,
   } = {}) {
-    const modelPath = await registry.resolve('stt', model, quant);
+    const modelPath = (typeof model === 'string' && existsSync(model))
+      ? model
+      : await registry.resolve('stt', model, quant);
     return new STT(
       native.sttCreate({
         modelPath,
         language,
         backend: parseBackend(backend),
+        deviceIndex,
         threads,
         flashAttn,
         beamSize,
         temperature,
         initialPrompt,
+        blankBias,
+        itn,
       }),
     );
   }
   get activeBackend() {
     return native.sttActiveBackend(this._h);
+  }
+  get engineName() {
+    return native.sttEngineName(this._h);
   }
   transcribe(input) {
     if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
@@ -204,9 +223,10 @@ export class STT {
   }
 }
 
+/** Deprecated compatibility alias; prefer unified STT.create(). */
 export class BalbalSTT {
-  constructor(handle) {
-    this._h = handle;
+  constructor(handleOrStt) {
+    this._h = handleOrStt?._h ?? handleOrStt;
   }
   static async create({
     model = 'balbal-v2-manas',
@@ -219,35 +239,34 @@ export class BalbalSTT {
     itn = true,
     registry = defaultRegistry,
   } = {}) {
-    let modelPath = model;
-    if (typeof model !== 'string' || !existsSync(model)) {
-      modelPath = await registry.resolve('stt', model, quant);
-    }
-    return new BalbalSTT(
-      native.balbalCreate({
-        modelPath,
-        backend: parseBackend(backend),
-        deviceIndex,
-        threads,
-        temperature,
-        blankBias,
-        itn,
-      }),
-    );
+    const stt = await STT.create({
+      model,
+      quant,
+      language: 'tr',
+      backend,
+      deviceIndex,
+      threads,
+      temperature,
+      blankBias,
+      itn,
+      registry,
+    });
+    const inst = new BalbalSTT(stt);
+    return inst;
   }
   get activeBackend() {
-    return native.balbalActiveBackend(this._h);
+    return native.sttActiveBackend(this._h);
+  }
+  get engineName() {
+    return native.sttEngineName(this._h);
   }
   transcribe(input) {
-    if (typeof input === 'string') {
-      const buf = native.loadAudio(input, 16000, 1);
-      return native.balbalTranscribePcm(this._h, buf.samples);
-    }
-    return native.balbalTranscribePcm(this._h, input);
+    if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
+    return native.sttTranscribePcm(this._h, input);
   }
   close() {
     if (this._h) {
-      native.balbalFree(this._h);
+      native.sttFree(this._h);
       this._h = null;
     }
   }
@@ -323,24 +342,53 @@ export class VoiceSession {
     vadModel = 'auto',
     denoiserModel = null,
     language = 'auto',
+    backend = 'auto',
+    sttBackend = null,
+    ttsBackend = null,
+    deviceIndex = -1,
+    sttDeviceIndex = null,
+    ttsDeviceIndex = null,
+    sttThreads = 0,
+    beamSize = 0,
+    flashAttn = true,
+    initialPrompt = null,
+    sttTemperature = 0.0,
+    blankBias = 0.0,
+    itn = true,
+    vadThreshold = 0.5,
     sttStreamMode = 'none',
+    stepMs = 0,
+    maxWindowMs = 15000,
+    alignAttTailFrames = 20,
     denoiseMode = 'off',
+    highPassFilter = null,
     aec3 = true,
     agc2 = true,
     audioIo = true,
     bargeIn = true,
     endSilenceMs = 450,
+    preRollMs = 200,
+    maxUtteranceMs = 15000,
     onSpeechState = null,
     onUtterance = null,
+    onPartial = null,
+    onVadProb = null,
     registry = defaultRegistry,
   } = {}) {
-    const sttModelPath = sttModel ? await registry.resolve('stt', sttModel) : null;
-    const ttsModelPath = ttsModel ? await registry.resolve('tts', ttsModel) : null;
-    const vadModelPath = vadModel ? await registry.resolve('vad', vadModel) : null;
-    const denoiserModelPath = denoiserModel ? await registry.resolve('denoiser', denoiserModel) : null;
+    const resolveIfSet = async (kind, val) => {
+      if (!val) return null;
+      if (typeof val === 'string' && existsSync(val)) return val;
+      return registry.resolve(kind, val);
+    };
+    const sttModelPath = await resolveIfSet('stt', sttModel);
+    const ttsModelPath = await resolveIfSet('tts', ttsModel);
+    const vadModelPath = await resolveIfSet('vad', vadModel);
+    const denoiserModelPath = await resolveIfSet('denoiser', denoiserModel);
 
     const sttStreamModeMap = { none: 0, auto: 1, local_agreement: 2, align_att: 3 };
     const denoiseModeMap = { off: 0, vad_only: 1, stt_only: 2, full: 3 };
+
+    const effHpf = highPassFilter === null || highPassFilter === undefined ? (aec3 || agc2) : Boolean(highPassFilter);
 
     return new VoiceSession(
       native.sessionCreate({
@@ -349,15 +397,35 @@ export class VoiceSession {
         vadModelPath,
         denoiserModelPath,
         language,
-        sttStreamMode: sttStreamModeMap[sttStreamMode] ?? 0,
+        sttBackend: parseBackend(sttBackend ?? backend),
+        ttsBackend: parseBackend(ttsBackend ?? backend),
+        sttDeviceIndex: sttDeviceIndex ?? deviceIndex,
+        ttsDeviceIndex: ttsDeviceIndex ?? deviceIndex,
+        sttThreads,
+        beamSize,
+        flashAttn,
+        initialPrompt,
+        sttTemperature,
+        blankBias,
+        itn,
+        vadThreshold,
+        sttStreamMode: sttStreamModeMap[sttStreamMode] ?? (onPartial ? 1 : 0),
+        stepMs,
+        maxWindowMs,
+        alignAttTailFrames,
         denoiseMode: denoiseModeMap[denoiseMode] ?? 0,
+        highPassFilter: effHpf,
         aec3,
         agc2,
         audioIo,
         bargeIn,
         endSilenceMs,
+        preRollMs,
+        maxUtteranceMs,
         onSpeechState,
         onUtterance,
+        onPartial,
+        onVadProb,
       }),
     );
   }

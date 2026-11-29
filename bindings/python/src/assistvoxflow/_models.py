@@ -9,7 +9,7 @@ from importlib import resources
 from pathlib import Path
 
 from ._compat import DEVICE_TYPE_NAMES
-from ._native import AvfDeviceInfo, check, get_lib
+from ._native import AvfHardwareProfile, AvfModelSpec, check, get_lib
 
 
 @dataclass(frozen=True)
@@ -58,45 +58,20 @@ def _load_default_catalog() -> tuple[ModelSpec, ...]:
 DEFAULT_CATALOG: tuple[ModelSpec, ...] = _load_default_catalog()
 
 
-def _system_ram_mb() -> int:
-    try:
-        pages = os.sysconf("SC_PHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        return int((pages * page_size) // (1024 * 1024))
-    except (ValueError, OSError, AttributeError):
-        return 4096
-
-
-def _hardware_profile() -> dict[str, int | str]:
-    lib = get_lib()
-    count = os.sysconf("SC_NPROCESSORS_ONLN") if hasattr(os, "sysconf") else (os.cpu_count() or 4)
-    c_count = AvfDeviceInfo._fields_  # noqa: F841
+def _hardware_profile() -> dict[str, int | str | bool]:
     import ctypes
-    n_dev = ctypes.c_size_t(0)
-    check(lib.avf_list_devices(None, 0, ctypes.byref(n_dev)))
-    devs = (AvfDeviceInfo * max(1, n_dev.value))()
-    if n_dev.value > 0:
-        check(lib.avf_list_devices(devs, n_dev.value, ctypes.byref(n_dev)))
-
-    best_type = "cpu"
-    best_vram_mb = 0
-    for i in range(n_dev.value):
-        t_name = DEVICE_TYPE_NAMES.get(devs[i].type, "cpu")
-        vram_mb = int(devs[i].total_memory_bytes // (1024 * 1024))
-        if t_name in ("npu", "gpu") and best_type not in ("npu", "gpu"):
-            best_type = t_name
-            best_vram_mb = vram_mb
-        elif t_name == "igpu" and best_type == "cpu":
-            best_type = t_name
-            best_vram_mb = vram_mb
-        elif t_name == best_type and vram_mb > best_vram_mb:
-            best_vram_mb = vram_mb
-
+    lib = get_lib()
+    prof = AvfHardwareProfile()
+    prof.struct_size = ctypes.sizeof(AvfHardwareProfile)
+    check(lib.avf_get_hardware_profile(ctypes.byref(prof)))
     return {
-        "best_device": best_type,
-        "vram_mb": best_vram_mb,
-        "ram_mb": _system_ram_mb(),
-        "cpu_cores": int(count or 4),
+        "best_device": DEVICE_TYPE_NAMES.get(prof.best_device, "cpu"),
+        "vram_mb": int(prof.vram_mb),
+        "ram_mb": int(prof.ram_mb),
+        "cpu_cores": int(prof.cpu_cores),
+        "vulkan_available": bool(prof.vulkan_available),
+        "cuda_available": bool(prof.cuda_available),
+        "metal_available": bool(prof.metal_available),
     }
 
 
@@ -127,6 +102,27 @@ class ModelRegistry:
         if not candidates:
             raise ValueError(f"Unknown model kind: {kind}")
 
+        kind_map = {"stt": 0, "tts": 1, "vad": 2, "denoiser": 3}
+        if kind in kind_map:
+            import ctypes
+            lib = get_lib()
+            c_spec = AvfModelSpec()
+            c_spec.struct_size = ctypes.sizeof(AvfModelSpec)
+            rc = lib.avf_recommend_model(
+                kind_map[kind],
+                model.encode("utf-8"),
+                quant.encode("utf-8"),
+                ctypes.byref(c_spec),
+            )
+            if rc == 0:
+                fn = c_spec.filename.decode("utf-8", errors="replace")
+                nm = c_spec.name.decode("utf-8", errors="replace")
+                qt = c_spec.quant.decode("utf-8", errors="replace")
+                for c in candidates:
+                    if c.filename == fn or (c.name == nm and c.quant == qt):
+                        return c
+                return ModelSpec(kind=kind, name=nm, quant=qt, filename=fn, url="")
+
         if model != "auto":
             by_name = [m for m in candidates if m.name == model]
             if not by_name:
@@ -137,36 +133,6 @@ class ModelRegistry:
                     raise ValueError(f"Quant '{quant}' not found for {model}. Available: {[m.quant for m in by_name]}")
                 return by_quant[0]
             return by_name[0]
-
-        hw = _hardware_profile()
-        dev = str(hw["best_device"])
-        vram_mb = int(hw["vram_mb"])
-        ram_mb = int(hw["ram_mb"])
-
-        if kind == "stt":
-            if dev in ("gpu", "npu") and (vram_mb == 0 or vram_mb >= 4096):
-                target_name, target_quant = "large-v3-turbo", "q5_0"
-            elif dev in ("gpu", "igpu", "npu") and ram_mb >= 4096:
-                target_name, target_quant = "small", "q5_1"
-            elif ram_mb >= 4096:
-                target_name, target_quant = "base", "q5_1"
-            else:
-                target_name, target_quant = "tiny", "f16"
-        elif kind == "tts":
-            if dev in ("gpu", "npu") and (vram_mb == 0 or vram_mb >= 2048):
-                target_name, target_quant = "supertonic-3", "f16"
-            else:
-                target_name, target_quant = "supertonic-3", "q8_0"
-        elif kind == "vad":
-            target_name, target_quant = "silero-v6.2.0", "f32"
-        elif kind == "denoiser":
-            target_name, target_quant = "gtcrn-streaming", "f32"
-        else:
-            return candidates[0]
-
-        for c in candidates:
-            if c.name == target_name and (quant == "auto" and c.quant == target_quant or c.quant == quant):
-                return c
         return candidates[0]
 
     def resolve(
