@@ -1,5 +1,5 @@
-#include "backend/avf_device_policy.hpp"
-#include "core/avf_error.hpp"
+#include "backend/device_policy.hpp"
+#include "core/error.hpp"
 
 #include <ggml-backend.h>
 #include <algorithm>
