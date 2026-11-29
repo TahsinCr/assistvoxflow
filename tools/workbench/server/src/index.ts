@@ -13,6 +13,7 @@ import { encodeWavInt16, float32ToPcm16Bytes, pcm16BytesToFloat32, withTempAudio
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../../..');
 const MODELS_DIR = path.join(ROOT, 'data', 'models');
+const CONFIG_PATH = path.join(ROOT, 'data', 'workbench.config.json');
 const CATALOG_PATH = path.join(ROOT, 'manifests', 'models.catalog.json');
 const WEB_DIST_DIR = path.join(ROOT, 'tools', 'workbench', 'web', 'dist');
 
@@ -285,6 +286,35 @@ app.get('/api/info', async (_req: Request, res: Response) => {
         languages: ['auto', 'tr', 'en', 'de', 'fr', 'es', 'ja', 'ko'],
       },
     });
+  } catch (err: any) {
+    res.status(500).json({ detail: err.message });
+  }
+});
+
+app.get('/api/config', (_req: Request, res: Response) => {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) {
+      res.json({});
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    res.json(raw && typeof raw === 'object' ? raw : {});
+  } catch {
+    res.json({});
+  }
+});
+
+app.post('/api/config', (req: Request, res: Response) => {
+  try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ detail: 'Invalid config object' });
+      return;
+    }
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    const tmp = `${CONFIG_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(req.body, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, CONFIG_PATH);
+    res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ detail: err.message });
   }

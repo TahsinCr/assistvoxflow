@@ -184,6 +184,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const ttsWsRef = useRef<WebSocket | null>(null);
   const livePlayerRef = useRef<LivePcmPlayer | null>(null);
+  const configLoadedRef = useRef(false);
 
   const startDragInspector = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -229,15 +230,130 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshInfo()
-      .then((d) => {
-        if (d.models.stt.length > 0 && sttModel === 'auto') setSttModel(d.models.stt[0].filename);
-        if (d.models.tts.length > 0 && ttsModel === 'auto') setTtsModel(d.models.tts[0].filename);
+    Promise.all([
+      refreshInfo(),
+      fetch('/api/config').then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
+    ])
+      .then(([d, rawCfg]) => {
+        const cfg = rawCfg as Record<string, any>;
+        if (cfg && typeof cfg === 'object') {
+          if (cfg.tab) setTab(cfg.tab);
+          if (typeof cfg.logCollapsed === 'boolean') setLogCollapsed(cfg.logCollapsed);
+          if (typeof cfg.inspectorOpen === 'boolean') setInspectorOpen(cfg.inspectorOpen);
+          if (typeof cfg.inspectorWidth === 'number') setInspectorWidth(cfg.inspectorWidth);
+          if (typeof cfg.logHeight === 'number') setLogHeight(cfg.logHeight);
+          if (cfg.backend) setBackend(cfg.backend);
+          if (typeof cfg.deviceIndex === 'number') setDeviceIndex(cfg.deviceIndex);
+          if (typeof cfg.threads === 'number') setThreads(cfg.threads);
+          if (cfg.language) setLanguage(cfg.language);
+          if (cfg.selectedMicId !== undefined) setSelectedMicId(cfg.selectedMicId);
+          if (typeof cfg.nativeCapIdx === 'number') setNativeCapIdx(cfg.nativeCapIdx);
+          if (typeof cfg.nativePlayIdx === 'number') setNativePlayIdx(cfg.nativePlayIdx);
+          if (cfg.sttModel) setSttModel(cfg.sttModel);
+          if (typeof cfg.beamSize === 'number') setBeamSize(cfg.beamSize);
+          if (typeof cfg.temperature === 'number') setTemperature(cfg.temperature);
+          if (cfg.initialPrompt !== undefined) setInitialPrompt(cfg.initialPrompt);
+          if (typeof cfg.flashAttn === 'boolean') setFlashAttn(cfg.flashAttn);
+          if (typeof cfg.translate === 'boolean') setTranslate(cfg.translate);
+          if (typeof cfg.noTimestamps === 'boolean') setNoTimestamps(cfg.noTimestamps);
+          if (typeof cfg.suppressBlank === 'boolean') setSuppressBlank(cfg.suppressBlank);
+          if (typeof cfg.sttUseVad === 'boolean') setSttUseVad(cfg.sttUseVad);
+          if (typeof cfg.sttDenoise === 'boolean') setSttDenoise(cfg.sttDenoise);
+          if (cfg.sttStreamMode) setSttStreamMode(cfg.sttStreamMode);
+          if (typeof cfg.stepMs === 'number') setStepMs(cfg.stepMs);
+          if (typeof cfg.maxWindowMs === 'number') setMaxWindowMs(cfg.maxWindowMs);
+          if (typeof cfg.alignAttTail === 'number') setAlignAttTail(cfg.alignAttTail);
+          if (typeof cfg.balbalItn === 'boolean') setBalbalItn(cfg.balbalItn);
+          if (typeof cfg.balbalTemp === 'number') setBalbalTemp(cfg.balbalTemp);
+          if (typeof cfg.balbalBlankBias === 'number') setBalbalBlankBias(cfg.balbalBlankBias);
+          if (cfg.sttMode) setSttMode(cfg.sttMode);
+          if (cfg.ttsModel) setTtsModel(cfg.ttsModel);
+          if (cfg.ttsText !== undefined) setTtsText(cfg.ttsText);
+          if (cfg.ttsLang) setTtsLang(cfg.ttsLang);
+          if (cfg.ttsVoice !== undefined) setTtsVoice(cfg.ttsVoice);
+          if (typeof cfg.ttsSteps === 'number') setTtsSteps(cfg.ttsSteps);
+          if (typeof cfg.ttsSpeed === 'number') setTtsSpeed(cfg.ttsSpeed);
+          if (typeof cfg.ttsSeed === 'number') setTtsSeed(cfg.ttsSeed);
+          if (typeof cfg.ttsChunkTokens === 'number') setTtsChunkTokens(cfg.ttsChunkTokens);
+          if (typeof cfg.ttsFirstChunkTokens === 'number') setTtsFirstChunkTokens(cfg.ttsFirstChunkTokens);
+          if (typeof cfg.ttsMinChunkTokens === 'number') setTtsMinChunkTokens(cfg.ttsMinChunkTokens);
+          if (typeof cfg.ttsTolerancePct === 'number') setTtsTolerancePct(cfg.ttsTolerancePct);
+          if (cfg.ttsPaceMode) setTtsPaceMode(cfg.ttsPaceMode);
+          if (typeof cfg.ttsTailTrimDb === 'number') setTtsTailTrimDb(cfg.ttsTailTrimDb);
+          if (typeof cfg.ttsLookaheadSec === 'number') setTtsLookaheadSec(cfg.ttsLookaheadSec);
+          if (typeof cfg.ttsPrewarm === 'boolean') setTtsPrewarm(cfg.ttsPrewarm);
+          if (cfg.ttsMode) setTtsMode(cfg.ttsMode);
+          if (typeof cfg.addNoise === 'number') setAddNoise(cfg.addNoise);
+          if (typeof cfg.vadThreshold === 'number') setVadThreshold(cfg.vadThreshold);
+          if (typeof cfg.minSpeechMs === 'number') setMinSpeechMs(cfg.minSpeechMs);
+          if (typeof cfg.minSilenceMs === 'number') setMinSilenceMs(cfg.minSilenceMs);
+          if (typeof cfg.speechPadMs === 'number') setSpeechPadMs(cfg.speechPadMs);
+          if (typeof cfg.endSilenceMs === 'number') setEndSilenceMs(cfg.endSilenceMs);
+          if (typeof cfg.preRollMs === 'number') setPreRollMs(cfg.preRollMs);
+          if (cfg.denoiseMode) setDenoiseMode(cfg.denoiseMode);
+          if (typeof cfg.aec3 === 'boolean') setAec3(cfg.aec3);
+          if (typeof cfg.agc2 === 'boolean') setAgc2(cfg.agc2);
+          if (typeof cfg.hpf === 'boolean') setHpf(cfg.hpf);
+          if (typeof cfg.streamDelayMs === 'number') setStreamDelayMs(cfg.streamDelayMs);
+          if (typeof cfg.agc2FixedGain === 'number') setAgc2FixedGain(cfg.agc2FixedGain);
+          if (typeof cfg.agc2Headroom === 'number') setAgc2Headroom(cfg.agc2Headroom);
+          if (typeof cfg.agc2MaxGain === 'number') setAgc2MaxGain(cfg.agc2MaxGain);
+          if (cfg.duplexMode) setDuplexMode(cfg.duplexMode);
+          if (cfg.llmUrl !== undefined) setLlmUrl(cfg.llmUrl);
+          if (cfg.audioSource) setAudioSource(cfg.audioSource);
+          if (typeof cfg.bargeIn === 'boolean') setBargeIn(cfg.bargeIn);
+          if (cfg.bargeStrategy) setBargeStrategy(cfg.bargeStrategy);
+          if (typeof cfg.bargeMinSpeechMs === 'number') setBargeMinSpeechMs(cfg.bargeMinSpeechMs);
+          if (typeof cfg.bargeVadThreshold === 'number') setBargeVadThreshold(cfg.bargeVadThreshold);
+          if (cfg.duplexSpeakText !== undefined) setDuplexSpeakText(cfg.duplexSpeakText);
+        }
+        configLoadedRef.current = true;
         addLog(`Connected: ${d.compute_devices.map((x) => x.name).join(', ')}`, 'ok');
       })
-      .catch((e) => addLog(`Backend connection error: ${e}`, 'err'));
+      .catch((e) => {
+        configLoadedRef.current = true;
+        addLog(`Backend connection error: ${e}`, 'err');
+      });
     listBrowserMicrophones().then(setBrowserMics).catch(() => {});
   }, [addLog, refreshInfo]);
+
+  // Auto-save persisted Workbench settings to data/workbench.config.json
+  useEffect(() => {
+    if (!configLoadedRef.current) return;
+    const payload = {
+      tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
+      backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
+      sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
+      sttUseVad, sttDenoise, sttStreamMode, stepMs, maxWindowMs, alignAttTail,
+      balbalItn, balbalTemp, balbalBlankBias, sttMode,
+      ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
+      ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
+      ttsPaceMode, ttsTailTrimDb, ttsLookaheadSec, ttsPrewarm, ttsMode,
+      addNoise, vadThreshold, minSpeechMs, minSilenceMs, speechPadMs, endSilenceMs, preRollMs,
+      denoiseMode, aec3, agc2, hpf, streamDelayMs, agc2FixedGain, agc2Headroom, agc2MaxGain,
+      duplexMode, llmUrl, audioSource, bargeIn, bargeStrategy, bargeMinSpeechMs, bargeVadThreshold, duplexSpeakText,
+    };
+    const timer = setTimeout(() => {
+      void fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [
+    tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
+    backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
+    sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
+    sttUseVad, sttDenoise, sttStreamMode, stepMs, maxWindowMs, alignAttTail,
+    balbalItn, balbalTemp, balbalBlankBias, sttMode,
+    ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
+    ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
+    ttsPaceMode, ttsTailTrimDb, ttsLookaheadSec, ttsPrewarm, ttsMode,
+    addNoise, vadThreshold, minSpeechMs, minSilenceMs, speechPadMs, endSilenceMs, preRollMs,
+    denoiseMode, aec3, agc2, hpf, streamDelayMs, agc2FixedGain, agc2Headroom, agc2MaxGain,
+    duplexMode, llmUrl, audioSource, bargeIn, bargeStrategy, bargeMinSpeechMs, bargeVadThreshold, duplexSpeakText,
+  ]);
 
   // Poll catalog while any download is active
   useEffect(() => {
@@ -1112,7 +1228,11 @@ export default function App() {
                     <label>Backend</label>
                     <select value={backend} onChange={(e) => setBackend(e.target.value)}>
                       {(info?.options.backends || ['auto', 'vulkan', 'gpu', 'cpu']).map((b) => (
-                        <option key={b} value={b}>{b}</option>
+                        <option key={b} value={b}>
+                          {b === 'auto' && info?.resolved_defaults?.device_label
+                            ? `auto (→ ${info.resolved_defaults.device_label})`
+                            : b}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -1120,18 +1240,20 @@ export default function App() {
                     <label>Language</label>
                     <select value={language} onChange={(e) => setLanguage(e.target.value)}>
                       {(info?.options.languages || ['auto', 'tr', 'en']).map((l) => (
-                        <option key={l} value={l}>{l}</option>
+                        <option key={l} value={l}>{l === 'auto' ? 'auto (→ detect)' : l}</option>
                       ))}
                     </select>
                   </div>
                 </div>
                 <div className="row-2">
                   <div className="field">
-                    <label>Device Index</label>
+                    <label>Device Index (-1=auto)</label>
                     <input type="number" value={deviceIndex} onChange={(e) => setDeviceIndex(Number(e.target.value))} />
                   </div>
                   <div className="field">
-                    <label>Threads (0=auto)</label>
+                    <label>
+                      Threads {threads === 0 && info?.resolved_defaults?.threads ? `(0 → ${info.resolved_defaults.threads})` : '(0=auto)'}
+                    </label>
                     <input type="number" min={0} max={64} value={threads} onChange={(e) => setThreads(Number(e.target.value))} />
                   </div>
                 </div>
@@ -1145,7 +1267,9 @@ export default function App() {
                   <div className="field">
                     <label>Model</label>
                     <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
-                      <option value="auto">auto (policy)</option>
+                      <option value="auto">
+                        {info?.resolved_defaults?.stt_model ? `auto (→ ${info.resolved_defaults.stt_model})` : 'auto (policy)'}
+                      </option>
                       {info?.models.stt.map((m) => (
                         <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
                       ))}
@@ -1177,7 +1301,11 @@ export default function App() {
                           <label>Stream Mode</label>
                           <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
                             {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
-                              <option key={m} value={m}>{m}</option>
+                              <option key={m} value={m}>
+                                {m === 'auto' && info?.resolved_defaults?.stt_stream_mode
+                                  ? `auto (→ ${info.resolved_defaults.stt_stream_mode})`
+                                  : m}
+                              </option>
                             ))}
                           </select>
                         </div>
@@ -1227,7 +1355,9 @@ export default function App() {
                   <div className="field">
                     <label>Model</label>
                     <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
-                      <option value="auto">auto (policy)</option>
+                      <option value="auto">
+                        {info?.resolved_defaults?.tts_model ? `auto (→ ${info.resolved_defaults.tts_model})` : 'auto (policy)'}
+                      </option>
                       {info?.models.tts.map((m) => (
                         <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
                       ))}

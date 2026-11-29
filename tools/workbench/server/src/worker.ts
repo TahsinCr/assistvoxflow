@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import {
@@ -55,6 +56,31 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           playback: playAud.map((a: any) => ({ index: a.index, name: a.name, is_default: a.isDefault })),
         },
         loaded_models: getResidentStatus(false),
+        resolved_defaults: (() => {
+          const hw = typeof avf.hardwareProfile === 'function' ? avf.hardwareProfile() : null;
+          const primaryDev =
+            devs.find((d: any) => d.type === 'gpu' || d.type === 'npu') ||
+            devs.find((d: any) => d.type === 'igpu') ||
+            devs[0] ||
+            null;
+          const safeRec = (k: ModelKind): string | null => {
+            try {
+              return avf.recommendModel(k, 'auto', 'auto')?.filename ?? null;
+            } catch {
+              return null;
+            }
+          };
+          return {
+            backend: hw?.bestDevice || primaryDev?.type || 'cpu',
+            device_label: primaryDev ? `${primaryDev.name} (${primaryDev.description})` : 'CPU',
+            threads: Math.max(1, Math.min(8, Math.floor((os.cpus().length || 4) / 2))),
+            stt_model: safeRec('stt'),
+            tts_model: safeRec('tts'),
+            vad_model: safeRec('vad'),
+            denoiser_model: safeRec('denoiser'),
+            stt_stream_mode: 'local_agreement',
+          };
+        })(),
       };
     }
 
