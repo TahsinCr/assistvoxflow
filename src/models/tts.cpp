@@ -1,8 +1,8 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "models/tts_internal.hpp"
 
-#include "models/supertonic.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -11,8 +11,8 @@
 #include <string>
 
 struct avf_tts {
-    std::unique_ptr<tts_cpp::supertonic::Engine> engine;
-    int32_t stream_chunk_tokens = 300;
+    std::unique_ptr<assistvoxflow::tts::TtsEngine> engine;
+    int32_t stream_chunk_tokens = 80;
     std::string active_backend;
 };
 
@@ -57,38 +57,14 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
     if (st != AVF_OK) return st;
 
     try {
-        tts_cpp::supertonic::EngineOptions opts;
-        opts.model_gguf_path = config->model_path;
-        if (config->voice && config->voice[0]) opts.voice = config->voice;
-        if (config->language && config->language[0]) opts.language = config->language;
-        opts.steps = config->steps;
-        opts.speed = config->speed;
-        opts.seed = config->seed;
-        opts.n_threads = config->threads; // 0 => QVAC optimal auto NoBLAS policy
-        opts.stream_chunk_tokens = config->stream_chunk_tokens > 0 ? config->stream_chunk_tokens : 0;
-        opts.stream_first_chunk_tokens = config->stream_first_chunk_tokens > 0 ? config->stream_first_chunk_tokens : 0;
-        opts.stream_min_chunk_tokens = config->stream_min_chunk_tokens > 0 ? config->stream_min_chunk_tokens : 30;
-        opts.stream_chunk_tolerance_pct = config->stream_chunk_tolerance_pct > 0 ? config->stream_chunk_tolerance_pct : 20;
-
-        if (dev.use_gpu) {
-            opts.n_gpu_layers = 999;
-            opts.backend = dev.qvac_backend;
-            if (dev.vulkan_index >= 0) {
-                opts.vulkan_device = dev.vulkan_index;
-            }
-        } else {
-            opts.n_gpu_layers = 0;
-            opts.backend = "cpu";
-        }
-
-        auto eng = std::make_unique<tts_cpp::supertonic::Engine>(opts);
+        auto eng = assistvoxflow::tts::create_supertonic_engine(*config, dev);
         if (config->prewarm && dev.use_gpu) {
             (void)eng->synthesize("Merhaba.");
         }
 
         auto * handle = new avf_tts();
         handle->engine = std::move(eng);
-        handle->stream_chunk_tokens = opts.stream_chunk_tokens;
+        handle->stream_chunk_tokens = config->stream_chunk_tokens > 0 ? config->stream_chunk_tokens : 0;
         handle->active_backend = dev.backend_label;
 
         assistvoxflow::core::clear_last_error();
@@ -115,10 +91,10 @@ avf_status_t avf_tts_synthesize(avf_tts_t * tts,
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
     try {
-        tts_cpp::supertonic::SynthesisResult res;
+        assistvoxflow::tts::TtsSynthesis res;
         if (tts->stream_chunk_tokens > 0) {
             // Invoke chunked path with lightweight callback so long texts never saturate duration_predictor
-            res = tts->engine->synthesize(text, [](const float *, std::size_t, int, bool) {});
+            res = tts->engine->synthesize_stream(text, [](const float *, size_t, int32_t, int32_t, bool) {});
         } else {
             res = tts->engine->synthesize(text);
         }
@@ -151,15 +127,14 @@ avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts, text, or callback");
     }
     try {
-        const int sr = 44100; // Supertonic 3 native rate; refined per SynthesisResult below if non-chunked
         if (tts->stream_chunk_tokens > 0) {
-            auto res = tts->engine->synthesize(text, [&](const float * pcm,
-                                                         std::size_t samples,
-                                                         int chunk_index,
-                                                         bool is_last) {
+            (void)tts->engine->synthesize_stream(text, [&](const float * pcm,
+                                                             size_t samples,
+                                                             int32_t sr,
+                                                             int32_t chunk_index,
+                                                             bool is_last) {
                 callback(pcm, samples, sr, chunk_index, is_last, user_data);
             });
-            (void)res;
         } else {
             auto res = tts->engine->synthesize(text);
             callback(res.pcm.data(), res.pcm.size(), res.sample_rate, 0, true, user_data);
