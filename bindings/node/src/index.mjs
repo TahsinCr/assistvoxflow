@@ -217,54 +217,6 @@ export class STT {
   }
 }
 
-/** Deprecated compatibility alias; prefer unified STT.create(). */
-export class BalbalSTT {
-  constructor(handleOrStt) {
-    this._h = handleOrStt?._h ?? handleOrStt;
-  }
-  static async create({
-    model = 'balbal-v2-manas',
-    quant = 'q8_0',
-    backend = 'auto',
-    deviceIndex = -1,
-    threads = 0,
-    temperature = 1.0,
-    blankBias = 0.0,
-    itn = true,
-    registry = defaultRegistry,
-  } = {}) {
-    const stt = await STT.create({
-      model,
-      quant,
-      language: 'tr',
-      backend,
-      deviceIndex,
-      threads,
-      temperature,
-      balbal: { blankBias, itn },
-      registry,
-    });
-    const inst = new BalbalSTT(stt);
-    return inst;
-  }
-  get activeBackend() {
-    return native.sttActiveBackend(this._h);
-  }
-  get engineName() {
-    return native.sttEngineName(this._h);
-  }
-  transcribe(input) {
-    if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
-    return native.sttTranscribePcm(this._h, input);
-  }
-  close() {
-    if (this._h) {
-      native.sttFree(this._h);
-      this._h = null;
-    }
-  }
-}
-
 export class TTS {
   constructor(handle) {
     this._h = handle;

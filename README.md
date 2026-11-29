@@ -97,8 +97,8 @@ with avf.VoiceSession(stt_model="auto", tts_model="auto", stt_stream_mode="auto"
     for turn in session.listen():
         session.speak(f"Heard: {turn.text}")
 
-# Or use the native Balbal GGML + Vulkan/CPU Turkish STT engine directly:
-with avf.BalbalSTT("data/models/balbal-v2-manas-q8_0.gguf", backend="auto") as balbal:
+# Or use the native Balbal GGML + Vulkan/CPU Turkish STT engine via unified STT:
+with avf.STT("data/models/balbal-v2-manas-q8_0.gguf", language="tr", backend="auto") as balbal:
     print(balbal.transcribe("speech.wav").text)
 ```
 

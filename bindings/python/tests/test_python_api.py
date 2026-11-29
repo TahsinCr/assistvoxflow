@@ -86,16 +86,15 @@ def main() -> None:
     assert True in events and False in events, f"Expected speech start/end events, got {events}"
     print(f"Python VoiceSession VAD events: {events}")
 
-    # Hardware profile + unified STT & BalbalSTT compatibility error handling checks
+    # Hardware profile + unified STT error handling checks
     hw = avf.hardware_profile()
     assert hw.ram_mb > 0 and hw.cpu_cores >= 1
     assert avf.recommend_model("stt", "auto").filename
-    for cls in (avf.STT, avf.BalbalSTT):
-        try:
-            cls("/tmp/nonexistent_balbal_model.gguf")
-            raise AssertionError("Expected error for missing Balbal model")
-        except (avf.AssistVoxFlowError, ValueError, FileNotFoundError):
-            pass
+    try:
+        avf.STT("/tmp/nonexistent_balbal_model.gguf")
+        raise AssertionError("Expected error for missing Balbal model")
+    except (avf.AssistVoxFlowError, ValueError, FileNotFoundError):
+        pass
 
     print("Python 3.10+ C99 bindings + ModelRegistry tests PASSED.")
 
