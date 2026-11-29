@@ -96,7 +96,7 @@ def main() -> int:
             if "upstream_pin" in entry:
                 entry["upstream_pin"] = new_sha[:8]
             LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
-            print(f"Updated {LOCK_PATH}. Next: run tools/validation_run_all.sh")
+            print(f"Updated {LOCK_PATH}. Next: run tools/e2e/validation_run_all.sh")
         else:
             print("Dry-run complete. Re-run with --apply to write changes.")
     return 0

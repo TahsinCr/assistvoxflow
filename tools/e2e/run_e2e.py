@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bindings" / "python" / "src"))
 
 import assistvoxflow as avf  # noqa: E402
@@ -435,7 +435,7 @@ def run_node_and_cli() -> dict:
     env["ASSISTVOXFLOW_LIB"] = str(ROOT / "build" / "libassistvoxflow.so")
 
     node_proc = subprocess.run(
-        ["node", str(ROOT / "tools" / "run_e2e.mjs")],
+        ["node", str(ROOT / "tools" / "e2e" / "run_e2e.mjs")],
         cwd=str(ROOT),
         env=env,
         capture_output=True,
@@ -448,7 +448,7 @@ def run_node_and_cli() -> dict:
             break
 
     cli_proc = subprocess.run(
-        ["bash", str(ROOT / "tools" / "run_cli_e2e.sh")],
+        ["bash", str(ROOT / "tools" / "e2e" / "run_cli_e2e.sh")],
         cwd=str(ROOT),
         env=env,
         capture_output=True,

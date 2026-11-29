@@ -30,40 +30,9 @@ import {
 import { AudioSpectrum } from './AudioSpectrum';
 import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from './types';
 
-function fmtMb(mb: number | null | undefined): string {
-  if (mb === null || mb === undefined || Number.isNaN(mb)) return '—';
-  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
-}
-
-function fmtUptime(s: number | null | undefined): string {
-  if (s === null || s === undefined) return '—';
-  if (s < 60) return `${Math.round(s)}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-}
-
-function UsageBar({ pct, tone }: { pct: number | null | undefined; tone?: 'ok' | 'warn' | 'err' | 'accent' }) {
-  const v = Math.max(0, Math.min(100, pct ?? 0));
-  const auto = v >= 90 ? 'err' : v >= 70 ? 'warn' : 'accent';
-  return (
-    <div className="usage-bar">
-      <div className={`usage-fill ${tone ?? auto}`} style={{ width: `${v}%` }} />
-    </div>
-  );
-}
-
-function b64ToAudioUrl(b64: string): string {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
-}
-
-interface LogEntry {
-  ts: string;
-  level: 'info' | 'ok' | 'warn' | 'err';
-  msg: string;
-}
+import { ResourcesTab } from './components/ResourcesTab';
+import { ModelsTab } from './components/ModelsTab';
+import { LogEntry, UsageBar, b64ToAudioUrl, fmtMb, fmtUptime } from './components/shared';
 
 export default function App() {
   const [info, setInfo] = useState<WorkbenchInfo | null>(null);
@@ -2115,234 +2084,28 @@ export default function App() {
             )}
 
             {tab === 'resources' && (
-              <>
-                <div className="metrics-grid">
-                  <div className="metric-card">
-                    <div className="k">Process RAM (RSS)</div>
-                    <div className="v">{fmtMb(usage?.process.rss_mb)}</div>
-                    <UsageBar pct={usage ? (usage.process.rss_mb / Math.max(1, usage.system.ram_total_mb)) * 100 : 0} />
-                  </div>
-                  <div className="metric-card">
-                    <div className="k">Process CPU</div>
-                    <div className="v">{usage?.process.cpu_pct ?? '—'}%</div>
-                    <UsageBar pct={usage?.process.cpu_pct_norm} />
-                    <div className="sub">{usage?.process.cpu_pct_norm ?? '—'}% of {usage?.system.cpu_count ?? '?'} cores</div>
-                  </div>
-                  <div className="metric-card">
-                    <div className="k">Process Threads</div>
-                    <div className="v">{usage?.process.threads ?? '—'}</div>
-                    <div className="sub">PID {usage?.process.pid ?? '—'}</div>
-                  </div>
-                  <div className="metric-card">
-                    <div className="k">System RAM</div>
-                    <div className="v">{fmtMb(usage?.system.ram_used_mb)} / {fmtMb(usage?.system.ram_total_mb)}</div>
-                    <UsageBar pct={usage ? (usage.system.ram_used_mb / Math.max(1, usage.system.ram_total_mb)) * 100 : 0} />
-                  </div>
-                  <div className="metric-card">
-                    <div className="k">System CPU</div>
-                    <div className="v">{usage?.system.cpu_pct ?? '—'}%</div>
-                    <UsageBar pct={usage?.system.cpu_pct} />
-                    <div className="sub">load {usage?.system.load_avg?.join(' / ') ?? '—'}</div>
-                  </div>
-                  {usage?.gpus.map((g) => (
-                    <div className="metric-card" key={g.index}>
-                      <div className="k">GPU{g.index} · {g.name}</div>
-                      <div className="v">{fmtMb(g.mem_used_mb)} / {fmtMb(g.mem_total_mb)}</div>
-                      <UsageBar pct={g.mem_total_mb ? ((g.mem_used_mb ?? 0) / g.mem_total_mb) * 100 : 0} />
-                      <div className="sub">
-                        util {g.util_pct ?? '—'}% · {g.temp_c ?? '—'}°C · {g.power_w ?? '—'} W
-                        {usage.process.vram_mb !== null ? ` · this process ${fmtMb(usage.process.vram_mb)}` : ''}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="panel">
-                  <div className="panel-title">
-                    <span>Resident Models</span>
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
-                      RAM/VRAM = measured delta at load · Duty = busy time in last 10 s
-                    </span>
-                  </div>
-                  <div style={{ overflowX: 'auto' }}>
-                    <table className="res-table">
-                      <thead>
-                        <tr>
-                          <th>Kind</th>
-                          <th>Model</th>
-                          <th>Backend</th>
-                          <th>Disk</th>
-                          <th>RAM Δ</th>
-                          <th>VRAM Δ</th>
-                          <th>Threads</th>
-                          <th>Load</th>
-                          <th>Uptime</th>
-                          <th>Ops</th>
-                          <th>Last</th>
-                          <th>Duty (10s)</th>
-                          <th style={{ textAlign: 'right' }}>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(['stt', 'tts', 'vad', 'denoiser'] as const).map((k) => {
-                          const m = usage?.models?.[k] ?? null;
-                          const busy = modelBusy === k;
-                          return (
-                            <tr key={k} className={m ? '' : 'unloaded'}>
-                              <td><span className={`chip ${m ? 'loaded' : ''}`}>{k.toUpperCase()}</span></td>
-                              <td className="mono">{m ? m.filename : 'UNLOADED'}</td>
-                              <td className="mono">{m?.active_backend ?? '—'}</td>
-                              <td>{m ? fmtMb(m.size_mb) : '—'}</td>
-                              <td>{m ? fmtMb(m.ram_mb) : '—'}</td>
-                              <td>{m ? fmtMb(m.vram_mb) : '—'}</td>
-                              <td>{m ? (m.threads ? m.threads : `auto (${m.threads_effective})`) : '—'}</td>
-                              <td>{m ? `${m.load_ms} ms` : '—'}</td>
-                              <td>{m ? fmtUptime(m.uptime_s) : '—'}</td>
-                              <td>{m?.usage?.calls ?? '—'}</td>
-                              <td>{m?.usage?.last_ms != null ? `${m.usage.last_ms} ms` : '—'}</td>
-                              <td style={{ minWidth: 110 }}>
-                                {m ? (
-                                  <>
-                                    <UsageBar pct={m.usage?.duty_pct} />
-                                    <span className="sub">{m.usage?.duty_pct ?? 0}%</span>
-                                  </>
-                                ) : '—'}
-                              </td>
-                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                {m ? (
-                                  <>
-                                    <button className="btn sm" disabled={busy} onClick={() => reloadModel(k)}>
-                                      {busy ? '...' : 'Reload'}
-                                    </button>{' '}
-                                    <button className="btn sm danger" disabled={busy} onClick={() => unloadModel(k)}>
-                                      Unload
-                                    </button>
-                                  </>
-                                ) : (
-                                  <button className="btn sm primary" disabled={busy} onClick={() => loadModel(k)}>
-                                    {busy ? 'Loading...' : 'Load'}
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </>
+              <ResourcesTab
+                usage={usage}
+                modelBusy={modelBusy}
+                reloadModel={reloadModel}
+                unloadModel={unloadModel}
+                loadModel={loadModel}
+              />
             )}
-
             {tab === 'models' && (
-              <div className="panel">
-                <div className="panel-title">
-                  <span>Official Model Catalog &amp; Memory Manager (shared `data/models/`)</span>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                    {(['all', 'stt', 'tts', 'vad', 'denoiser'] as const).map((f) => (
-                      <button
-                        key={f}
-                        className={`btn sm ${catalogFilter === f ? 'primary' : ''}`}
-                        onClick={() => setCatalogFilter(f)}
-                      >
-                        {f.toUpperCase()}
-                      </button>
-                    ))}
-                    <input
-                      type="text"
-                      placeholder="Filter..."
-                      style={{ width: 150 }}
-                      value={catalogSearch}
-                      onChange={(e) => setCatalogSearch(e.target.value)}
-                    />
-                    <button className="btn sm" onClick={() => void refreshInfo()}>Refresh</button>
-                  </div>
-                </div>
-                <div className="table-wrap">
-                <table className="bench">
-                  <thead>
-                    <tr>
-                      <th>Kind</th>
-                      <th>Model / Quant</th>
-                      <th>Filename</th>
-                      <th>Req VRAM / RAM</th>
-                      <th>Disk Status</th>
-                      <th>Memory State</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {info?.catalog
-                      .filter((m) => (catalogFilter === 'all' || m.kind === catalogFilter))
-                      .filter((m) => !catalogSearch.trim() || m.filename.toLowerCase().includes(catalogSearch.toLowerCase()))
-                      .map((m) => {
-                      const loaded = info.loaded_models?.[m.kind]?.filename === m.filename;
-                      const dl = m.download_state;
-                      return (
-                        <tr key={m.filename}>
-                          <td>{m.kind.toUpperCase()}</td>
-                          <td>{m.name} ({m.quant})</td>
-                          <td>{m.filename}</td>
-                          <td>{m.min_vram_mb} / {m.min_ram_mb} MB</td>
-                          <td>
-                            {m.downloaded ? (
-                              <span style={{ color: 'var(--ok)' }}>READY ({m.size_mb} MB)</span>
-                            ) : dl?.status === 'downloading' ? (
-                              <span style={{ color: 'var(--warn)' }}>DOWNLOADING {dl.pct}%</span>
-                            ) : dl?.status === 'error' ? (
-                              <span style={{ color: 'var(--err)' }}>ERR: {dl.error}</span>
-                            ) : (
-                              <span style={{ color: 'var(--muted)' }}>
-                                MISSING{m.download_size_mb ? ` (${m.download_size_mb} MB)` : ''}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {loaded ? (
-                              <span style={{ color: '#93c5fd' }}>
-                                LOADED ({info.loaded_models[m.kind]?.active_backend})
-                              </span>
-                            ) : (
-                              <span style={{ color: 'var(--muted)' }}>—</span>
-                            )}
-                          </td>
-                          <td style={{ display: 'flex', gap: 6 }}>
-                            {!m.downloaded ? (
-                              <button
-                                className="btn sm primary"
-                                disabled={dl?.status === 'downloading'}
-                                onClick={() => void downloadModel(m)}
-                              >
-                                <Download size={12} /> Download
-                              </button>
-                            ) : (
-                              <>
-                                {loaded ? (
-                                  <button className="btn sm danger" onClick={() => void unloadModel(m.kind)}>
-                                    Unload
-                                  </button>
-                                ) : (
-                                  <button
-                                    className="btn sm ok"
-                                    disabled={modelBusy === m.kind}
-                                    onClick={() => void loadModel(m.kind, m.filename)}
-                                  >
-                                    Load
-                                  </button>
-                                )}
-                                <button className="btn sm" onClick={() => void deleteModel(m)} title="Delete from disk">
-                                  <Trash2 size={12} />
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-                </div>
-              </div>
+              <ModelsTab
+                info={info}
+                catalogFilter={catalogFilter}
+                setCatalogFilter={setCatalogFilter}
+                catalogSearch={catalogSearch}
+                setCatalogSearch={setCatalogSearch}
+                refreshInfo={refreshInfo}
+                modelBusy={modelBusy}
+                downloadModel={downloadModel}
+                deleteModel={deleteModel}
+                unloadModel={unloadModel}
+                loadModel={loadModel}
+              />
             )}
           </main>
         </div>

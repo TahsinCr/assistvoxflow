@@ -77,16 +77,16 @@ test-node: ## Run Node.js / TypeScript N-API binding tests
 	env -u VK_LOADER_DRIVERS_DISABLE node bindings/node/tests/test_node_api.mjs
 
 validate: ## Run full end-to-end validation (build + CTest + Python + Node.js)
-	./tools/validation_run_all.sh
+	./tools/e2e/validation_run_all.sh
 
 download-models: ## Download shared real models into data/models/ (PROFILE=full|quick)
 	python3 tools/models/download.py --profile $(or $(PROFILE),full)
 
 e2e: ## Run full real-model E2E & benchmark suite (Python + Node.js + CLI) and archive report
 	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
-		python3 tools/run_e2e.py
-	env -u VK_LOADER_DRIVERS_DISABLE node tools/run_e2e.mjs
-	env -u VK_LOADER_DRIVERS_DISABLE bash tools/run_cli_e2e.sh
+		python3 tools/e2e/run_e2e.py
+	env -u VK_LOADER_DRIVERS_DISABLE node tools/e2e/run_e2e.mjs
+	env -u VK_LOADER_DRIVERS_DISABLE bash tools/e2e/run_cli_e2e.sh
 
 workbench: ## Launch AssistVoxFlow Engineering Workbench UI on http://127.0.0.1:8765
 	./tools/workbench.sh
