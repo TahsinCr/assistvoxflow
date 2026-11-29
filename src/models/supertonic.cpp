@@ -47,19 +47,16 @@ static double bessel_i0(double x) {
     return sum;
 }
 
-// Greatest common divisor.
-static int gcd_int(int a, int b) {
-    while (b) { int t = a % b; a = b; b = t; }
-    return a;
+static size_t sinc_output_size(size_t input_size, int sr_in, int sr_out) {
+    const double rate = (double)sr_out / (double)sr_in;
+    return (size_t)std::floor((double)input_size * rate);
 }
 
-std::vector<float> resample_sinc(const std::vector<float> & in,
-                                 int sr_in, int sr_out,
-                                 int taps_half)
+static std::vector<float> resample_sinc_range(const std::vector<float> & in,
+                                               int sr_in, int sr_out, int taps_half,
+                                               size_t begin, size_t end)
 {
-    if (sr_in == sr_out) return in;
-    if (in.empty()) return {};
-    (void)gcd_int;  // historical helper, no longer needed
+    if (begin == end) return {};
 
     // Straight sinc interpolation: for each output sample at fractional input
     // position t, accumulate h((t - k)) * x[k] over a window of 2*taps_half+1
@@ -71,10 +68,9 @@ std::vector<float> resample_sinc(const std::vector<float> & in,
 
     const double rate  = (double)sr_out / (double)sr_in;
     const size_t L_in  = in.size();
-    const size_t L_out = (size_t)std::floor((double)L_in * rate);
-    std::vector<float> out(L_out, 0.0f);
+    std::vector<float> out(end - begin);
 
-    for (size_t n = 0; n < L_out; ++n) {
+    for (size_t n = begin; n < end; ++n) {
         const double t_in  = (double)n / rate;                    // fractional input index
         const long long center = (long long)std::floor(t_in);
         const double frac  = t_in - (double)center;
@@ -95,9 +91,17 @@ std::vector<float> resample_sinc(const std::vector<float> & in,
                 : 0.0;
             acc += (float)(2.0 * fc * sinc * win) * in[(size_t)idx];
         }
-        out[n] = acc;
+        out[n - begin] = acc;
     }
     return out;
+}
+
+std::vector<float> resample_sinc(const std::vector<float> & in,
+                                 int sr_in, int sr_out,
+                                 int taps_half) {
+    if (sr_in == sr_out) return in;
+    return resample_sinc_range(in, sr_in, sr_out, taps_half, 0,
+                               sinc_output_size(in.size(), sr_in, sr_out));
 }
 
 // ============================================================================
@@ -163,11 +167,7 @@ std::vector<float> OutputResampler::process(const std::vector<float> & native_ch
         return {};
     }
 
-    std::vector<float> full_out = resample_sinc(native_, native_sr_, target_sr_, taps_half_);
-    if (stable > full_out.size()) {
-        stable = full_out.size();
-    }
-    std::vector<float> out(full_out.begin() + emitted_, full_out.begin() + stable);
+    auto out = resample_sinc_range(native_, native_sr_, target_sr_, taps_half_, emitted_, stable);
     emitted_ = stable;
     return out;
 }
@@ -176,13 +176,9 @@ std::vector<float> OutputResampler::finish() {
     if (passthrough_) {
         return {};
     }
-    std::vector<float> full_out = resample_sinc(native_, native_sr_, target_sr_, taps_half_);
-    if (emitted_ >= full_out.size()) {
-        emitted_ = full_out.size();
-        return {};
-    }
-    std::vector<float> out(full_out.begin() + emitted_, full_out.end());
-    emitted_ = full_out.size();
+    const size_t end = sinc_output_size(native_.size(), native_sr_, target_sr_);
+    auto out = resample_sinc_range(native_, native_sr_, target_sr_, taps_half_, emitted_, end);
+    emitted_ = end;
     return out;
 }
 
