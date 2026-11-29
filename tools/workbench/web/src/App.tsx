@@ -103,7 +103,7 @@ export default function App() {
   const [ttsTolerancePct, setTtsTolerancePct] = useState(20);
   const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
   const [ttsTailTrimDb, setTtsTailTrimDb] = useState(-42);
-  const [ttsLookaheadSec, setTtsLookaheadSec] = useState(2.0);
+  const [ttsLookaheadSec, setTtsLookaheadSec] = useState(0.5);
   const [ttsPrewarm, setTtsPrewarm] = useState(true);
   const [ttsMode, setTtsMode] = useState<'normal' | 'live_stream'>('live_stream');
   const [ttsBusy, setTtsBusy] = useState(false);
@@ -1460,8 +1460,8 @@ export default function App() {
                       <input type="number" min={-80} max={0} step={2} value={ttsTailTrimDb} onChange={(e) => setTtsTailTrimDb(Number(e.target.value))} />
                     </div>
                     <div className="field">
-                      <label>Buffer Ahead (s)</label>
-                      <input type="number" min={0} max={10} step={0.5} value={ttsLookaheadSec} onChange={(e) => setTtsLookaheadSec(Number(e.target.value))} />
+                      <label>Safety Buffer (s)</label>
+                      <input type="number" min={0} max={10} step={0.1} value={ttsLookaheadSec} onChange={(e) => setTtsLookaheadSec(Number(e.target.value))} />
                     </div>
                   </div>
                   <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>

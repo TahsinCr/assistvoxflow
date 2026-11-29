@@ -347,6 +347,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       }
       const trimDb = p.trim_tail_db !== undefined ? Number(p.trim_tail_db) : (p.trim_silence_db !== undefined ? Number(p.trim_silence_db) : -42);
       const t0 = performance.now();
+      let lastChunkAt = t0;
       let firstMs: number | null = null;
       let sr = 44100;
       let totalSamples = 0;
@@ -356,11 +357,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           ttsInst.cancel?.();
           return;
         }
-        if (firstMs === null) firstMs = performance.now() - t0;
+        const now = performance.now();
+        if (firstMs === null) firstMs = now - t0;
+        const chunkWallMs = Math.round((now - lastChunkAt) * 10) / 10;
+        lastChunkAt = now;
         sr = rate;
         const [trimmed, trimmedMs] = trimChunkTail(rawChunk, rate, trimDb, 40);
         totalSamples += trimmed.length;
         count += 1;
+        const audioMs = Math.round((trimmed.length / Math.max(1, rate)) * 10000) / 10;
+        const chunkRtf = Math.round(((chunkWallMs / 1000) / Math.max(audioMs / 1000, 1e-6)) * 10000) / 10000;
         parentPort?.postMessage({
           event: 'tts_chunk',
           wsId: p.wsId,
@@ -368,9 +374,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           is_last: isLast,
           sample_rate: rate,
           samples: trimmed,
-          audio_ms: Math.round((trimmed.length / Math.max(1, rate)) * 10000) / 10,
+          audio_ms: audioMs,
           trimmed_ms: trimmedMs,
-          elapsed_ms: Math.round((performance.now() - t0) * 10) / 10,
+          chunk_wall_ms: chunkWallMs,
+          chunk_rtf: chunkRtf,
+          elapsed_ms: Math.round((now - t0) * 10) / 10,
         }, [trimmed.buffer as ArrayBuffer]);
       });
       const wallMs = performance.now() - t0;
