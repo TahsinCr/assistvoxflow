@@ -26,6 +26,7 @@ import {
   encodeWav16k,
   float32ToPcm16,
   listBrowserMicrophones,
+  pcm16ToFloat32,
 } from './audioUtils';
 import { AudioSpectrum } from './AudioSpectrum';
 import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from './types';
@@ -493,6 +494,7 @@ export default function App() {
         }));
       };
       ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
         const msg = JSON.parse(ev.data);
         if (msg.type === 'status' && msg.state === 'running') {
           setSttStreamStats({ step: 0, stepMs: 0, mode: msg.stt_stream_mode || sttStreamMode });
@@ -653,12 +655,12 @@ export default function App() {
           setTtsBusy(false);
           ws.close();
         } else if (msg.type === 'error') {
-          addLog(`TTS stream error: ${msg.message}`, 'err');
+          addLog(`TTS stream error: ${msg.detail || msg.message || 'unknown'}`, 'err');
           setTtsBusy(false);
           ws.close();
         }
       } else {
-        const samples = new Float32Array(ev.data as ArrayBuffer);
+        const samples = pcm16ToFloat32(ev.data as ArrayBuffer);
         player.enqueue(samples, lastMetaSr);
       }
     };
@@ -796,7 +798,12 @@ export default function App() {
   // --- Duplex & Barge-in ---
   const startDuplex = async () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const player = new LivePcmPlayer();
+    player.warmUp(44100);
+    livePlayerRef.current = player;
+    let lastDuplexSr = 44100;
     const ws = new WebSocket(`${proto}://${location.host}/ws/duplex`);
+    ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
     setSttLivePartial('');
     setSttLiveFinal([]);
@@ -865,9 +872,17 @@ export default function App() {
     };
 
     ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') {
+        const samples = pcm16ToFloat32(ev.data as ArrayBuffer);
+        player.enqueue(samples, lastDuplexSr);
+        return;
+      }
       const msg = JSON.parse(ev.data);
       if (msg.type === 'status' && msg.state === 'running') {
         addLog(`Duplex started (${msg.duplex_mode}/${audioSource}, init=${msg.init_ms} ms, barge=${bargeStrategy})`, 'ok');
+      } else if (msg.type === 'tts_chunk') {
+        lastDuplexSr = msg.sample_rate || 44100;
+        setTtsActive(true);
       } else if (msg.type === 'speech_state') {
         setIsSpeaking(!!msg.speaking);
         addLog(`VAD speaking=${msg.speaking} tts_active=${msg.tts_active}`);
@@ -884,15 +899,16 @@ export default function App() {
       } else if (msg.type === 'tts_start') {
         setTtsActive(true);
         addLog(`TTS_START: "${msg.text}"`);
-      } else if (msg.type === 'tts_end') {
+      } else if (msg.type === 'tts_end' || msg.type === 'tts_done') {
         setTtsActive(false);
-        addLog(`TTS_END (${msg.wall_ms} ms)`, 'ok');
+        addLog(`TTS_END (${msg.wall_ms ?? 0} ms)`, 'ok');
       } else if (msg.type === 'barge_in') {
+        player.stop();
         addLog(`BARGE_IN (${msg.source})`, 'warn');
       } else if (msg.type === 'llm_reply') {
         addLog(`LLM_REPLY: "${msg.text}"`, 'ok');
       } else if (msg.type === 'error') {
-        addLog(`ERROR: ${msg.message}`, 'err');
+        addLog(`ERROR: ${msg.detail || msg.message || 'unknown'}`, 'err');
       }
     };
   };
