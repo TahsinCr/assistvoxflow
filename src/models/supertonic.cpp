@@ -2462,13 +2462,19 @@ public:
             config.stream_min_chunk_tokens > 0 ? config.stream_min_chunk_tokens : 30;
         opts.stream_chunk_tolerance_pct =
             config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 20;
-        if (config.prewarm) {
-            opts.prewarm_text = (opts.language == "tr")
-                                    ? "Merhaba, bugün ses sentezi testi yapıyoruz."
-                                    : "Hello, this is a quick streaming voice test.";
+        const std::string warm_text =
+            (opts.language == "tr")
+                ? "Merhaba, bugün ses sentezi testi yapıyoruz. Akış önbelleğini ısıtıyoruz."
+                : "Hello, this is a quick streaming voice test. Warming up the flow cache.";
+        if (config.prewarm && opts.stream_chunk_tokens == 0) {
+            opts.prewarm_text = warm_text;
         }
 
         engine_ = std::make_unique<tts_cpp::supertonic::Engine>(opts);
+        if (config.prewarm && opts.stream_chunk_tokens > 0 &&
+            engine_->backend_device() != tts_cpp::BackendDevice::CPU) {
+            (void)engine_->synthesize(warm_text, [](const float *, std::size_t, int, bool) {});
+        }
         // Probe native sample rate via a lightweight metadata check or default 44100;
         // Supertonic GGUF stores 44100 Hz (updated on first synthesis if different).
     }

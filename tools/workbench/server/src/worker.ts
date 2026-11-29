@@ -5,30 +5,54 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
 
-function ttsWeightsMatch(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
+async function resolvedModelMatches(
+  entry: { filename: string },
+  kind: ModelKind,
+  reqModel: any,
+): Promise<boolean> {
+  const reqStr = reqModel ? String(reqModel).trim() : 'auto';
+  if (!reqStr || reqStr === 'auto') return true;
+  if (path.basename(reqStr) === entry.filename) return true;
+  const resolved = await resolveModelPath(kind, reqStr);
+  return resolved ? path.basename(resolved) === entry.filename : false;
+}
+
+async function ttsWeightsMatch(
+  entry: { filename: string; meta: Record<string, any> },
+  req: Record<string, any>,
+): Promise<boolean> {
+  const cur = entry.meta.load_cfg;
   if (!cur) return false;
   const num = (v: any, d: number) => (v !== undefined && v !== null ? Number(v) : d);
   const str = (v: any, d: string) => (v !== undefined && v !== null ? String(v) : d);
-  return (
-    str(cur.model, 'auto') === str(req.model, 'auto') &&
-    str(cur.backend, 'auto') === str(req.backend, 'auto') &&
-    num(cur.device_index, -1) === num(req.device_index, -1) &&
-    num(cur.threads, 0) === num(req.threads, 0)
-  );
+  if (
+    str(cur.backend, 'auto') !== str(req.backend, 'auto') ||
+    num(cur.device_index, -1) !== num(req.device_index, -1) ||
+    num(cur.threads, 0) !== num(req.threads, 0)
+  ) {
+    return false;
+  }
+  return resolvedModelMatches(entry, 'tts', req.model);
 }
 
-function sttWeightsMatch(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
+async function sttWeightsMatch(
+  entry: { filename: string; meta: Record<string, any> },
+  req: Record<string, any>,
+): Promise<boolean> {
+  const cur = entry.meta.load_cfg;
   if (!cur) return false;
   const num = (v: any, d: number) => (v !== undefined && v !== null ? Number(v) : d);
   const str = (v: any, d: string) => (v !== undefined && v !== null ? String(v) : d);
   const bool = (v: any, d: boolean) => (v !== undefined && v !== null ? Boolean(v) : d);
-  return (
-    str(cur.model, 'auto') === str(req.model, 'auto') &&
-    str(cur.backend, 'auto') === str(req.backend, 'auto') &&
-    num(cur.device_index, -1) === num(req.device_index, -1) &&
-    num(cur.threads, 0) === num(req.threads, 0) &&
-    bool(cur.flash_attn, true) === bool(req.flash_attn, true)
-  );
+  if (
+    str(cur.backend, 'auto') !== str(req.backend, 'auto') ||
+    num(cur.device_index, -1) !== num(req.device_index, -1) ||
+    num(cur.threads, 0) !== num(req.threads, 0) ||
+    bool(cur.flash_attn, true) !== bool(req.flash_attn, true)
+  ) {
+    return false;
+  }
+  return resolvedModelMatches(entry, 'stt', req.model);
 }
 
 function applyTtsRuntimeOptions(entry: { inst: any; meta: Record<string, any> }, req: Record<string, any>): void {
@@ -245,7 +269,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       let loadMs = 0;
       let isTemp = false;
       if (useLoaded && resident.tts) {
-        if (ttsWeightsMatch(resident.tts.meta.load_cfg, p)) {
+        if (await ttsWeightsMatch(resident.tts, p)) {
           applyTtsRuntimeOptions(resident.tts, p);
           ttsInst = resident.tts.inst;
         } else {
@@ -333,7 +357,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       let ttsInst: any = null;
       let loadMs = 0;
       let usedPreloaded = false;
-      if (p.use_loaded !== false && resident.tts && ttsWeightsMatch(resident.tts.meta.load_cfg, p)) {
+      if (p.use_loaded !== false && resident.tts && (await ttsWeightsMatch(resident.tts, p))) {
         applyTtsRuntimeOptions(resident.tts, p);
         ttsInst = resident.tts.inst;
         usedPreloaded = true;
@@ -445,7 +469,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         let loadMs = 0;
         let usedPreloaded = false;
         if (sttEntry) {
-          if (sttWeightsMatch(sttEntry.meta.load_cfg, p)) {
+          if (await sttWeightsMatch(sttEntry, p)) {
             applySttRuntimeOptions(sttEntry, p);
             sttInst = sttEntry.inst;
             isBalbal = sttEntry.isBalbal;
@@ -594,7 +618,9 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         if (p.run_stt) {
           const sttEntry = resident.stt;
           let sttInst = sttEntry?.inst;
-          if (!sttInst) {
+          if (sttEntry) {
+            applySttRuntimeOptions(sttEntry, p);
+          } else {
             const sp = await resolveModelPath('stt', String(p.stt_model || 'auto'));
             if (!sp) throw new Error(`STT model not found: ${p.stt_model}`);
             tempStt = await avf.STT.create({
@@ -924,6 +950,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const owner = activeDuplex;
       if (!owner || owner.wsId !== p.wsId) return { ok: false };
       if (!resident.tts) await loadKind('tts', { model: p.tts_model || 'auto', language: p.language || 'tr' });
+      else applyTtsRuntimeOptions(resident.tts, p);
       if (activeDuplex !== owner) return { ok: false };
       const ttsInst = resident.tts!.inst;
       ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
