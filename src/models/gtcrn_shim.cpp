@@ -1,3 +1,4 @@
+#include "backend/device_policy.hpp"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/module.h"
@@ -380,7 +381,7 @@ int logical_axis_to_ggml_axis(size_t rank, int logical_axis) {
 }
 
 ggml_backend_t init_backend(const BackendConfig & config) {
-    ggml_backend_load_all();
+    assistvoxflow::backend::ensure_ggml_loaded();
     ggml_backend_t b = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     if (!b) throw std::runtime_error("Failed to initialize GGML CPU backend");
     set_backend_threads(b, config.threads > 0 ? config.threads : 1);

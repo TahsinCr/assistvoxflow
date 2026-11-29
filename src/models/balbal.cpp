@@ -322,14 +322,12 @@ void compute_balbal_mel(
     }
 
     // Apply 0.97 preemphasis matching NeMo AudioToMelSpectrogramPreprocessor
-    std::vector<float> preemph(n_samples);
+    std::vector<float> padded(static_cast<size_t>(padded_len), 0.0f);
+    float * preemph = padded.data() + pad;
     preemph[0] = pcm[0];
     for (size_t i = 1; i < n_samples; ++i) {
         preemph[i] = pcm[i] - 0.97f * pcm[i - 1];
     }
-
-    std::vector<float> padded(static_cast<size_t>(padded_len), 0.0f);
-    std::memcpy(padded.data() + pad, preemph.data(), n_samples * sizeof(float));
 
     const int32_t n_fft_bins = 257;
     const int32_t n_mels = b.hp.n_mels; // 80
@@ -656,8 +654,8 @@ avf_status_t avf_balbal_transcribe(
     const float * samples_16k_f32,
     size_t n_samples,
     avf_stt_result_t * out_result) {
-    if (!balbal || !out_result) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "balbal and out_result must not be null");
+    if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
     std::memset(out_result, 0, sizeof(*out_result));
     if (!samples_16k_f32 || n_samples == 0) {
