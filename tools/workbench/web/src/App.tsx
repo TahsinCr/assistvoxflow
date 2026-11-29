@@ -100,7 +100,7 @@ export default function App() {
   const [ttsChunkTokens, setTtsChunkTokens] = useState(80);
   const [ttsFirstChunkTokens, setTtsFirstChunkTokens] = useState(45);
   const [ttsMinChunkTokens, setTtsMinChunkTokens] = useState(30);
-  const [ttsTolerancePct, setTtsTolerancePct] = useState(20);
+  const [ttsTolerancePct, setTtsTolerancePct] = useState(30);
   const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
   const [ttsTailTrimDb, setTtsTailTrimDb] = useState(-42);
   const [ttsLookaheadSec, setTtsLookaheadSec] = useState(0.5);

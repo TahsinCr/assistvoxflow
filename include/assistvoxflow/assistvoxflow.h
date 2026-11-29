@@ -174,7 +174,7 @@ typedef struct avf_tts_config_t {
     bool prewarm;                /* warm up shader/graph caches on creation */
     int32_t stream_first_chunk_tokens;  /* default 45 for low TTFA; 0 = same as stream_chunk_tokens */
     int32_t stream_min_chunk_tokens;    /* default 30 hard floor to prevent phoneme glitches */
-    int32_t stream_chunk_tolerance_pct; /* default 20 boundary-snap window (%) */
+    int32_t stream_chunk_tolerance_pct; /* default 30 boundary-snap window (%) */
 } avf_tts_config_t;
 
 AVF_API avf_tts_config_t avf_tts_config_default(void);
@@ -205,7 +205,7 @@ typedef struct avf_tts_runtime_options_t {
     int32_t stream_chunk_tokens;        /* < 0 => keep current; 0 => single pass */
     int32_t stream_first_chunk_tokens;  /* < 0 => keep current; 0 => same as stream_chunk_tokens */
     int32_t stream_min_chunk_tokens;    /* < 0 => keep current; 0 => default floor (30) */
-    int32_t stream_chunk_tolerance_pct; /* < 0 => keep current; 0 => default tolerance (20) */
+    int32_t stream_chunk_tolerance_pct; /* < 0 => keep current; 0 => default tolerance (30) */
 } avf_tts_runtime_options_t;
 
 AVF_API avf_tts_runtime_options_t avf_tts_runtime_options_default(void);

@@ -20,7 +20,7 @@ export class TTS extends NativeHandle {
     streamChunkTokens = 80,
     streamFirstChunkTokens = 45,
     streamMinChunkTokens = 30,
-    streamChunkTolerancePct = 20,
+    streamChunkTolerancePct = 30,
     prewarm = true,
     registry = defaultRegistry,
   } = {}) {

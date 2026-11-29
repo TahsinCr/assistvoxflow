@@ -11,6 +11,9 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <string>
 #include <thread>
 #include <vector>
@@ -160,6 +163,9 @@ void avf_stt_free(avf_stt_t * stt) {
     if (stt->ctx) whisper_free(stt->ctx);
     if (stt->balbal) avf_balbal_free(stt->balbal);
     delete stt;
+#if defined(__linux__) && defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 }
 
 const char * avf_stt_active_backend(const avf_stt_t * stt) {
