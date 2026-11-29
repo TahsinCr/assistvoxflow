@@ -356,42 +356,139 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def convert_from_onnx(args: argparse.Namespace) -> int:
+    """Self-contained Supertonic 3 ONNX -> GGUF v3 conversion (requires `onnx` + `onnxruntime`)."""
+    try:
+        import onnx
+        from onnx import numpy_helper
+    except ImportError as exc:
+        raise SystemExit("error: ONNX mode requires 'onnx' (or use --from-gguf).") from exc
+
+    onnx_dir = args.onnx_dir.resolve()
+    assets_dir = args.assets_dir.resolve() if args.assets_dir else (
+        onnx_dir if (onnx_dir / "unicode_indexer.json").exists() else onnx_dir.parent / "assets"
+    )
+    tts_json_path = onnx_dir / "tts.json"
+    unicode_path = assets_dir / "unicode_indexer.json" if (assets_dir / "unicode_indexer.json").exists() else onnx_dir / "unicode_indexer.json"
+    voice_styles_dir = assets_dir / "voice_styles" if (assets_dir / "voice_styles").exists() else onnx_dir / "voice_styles"
+
+    cfg = json.loads(tts_json_path.read_text(encoding="utf-8"))
+    unicode_indexer = np.ascontiguousarray(json.loads(unicode_path.read_text(encoding="utf-8")), dtype="<i4")
+
+    languages = [
+        "ar", "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el",
+        "hi", "hu", "id", "it", "ja", "ko", "lv", "lt", "pl", "pt", "ro", "ru",
+        "sk", "sl", "es", "sv", "tr", "uk", "vi", "na",
+    ]
+    text_cond = cfg.get("ttl", {}).get("vector_field", {}).get("main_blocks", {}).get("text_cond_layer", {})
+
+    kvs: list[tuple[str, int, Any]] = [
+        ("general.architecture", GV_STRING, "supertonic3"),
+        ("general.name", GV_STRING, "Supertonic 3"),
+        ("general.description", GV_STRING, "Supertone/supertonic-3 ONNX weights/assets converted for GGML."),
+        ("supertonic.arch", GV_STRING, "supertonic3"),
+        ("supertonic.reference_repo", GV_STRING, "Supertone/supertonic-3"),
+        ("supertonic.ftype", GV_STRING, args.ftype),
+        ("supertonic.tts_version", GV_STRING, str(cfg.get("tts_version", ""))),
+        ("supertonic.split", GV_STRING, str(cfg.get("split", ""))),
+        ("supertonic.sample_rate", GV_UINT32, int(cfg["ae"]["sample_rate"])),
+        ("supertonic.base_chunk_size", GV_UINT32, int(cfg["ae"]["base_chunk_size"])),
+        ("supertonic.ttl_chunk_compress_factor", GV_UINT32, int(cfg["ttl"]["chunk_compress_factor"])),
+        ("supertonic.latent_dim", GV_UINT32, int(cfg["ttl"]["latent_dim"])),
+        ("supertonic.latent_channels", GV_UINT32, int(cfg["ttl"]["latent_dim"]) * int(cfg["ttl"]["chunk_compress_factor"])),
+        ("supertonic.vector_text_attn_heads", GV_UINT32, int(text_cond.get("n_heads", 8))),
+        ("supertonic.default_steps", GV_UINT32, 5),
+        ("supertonic.default_speed", GV_FLOAT32, 1.05),
+        ("supertonic.language_wrap", GV_UINT32, 1),
+        ("supertonic.language_wrap_mode", GV_STRING, "open_close"),
+        ("supertonic.languages", GV_ARRAY, (GV_STRING, languages)),
+        ("supertonic.tts_json", GV_STRING, json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))),
+    ]
+
+    # Extract text-encoder ConvNeXt dilations
+    te_proto = onnx.load(str(onnx_dir / "text_encoder.onnx"), load_external_data=False)
+    dil_map: dict[int, int] = {}
+    for node in te_proto.graph.node:
+        if node.op_type == "Conv" and node.name.startswith("/text_encoder/convnext/convnext.") and node.name.endswith("/dwconv/Conv"):
+            try:
+                idx = int(node.name[len("/text_encoder/convnext/convnext."):-len("/dwconv/Conv")])
+                dil = next((int(a.ints[0]) for a in node.attribute if a.name == "dilations" and a.ints), 1)
+                dil_map[idx] = dil
+            except ValueError:
+                pass
+    if dil_map:
+        kvs.append(("supertonic.text_convnext_dilations", GV_ARRAY, (GV_INT32, [dil_map[i] for i in sorted(dil_map)])))
+
+    out_tensors: list[tuple[str, tuple[int, ...], int, bytes]] = [
+        ("supertonic/unicode_indexer", tuple(reversed(unicode_indexer.shape)), GGML_TYPE_I32, unicode_indexer.tobytes()),
+    ]
+    voice_names: list[str] = []
+    for vp in sorted(voice_styles_dir.glob("*.json")):
+        vn = vp.stem
+        voice = json.loads(vp.read_text(encoding="utf-8"))
+        ttl = np.ascontiguousarray(voice["style_ttl"]["data"], dtype="<f4")
+        dp = np.ascontiguousarray(voice["style_dp"]["data"], dtype="<f4")
+        out_tensors.append((f"supertonic/voices/{vn}/ttl", tuple(reversed(ttl.shape)), GGML_TYPE_F32, ttl.tobytes()))
+        out_tensors.append((f"supertonic/voices/{vn}/dp", tuple(reversed(dp.shape)), GGML_TYPE_F32, dp.tobytes()))
+        kvs.append((f"supertonic.voice.{vn}.metadata", GV_STRING, json.dumps(voice.get("metadata", {}), ensure_ascii=False, separators=(",", ":"))))
+        voice_names.append(vn)
+    kvs.append(("supertonic.voice_names", GV_ARRAY, (GV_STRING, voice_names)))
+    kvs.append(("supertonic.default_voice", GV_STRING, "F1" if "F1" in voice_names else (voice_names[0] if voice_names else "")))
+
+    stages = (
+        ("duration", "duration_predictor.onnx"),
+        ("text_encoder", "text_encoder.onnx"),
+        ("vector_estimator", "vector_estimator.onnx"),
+        ("vocoder", "vocoder.onnx"),
+    )
+    tensor_names: list[str] = []
+    source_names: list[str] = []
+    tensor_shapes: list[str] = []
+    tensor_dtypes: list[str] = []
+    tensor_hashes: list[str] = []
+
+    for stage, fname in stages:
+        model = onnx.load(str(onnx_dir / fname), load_external_data=True)
+        count = 0
+        seen: set[str] = set()
+        for init in model.graph.initializer:
+            if not init.name or init.name in seen:
+                continue
+            seen.add(init.name)
+            arr = numpy_helper.to_array(init)
+            if arr.dtype == np.float64:
+                arr = arr.astype(np.float32)
+            raw_out, dst_type, label = prepare_weight_tensor(arr, args.ftype)
+            short_name = f"supertonic/{stage}/t{count:04d}"
+            ne = tuple(reversed(arr.shape)) if arr.ndim > 0 else (1,)
+            out_tensors.append((short_name, ne, dst_type, raw_out))
+            tensor_names.append(short_name)
+            source_names.append(f"{stage}:{init.name}")
+            tensor_shapes.append(json.dumps(list(arr.shape), separators=(",", ":")))
+            tensor_dtypes.append(label)
+            tensor_hashes.append(hashlib.sha256(raw_out).hexdigest())
+            count += 1
+        kvs.append((f"supertonic.{stage}.tensor_count", GV_UINT32, count))
+
+    kvs.extend([
+        ("supertonic.tensor_names", GV_ARRAY, (GV_STRING, tensor_names)),
+        ("supertonic.source_names", GV_ARRAY, (GV_STRING, source_names)),
+        ("supertonic.tensor_shapes", GV_ARRAY, (GV_STRING, tensor_shapes)),
+        ("supertonic.tensor_dtypes", GV_ARRAY, (GV_STRING, tensor_dtypes)),
+        ("supertonic.tensor_sha256", GV_ARRAY, (GV_STRING, tensor_hashes)),
+    ])
+    write_gguf(args.out.resolve(), kvs, out_tensors)
+    print(f"Wrote {len(out_tensors)} tensors -> {args.out}")
+    return 0
+
+
 def main() -> int:
     args = parse_args()
     if args.from_gguf is not None:
         return requantize_from_gguf(args.from_gguf.resolve(), args.out.resolve(), args.ftype, args.validate)
-
-    # Fallback to ONNX pipeline via convert-supertonic2-to-gguf.py with patched prepare_weight_tensor
-    tools_dir = Path(__file__).resolve().parent
-    sys.path.insert(0, str(tools_dir))
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_s2conv", tools_dir / "convert-supertonic2-to-gguf.py")
-    if not spec or not spec.loader:
-        raise RuntimeError("Missing convert-supertonic2-to-gguf.py")
-    s2 = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(s2)
-
-    def _patched_prepare(arr: np.ndarray, ftype: str):
-        if ftype == "q8_0" and np.issubdtype(arr.dtype, np.floating) and arr.ndim >= 2 and arr.size >= 256:
-            try:
-                import gguf
-                qtype = gguf.GGMLQuantizationType.Q8_0
-                q = gguf.quantize(np.ascontiguousarray(arr.astype(np.float32)), qtype)
-                return q, None, qtype
-            except Exception:
-                return np.ascontiguousarray(arr.astype(np.float16)), None, None
-        return s2.prepare_weight_tensor(arr, ftype)
-
-    s2.prepare_weight_tensor = _patched_prepare
-    argv = ["--arch", "supertonic3", "--ftype", args.ftype, "--out", str(args.out)]
-    if args.onnx_dir is not None:
-        argv.extend(["--onnx-dir", str(args.onnx_dir)])
-    if args.assets_dir is not None:
-        argv.extend(["--assets-dir", str(args.assets_dir)])
-    if args.validate:
-        argv.append("--validate")
-    sys.argv = [sys.argv[0], *argv]
-    return s2.main()
+    if args.onnx_dir is None:
+        raise SystemExit("error: pass --from-gguf <path> or --onnx-dir <dir>")
+    return convert_from_onnx(args)
 
 
 if __name__ == "__main__":
