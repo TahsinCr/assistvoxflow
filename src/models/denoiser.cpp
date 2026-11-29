@@ -28,8 +28,8 @@ struct avf_denoiser {
     std::unique_ptr<engine::audio::GTCRNStreamingSession> session;
     engine::audio::RealFFTPlan fft_plan{kGtcrnFft};
     std::array<float, kGtcrnFft> window{};
-    std::array<float, kGtcrnFft> analysis_buf{};
-    std::array<float, kGtcrnFft> overlap_buf{};
+    std::array<float, kGtcrnHop> previous_hop{};
+    std::array<float, kGtcrnHop> overlap_buf{};
     std::vector<float> in_fifo;
     size_t in_fifo_head = 0;
     std::array<float, kGtcrnFft> windowed{};
@@ -47,7 +47,7 @@ struct avf_denoiser {
     }
 
     void reset_streaming_pcm() {
-        analysis_buf.fill(0.0F);
+        previous_hop.fill(0.0F);
         overlap_buf.fill(0.0F);
         in_fifo.clear();
         in_fifo_head = 0;
@@ -72,12 +72,11 @@ avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoi
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
-    if (!std::filesystem::exists(config->model_path)) {
-        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                         std::string("GTCRN model not found: ") + config->model_path);
-    }
-
     try {
+        if (!std::filesystem::exists(config->model_path)) {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
+                                             std::string("GTCRN model not found: ") + config->model_path);
+        }
         engine::core::BackendConfig bcfg{};
         bcfg.type = engine::core::BackendType::Cpu;
         bcfg.threads = config->threads > 0 ? config->threads : 1;
@@ -145,18 +144,14 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         size_t consumed = denoiser->in_fifo_head;
         size_t written = 0;
         while (denoiser->in_fifo.size() - consumed >= kGtcrnHop &&
-               written + kGtcrnHop <= out_capacity) {
-            std::copy(denoiser->analysis_buf.begin() + kGtcrnHop,
-                      denoiser->analysis_buf.end(),
-                      denoiser->analysis_buf.begin());
-            std::memcpy(denoiser->analysis_buf.data() + kGtcrnHop,
-                        denoiser->in_fifo.data() + consumed,
-                        kGtcrnHop * sizeof(float));
-            consumed += kGtcrnHop;
-
-            for (size_t i = 0; i < kGtcrnFft; ++i) {
-                denoiser->windowed[i] = denoiser->analysis_buf[i] * denoiser->window[i];
+               out_capacity - written >= kGtcrnHop) {
+            const float * hop = denoiser->in_fifo.data() + consumed;
+            for (size_t i = 0; i < kGtcrnHop; ++i) {
+                denoiser->windowed[i] = denoiser->previous_hop[i] * denoiser->window[i];
+                denoiser->windowed[kGtcrnHop + i] = hop[i] * denoiser->window[kGtcrnHop + i];
             }
+            std::copy_n(hop, kGtcrnHop, denoiser->previous_hop.begin());
+            consumed += kGtcrnHop;
 
             denoiser->fft_plan.forward(shape, in_strides, c_strides, 0,
                                        denoiser->windowed.data(), denoiser->fft_out.data(), 1.0F, 1);
