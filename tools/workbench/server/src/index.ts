@@ -39,14 +39,46 @@ const wsTtsStreams = new Map<
   string,
   {
     pacing: 'just_in_time' | 'burst';
-    lookaheadMs: number;
+    safetyBufferMs: number;
+    recentSynthMs: number[];
     startedAt: number;
     emittedAudioMs: number;
     queue: any[];
     pumping: boolean;
     stopped: boolean;
+    cancelWait: (() => void) | null;
   }
 >();
+
+function abortTtsStreamWait(st: { stopped: boolean; queue: any[]; cancelWait: (() => void) | null }): void {
+  st.stopped = true;
+  st.queue = [];
+  if (st.cancelWait) {
+    const wake = st.cancelWait;
+    st.cancelWait = null;
+    wake();
+  }
+}
+
+function waitCancellable(
+  st: { stopped: boolean; cancelWait: (() => void) | null },
+  ms: number,
+): Promise<void> {
+  if (ms <= 0 || st.stopped) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (st.cancelWait === done) st.cancelWait = null;
+      resolve();
+    };
+    st.cancelWait = done;
+    timer = setTimeout(done, ms);
+  });
+}
 
 function callWorker<T = any>(cmd: string, payload: any = {}, transfer: ArrayBuffer[] = []): Promise<T> {
   if (workerFailure) return Promise.reject(workerFailure);
@@ -76,13 +108,21 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
   try {
     while (st.queue.length > 0 && !st.stopped && ws.readyState === WebSocket.OPEN) {
       const ev = st.queue.shift()!;
+      const synthMs = Number(ev.chunk_wall_ms ?? 0);
+      if (Number.isFinite(synthMs) && synthMs > 0) {
+        st.recentSynthMs.push(synthMs);
+        if (st.recentSynthMs.length > 5) st.recentSynthMs.shift();
+      }
+      const maxSynthMs = st.recentSynthMs.length > 0 ? Math.max(...st.recentSynthMs) : 0;
+      const adaptiveLeadMs = maxSynthMs + st.safetyBufferMs;
+
       if (st.startedAt === 0) st.startedAt = performance.now();
       if (st.pacing === 'just_in_time' && st.emittedAudioMs > 0) {
         const playedMs = performance.now() - st.startedAt;
         const bufferedAheadMs = st.emittedAudioMs - playedMs;
-        const waitMs = bufferedAheadMs - st.lookaheadMs;
+        const waitMs = bufferedAheadMs - adaptiveLeadMs;
         if (waitMs > 5) {
-          await new Promise((r) => setTimeout(r, waitMs));
+          await waitCancellable(st, waitMs);
         }
         if (st.stopped || ws.readyState !== WebSocket.OPEN) break;
       }
@@ -102,8 +142,11 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
         audio_ms: ev.audio_ms,
         audio_sec: Math.round((ev.audio_ms / 1000) * 1000) / 1000,
         trimmed_ms: ev.trimmed_ms,
+        chunk_wall_ms: ev.chunk_wall_ms ?? ev.elapsed_ms,
+        chunk_rtf: ev.chunk_rtf ?? 0,
         elapsed_ms: ev.elapsed_ms,
         buffered_ahead_sec: nowBufferedSec,
+        adaptive_lead_sec: Math.round((adaptiveLeadMs / 1000) * 100) / 100,
         pace_mode: st.pacing,
       });
       if (ws.readyState === WebSocket.OPEN) ws.send(pcm16);
@@ -643,12 +686,14 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
   if (pathname === '/ws/tts-live') {
     wsTtsStreams.set(wsId, {
       pacing: 'just_in_time',
-      lookaheadMs: 2000,
+      safetyBufferMs: 500,
+      recentSynthMs: [],
       startedAt: 0,
       emittedAudioMs: 0,
       queue: [],
       pumping: false,
       stopped: false,
+      cancelWait: null,
     });
     ws.on('message', async (data, isBinary) => {
       if (isBinary) return;
@@ -660,8 +705,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       }
       const st = wsTtsStreams.get(wsId)!;
       if (msg.cmd === 'stop') {
-        st.stopped = true;
-        st.queue = [];
+        abortTtsStreamWait(st);
         if (activeTtsWsId === wsId) {
           Atomics.store(ttsCancelView, 0, 1);
           activeTtsWsId = null;
@@ -674,21 +718,20 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         if (activeTtsWsId && activeTtsWsId !== wsId) {
           Atomics.store(ttsCancelView, 0, 1);
           const prevSt = wsTtsStreams.get(activeTtsWsId);
-          if (prevSt) {
-            prevSt.stopped = true;
-            prevSt.queue = [];
-          }
+          if (prevSt) abortTtsStreamWait(prevSt);
           await callWorker('tts_stream_cancel');
         }
         Atomics.store(ttsCancelView, 0, 0);
         activeTtsWsId = wsId;
         st.stopped = false;
         st.queue = [];
+        st.recentSynthMs = [];
+        st.cancelWait = null;
         st.startedAt = 0;
         st.emittedAudioMs = 0;
         const pace = msg.pace_mode ?? msg.pacing;
         st.pacing = pace === 'burst' ? 'burst' : 'just_in_time';
-        st.lookaheadMs = Math.max(0, Number(msg.jit_lookahead_sec ?? 2.0)) * 1000;
+        st.safetyBufferMs = Math.max(0, Number(msg.jit_lookahead_sec ?? 0.5)) * 1000;
         try {
           const stats = await callWorker('tts_stream_start', { ...msg, wsId });
           while (st.pumping && !st.stopped) {
@@ -704,10 +747,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
     });
     ws.on('close', () => {
       const st = wsTtsStreams.get(wsId);
-      if (st) {
-        st.stopped = true;
-        st.queue = [];
-      }
+      if (st) abortTtsStreamWait(st);
       if (activeTtsWsId === wsId) {
         Atomics.store(ttsCancelView, 0, 1);
         activeTtsWsId = null;
