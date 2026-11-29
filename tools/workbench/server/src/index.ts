@@ -35,6 +35,7 @@ const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) 
 let workerFailure: Error | undefined;
 const wsClients = new Map<string, WebSocket>();
 let activeTtsWsId: string | null = null;
+let activeTtsRun: Promise<any> | null = null;
 const wsTtsStreams = new Map<
   string,
   {
@@ -714,17 +715,21 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         if (activeTtsWsId === wsId) {
           Atomics.store(ttsCancelView, 0, 1);
           activeTtsWsId = null;
-          await callWorker('tts_stream_cancel');
+          void callWorker('tts_stream_cancel').catch(() => {});
         }
         sendJson(ws, { type: 'cancelled' });
         return;
       }
       if (msg.cmd === 'synthesize' || msg.cmd === 'speak') {
         if (activeTtsWsId && activeTtsWsId !== wsId) {
-          Atomics.store(ttsCancelView, 0, 1);
           const prevSt = wsTtsStreams.get(activeTtsWsId);
           if (prevSt) abortTtsStreamWait(prevSt);
-          await callWorker('tts_stream_cancel');
+        }
+        if (activeTtsRun) {
+          Atomics.store(ttsCancelView, 0, 1);
+          void callWorker('tts_stream_cancel').catch(() => {});
+          await activeTtsRun.catch(() => {});
+          if (st.stopped || ws.readyState !== WebSocket.OPEN) return;
         }
         Atomics.store(ttsCancelView, 0, 0);
         activeTtsWsId = wsId;
@@ -739,8 +744,10 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         st.pacing = pace === 'burst' ? 'burst' : 'just_in_time';
         st.safetyBufferMs = Math.max(0, Number(msg.jit_lookahead_sec ?? 0.5)) * 1000;
         st.tolerancePct = Math.max(0, Math.min(100, Number(msg.stream_chunk_tolerance_pct ?? 30)));
+        const run = callWorker('tts_stream_start', { ...msg, wsId });
+        activeTtsRun = run;
         try {
-          const stats = await callWorker('tts_stream_start', { ...msg, wsId });
+          const stats = await run;
           while (st.pumping && !st.stopped) {
             await new Promise((r) => setTimeout(r, 10));
           }
@@ -748,6 +755,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         } catch (err: any) {
           if (!st.stopped) sendJson(ws, { type: 'error', detail: err.message });
         } finally {
+          if (activeTtsRun === run) activeTtsRun = null;
           if (activeTtsWsId === wsId) activeTtsWsId = null;
         }
       }
