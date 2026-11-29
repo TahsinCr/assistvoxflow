@@ -47,6 +47,16 @@ export interface WorkbenchInfo {
   };
   catalog: CatalogModel[];
   loaded_models: Record<'stt' | 'tts' | 'vad' | 'denoiser', LoadedModelMeta | null>;
+  resolved_defaults?: {
+    backend: string;
+    device_label: string;
+    threads: number;
+    stt_model: string | null;
+    tts_model: string | null;
+    vad_model: string | null;
+    denoiser_model: string | null;
+    stt_stream_mode: string;
+  };
   options: {
     backends: string[];
     stt_stream_modes: string[];
