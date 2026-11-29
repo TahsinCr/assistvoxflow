@@ -540,6 +540,20 @@ export default function App() {
   // --- TTS Normal & Live Streaming Audio Playback ---
   const runTts = async () => {
     if (!ttsText.trim()) return;
+    // Stop any previous live playback / WebSocket before starting a new synthesis
+    if (ttsWsRef.current) {
+      try {
+        if (ttsWsRef.current.readyState === WebSocket.OPEN) {
+          ttsWsRef.current.send(JSON.stringify({ cmd: 'stop' }));
+        }
+        ttsWsRef.current.close();
+      } catch {
+        // ignore
+      }
+      ttsWsRef.current = null;
+    }
+    livePlayerRef.current?.stop();
+    livePlayerRef.current = null;
     if (ttsMode === 'normal') {
       setTtsBusy(true);
       addLog(`TTS normal synthesize (${ttsLang}, steps=${ttsSteps || 'auto'})...`);
