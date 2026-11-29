@@ -412,6 +412,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 }
 .spectrum-canvas {
   flex: 1;
+  width: 100%;
+  min-width: 0;
   height: 36px;
   display: block;
 }
