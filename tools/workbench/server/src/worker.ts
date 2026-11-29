@@ -159,13 +159,17 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const text = String(p.text || '').trim();
       if (!text) throw new Error('Text must not be empty');
       let ttsInst = p.use_loaded !== false ? resident.tts?.inst : null;
+      let loadMs = 0;
+      const usedPreloaded = Boolean(ttsInst);
       if (!ttsInst) {
+        const tl0 = performance.now();
         const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
         await loadKind('tts', p);
         ttsInst = resident.tts!.inst;
+        loadMs = Math.round((performance.now() - tl0) * 10) / 10;
       }
-      const trimDb = p.trim_silence_db !== undefined ? Number(p.trim_silence_db) : -42;
+      const trimDb = p.trim_tail_db !== undefined ? Number(p.trim_tail_db) : (p.trim_silence_db !== undefined ? Number(p.trim_silence_db) : -42);
       const t0 = performance.now();
       let firstMs: number | null = null;
       let sr = 44100;
@@ -193,6 +197,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       recordUse('tts', wallMs);
       const audioSec = totalSamples / Math.max(1, sr);
       return {
+        used_preloaded: usedPreloaded,
+        load_ms: loadMs,
         ttfa_ms: firstMs !== null ? Math.round(firstMs * 10) / 10 : null,
         wall_ms: Math.round(wallMs * 10) / 10,
         audio_sec: Math.round(audioSec * 1000) / 1000,

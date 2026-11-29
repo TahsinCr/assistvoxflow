@@ -67,14 +67,17 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
       const samples = new Float32Array(ev.samples);
       const pcm16 = float32ToPcm16Bytes(samples);
       sendJson(ws, {
-        type: 'chunk',
+        type: 'chunk_meta',
+        index: ev.chunk_index,
         chunk_index: ev.chunk_index,
         is_last: ev.is_last,
         sample_rate: ev.sample_rate,
         samples: samples.length,
         audio_ms: ev.audio_ms,
+        audio_sec: Math.round((ev.audio_ms / 1000) * 1000) / 1000,
         trimmed_ms: ev.trimmed_ms,
         elapsed_ms: ev.elapsed_ms,
+        pace_mode: st.pacing,
       });
       if (ws.readyState === WebSocket.OPEN) ws.send(pcm16);
       nextSendAt = Math.max(performance.now(), nextSendAt) + Math.max(0, ev.audio_ms - 18);
@@ -584,10 +587,11 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         sendJson(ws, { type: 'cancelled' });
         return;
       }
-      if (msg.cmd === 'synthesize') {
+      if (msg.cmd === 'synthesize' || msg.cmd === 'speak') {
         st.stopped = false;
         st.queue = [];
-        st.pacing = msg.pacing === 'burst' ? 'burst' : 'just_in_time';
+        const pace = msg.pace_mode ?? msg.pacing;
+        st.pacing = pace === 'burst' ? 'burst' : 'just_in_time';
         try {
           const stats = await callWorker('tts_stream_start', { ...msg, wsId });
           while (st.pumping && !st.stopped) {
