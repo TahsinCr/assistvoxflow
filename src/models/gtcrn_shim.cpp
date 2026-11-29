@@ -1,7 +1,7 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/module.h"
-#include "json.hpp"
+#include "nlohmann/json.hpp"
 
 #include <ggml-backend.h>
 #include <ggml-cpu.h>

@@ -61,50 +61,7 @@ if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
 endif()
 
 # ----------------------------------------------------------------------------
-# 3. AssistVoxFlow Native Supertonic 3 TTS Engine
-# ----------------------------------------------------------------------------
-if (AVF_ENABLE_TTS)
-    set(AVF_TTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/src/models/supertonic")
-    add_library(avf_supertonic STATIC
-        "${AVF_TTS_ROOT}/src/supertonic_gguf.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_preprocess.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_vocoder.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_duration.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_text_encoder.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_vector_estimator.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_engine.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_pace.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_voice_json.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_chunker.cpp"
-        "${AVF_TTS_ROOT}/src/supertonic_coreml_path.cpp"
-        "${AVF_TTS_ROOT}/src/coreml_sidecar_path.cpp"
-        "${AVF_TTS_ROOT}/src/backend_selection.cpp"
-        "${AVF_TTS_ROOT}/src/sched_dispatch.cpp"
-        "${AVF_TTS_ROOT}/src/conv_columns.cpp"
-        "${AVF_TTS_ROOT}/src/attention_fallback.cpp"
-        "${AVF_TTS_ROOT}/src/log.cpp"
-        "${AVF_TTS_ROOT}/src/text_preprocess.cpp"
-        "${AVF_TTS_ROOT}/src/voice_controls.cpp"
-        "${AVF_TTS_ROOT}/src/voice_features.cpp"
-        "${AVF_TTS_ROOT}/src/mel_extract_stft.cpp"
-    )
-    target_include_directories(avf_supertonic
-        PUBLIC
-            "${AVF_TTS_ROOT}/include"
-        PRIVATE
-            "${AVF_TTS_ROOT}/src"
-    )
-    target_link_libraries(avf_supertonic PUBLIC ggml)
-    find_package(Threads REQUIRED)
-    target_link_libraries(avf_supertonic PRIVATE Threads::Threads)
-    find_package(OpenMP QUIET)
-    if (OpenMP_CXX_FOUND)
-        target_link_libraries(avf_supertonic PRIVATE OpenMP::OpenMP_CXX)
-    endif()
-endif()
-
-# ----------------------------------------------------------------------------
-# 4. AssistVoxFlow Unified Target (C99 ABI + Modular Engines)
+# 3. AssistVoxFlow Unified Target (C99 ABI + Modular Engines)
 # ----------------------------------------------------------------------------
 set(AVF_CORE_SOURCES
     src/core/error.cpp
@@ -122,7 +79,7 @@ if (AVF_ENABLE_STT)
     )
 endif()
 if (AVF_ENABLE_TTS)
-    list(APPEND AVF_CORE_SOURCES src/models/tts.cpp)
+    list(APPEND AVF_CORE_SOURCES src/models/supertonic.cpp src/models/tts.cpp)
 endif()
 if (AVF_ENABLE_VAD)
     list(APPEND AVF_CORE_SOURCES src/models/vad.cpp)
@@ -155,20 +112,23 @@ target_include_directories(assistvoxflow
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 target_link_libraries(assistvoxflow PRIVATE ggml)
 if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
     target_link_libraries(assistvoxflow PRIVATE whisper)
 endif()
 if (AVF_ENABLE_TTS)
-    target_link_libraries(assistvoxflow PRIVATE avf_supertonic)
+    find_package(Threads REQUIRED)
+    target_link_libraries(assistvoxflow PRIVATE Threads::Threads)
+    find_package(OpenMP QUIET)
+    if (OpenMP_CXX_FOUND)
+        target_link_libraries(assistvoxflow PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_TTS)
 endif()
-
 if (AVF_ENABLE_STT)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_STT)
-endif()
-if (AVF_ENABLE_TTS)
-    target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_TTS)
 endif()
 if (AVF_ENABLE_VAD)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_VAD)
@@ -176,7 +136,6 @@ endif()
 if (AVF_ENABLE_GTCRN)
     target_include_directories(assistvoxflow PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gtcrn/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/models/supertonic/src"
     )
     set_source_files_properties(
         third_party/gtcrn/src/framework/modules/activation_modules.cpp
@@ -222,7 +181,8 @@ endif()
 if (AVF_ENABLE_TESTS)
     enable_testing()
     add_executable(avf_backend_smoke_test tests/backend_smoke_test.cpp)
-    target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper avf_supertonic)
+    target_include_directories(avf_backend_smoke_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper)
     target_compile_definitions(avf_backend_smoke_test PRIVATE
         AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
     )

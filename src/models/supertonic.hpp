@@ -1,5 +1,436 @@
 #pragma once
 
+// --- export.h ---
+
+// TTS_CPP_API marks symbols that are part of the public C++ surface.
+// Annotating a class / function / variable with TTS_CPP_API guarantees:
+//
+//   - on Windows + MSVC, when the library is built / consumed as a DLL
+//     (TTS_CPP_SHARED defined), the symbol gets the right
+//     dllexport / dllimport modifier.
+//   - on GCC / clang, the symbol stays at default ELF visibility even
+//     when the library target sets CXX_VISIBILITY_PRESET=hidden + 
+//     VISIBILITY_INLINES_HIDDEN=ON (which we do, mirroring parakeet),
+//     and even in static builds.
+//
+// The visibility("default") fallback in the static-build case is what
+// lets a host project that vendors libtts-cpp.a inside its own .so
+// (e.g. a Bare addon / a Node native module) re-export the API
+// surface to its own consumers without having to rewrap every
+// function in a wrapper marked __attribute__((visibility("default"))).
+//
+// TTS_CPP_SHARED  define when linking against or building libtts-cpp as a
+//                 DLL / shared object.  Set automatically as a PUBLIC
+//                 compile definition on the tts-cpp target when the
+//                 library is built shared, so consumers picking the
+//                 target up via find_package(tts-cpp) inherit it
+//                 transparently.
+//
+// TTS_CPP_BUILD   define only inside translation units that compile the
+//                 library itself (set as a PRIVATE compile definition on
+//                 the tts-cpp target).  Flips Windows from `dllimport`
+//                 (consumer side) to `dllexport` (library side).
+
+#ifdef TTS_CPP_SHARED
+#  if defined(_WIN32) && !defined(__MINGW32__)
+#    ifdef TTS_CPP_BUILD
+#      define TTS_CPP_API __declspec(dllexport)
+#    else
+#      define TTS_CPP_API __declspec(dllimport)
+#    endif
+#  else
+#    define TTS_CPP_API __attribute__((visibility("default")))
+#  endif
+#else
+#  if defined(__GNUC__) || defined(__clang__)
+#    define TTS_CPP_API __attribute__((visibility("default")))
+#  else
+#    define TTS_CPP_API
+#  endif
+#endif
+// --- log.h ---
+
+// Install a ggml_log_callback for libtts-cpp; nullptr restores stderr.
+//
+// Forwards to ggml_log_set so ggml and tts-cpp share one sink.  Today
+// the call is a thin pass-through: tts-cpp doesn't yet have an internal
+// log_impl that fans out from chatterbox / supertonic source code, so
+// the only consumer of the (cb, user_data) pair is ggml itself.  When
+// such an internal site lands we'll mirror parakeet-cpp's
+// std::atomic<std::shared_ptr<sink>> pattern; until then, the
+// thread-safety guarantee is whatever ggml_log_set provides on the
+// host's ggml build (upstream stores the cb and user_data in two
+// separate static globals, so concurrent installers can transiently
+// observe a (new_cb, old_user_data) mismatch - host code that calls
+// tts_cpp_log_set from multiple threads should serialise externally).
+//
+// Default behaviour, when this function is NEVER called: ggml uses its
+// own default sink (writes to stderr unconditionally), and any
+// chatterbox/supertonic-internal log sites that fan out through ggml
+// inherit that default.  Hosts that want gated / structured logging
+// (telemetry pipelines, Bare addons, ...) install their own callback
+// here.
+
+#include "ggml.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+TTS_CPP_API void tts_cpp_log_set(ggml_log_callback cb, void * user_data);
+
+#ifdef __cplusplus
+}
+#endif
+// --- backend.h ---
+
+namespace tts_cpp {
+
+enum class BackendDevice : int {
+    CPU = 0,
+    GPU = 1,
+    CoreML = 2,
+};
+
+}
+// --- voice_controls.h ---
+
+// Canonical cross-engine conditioning vocabulary. One vocabulary is defined
+// here; each engine declares the subset it supports and rejects the rest.
+
+
+#include <string>
+#include <vector>
+
+namespace tts_cpp {
+namespace controls {
+
+// Identifies an engine for a capability query, so a host can enumerate what
+// is settable before loading a model. Append new engines at the end.
+enum class EngineId : int {
+    Parler = 0,
+    CosyVoice,
+    Supertonic,
+    Chatterbox,
+    Audio8,
+};
+
+// Stable lowercase wire name: parler | cosyvoice | supertonic | chatterbox |
+// audio8.
+TTS_CPP_API const char * engine_name(EngineId engine);
+
+// Every EngineId in declaration order, so a binding can walk the capability
+// matrix without hard-coding the enum on its own side.
+TTS_CPP_API const std::vector<EngineId> & all_engines();
+
+// Case-insensitive inverse of engine_name(). Throws std::invalid_argument
+// listing the known names.
+TTS_CPP_API EngineId engine_from_name(const std::string & name);
+
+// The canonical emotion vocabulary, in model-card order. "anger" is the
+// canonical spelling; "angry" is not a member and is not accepted as an alias.
+TTS_CPP_API const std::vector<std::string> & all_emotions();
+
+// The subset `engine` supports, ordered as in all_emotions(). Empty means the
+// engine has no emotion control at all.
+TTS_CPP_API const std::vector<std::string> & supported_emotions(EngineId engine);
+
+// Case-insensitive; returns the canonical spelling. Throws
+// std::invalid_argument naming the engine and listing its supported set.
+TTS_CPP_API std::string canon_emotion(EngineId engine, const std::string & value);
+
+TTS_CPP_API bool is_supported_emotion(EngineId engine, const std::string & value);
+
+// The canonical speaking-rate steps. Enum steps only; an engine that also has
+// a continuous rate multiplier keeps that as a separate, exact knob.
+TTS_CPP_API const std::vector<std::string> & all_paces();
+
+TTS_CPP_API const std::vector<std::string> & supported_paces(EngineId engine);
+
+TTS_CPP_API std::string canon_pace(EngineId engine, const std::string & value);
+
+TTS_CPP_API bool is_supported_pace(EngineId engine, const std::string & value);
+
+// Rate multiplier for a canonical pace step, relative to an engine's own
+// default rate. "moderate" is exactly 1.0f, so it is a no-op by construction
+// and a checkpoint keeps its own idea of a natural rate. Throws on a
+// non-canonical step.
+TTS_CPP_API float pace_rate_factor(const std::string & canonical_pace);
+
+} // namespace controls
+} // namespace tts_cpp
+// --- coreml_options.h ---
+
+// Core ML options for tts-cpp engines that load sidecars through the shared
+// Core ML runtime (today: the Parler DAC decoder, and the Chatterbox S3Gen
+// encoder, CFM estimator and HiFT decoder).
+//
+// Every field is unset by default. An engine resolves them once, at
+// construction (or once per call for direct pipeline callers), in this order
+// per field: the explicit field, then the model family's environment variable
+// (<FAMILY>_COREML_STRICT -> use = require; <FAMILY>_COREML_COMPUTE_UNITS,
+// e.g. PARLER_ or CHATTERBOX_), then QVAC_COREML_CACHE_DIR (cache directory
+// only), then the default. <FAMILY>_COREML_DISABLE forces use = off and
+// overrides everything.
+//
+// Defaults: use automatic, generate background, wait none on macOS and call on
+// iOS, prewarm predicted, no cache directory (no generation and no warm
+// hints), the stage's own compute units, strict waits unbounded, no memory
+// budget.
+//
+// Builds without TTS_CPP_COREML accept these options; an explicit invalid
+// compute_units still throws there, and everything else is ignored.
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace tts_cpp {
+
+struct CoremlOptions {
+    enum class Use      { unset, automatic, off, require };
+    enum class Generate { unset, never, background };
+    enum class Wait     { unset, none, construct, call };
+    enum class Prewarm  { unset, none, minimal, predicted, all };
+
+    // automatic: a stage runs on its Core ML sidecar once the sidecar is
+    // loaded, on ggml until then. off: ggml only. require: like wait = call,
+    // but a sidecar that cannot serve a call (failed to generate or load,
+    // failed a prediction, an input wider than its widest function, no usable
+    // function) makes the call fail instead of falling back to ggml. An
+    // explicit value wins over an engine's legacy aliases (Chatterbox's
+    // coreml_strict / coreml_disabled).
+    Use use = Use::unset;
+    // background: with a cache directory and no prebuilt sidecar next to the
+    // GGUF, build the sidecar from the GGUF in the background (on a supported
+    // OS) and run the stage on ggml until it is ready (Parler). never: no
+    // generation; prebuilt sidecars still load. Chatterbox loads only the
+    // prebuilt sidecars next to its S3Gen GGUF today, so this has no effect
+    // there yet.
+    Generate generate = Generate::unset;
+    // none: never block, apart from a short bounded wait for a load this host
+    //       finished quickly before (a warm hint), and only while it fits the
+    //       time the stage would take on ggml.
+    // construct: the constructor waits until its construction group (its
+    //       sidecars) finished: ready or failed.
+    // call: each call waits until the sidecar functions it needs are ready or
+    //       have failed, unless an already loaded function covers it
+    //       (Chatterbox's wider widths).
+    Wait wait = Wait::unset;
+    // Which sidecars are requested at construction: none (only on first use);
+    // minimal (each engine's minimal set: Parler the DAC; Chatterbox HiFT plus
+    // the encoder and CFM widths this host loaded most recently); predicted
+    // (minimal at construction, then each call requests what it needs:
+    // Chatterbox's widths for its sentences); or all (every function). See
+    // the engine's documentation.
+    Prewarm prewarm = Prewarm::unset;
+    // Where generated sidecars (Parler) and warm hints are kept. Unset ->
+    // QVAC_COREML_CACHE_DIR -> "" (no generation, no hints, so no bounded
+    // wait).
+    std::optional<std::string> cache_dir;
+    // all | cpu_and_ane | cpu_and_gpu | cpu_only
+    std::optional<std::string> compute_units;
+    // Longest wait of a strict (use = require) acquisition; unset -> unbounded.
+    std::optional<int64_t> strict_wait_ms;
+    // Bytes fit was assessed against; unset -> no memory-degrade.
+    std::optional<int64_t> memory_budget_bytes;
+};
+
+}  // namespace tts_cpp
+// --- coreml_exit.h ---
+
+// Process exit and Core ML (libtts-cpp: Parler, Supertonic, Chatterbox, Pocket).
+//
+// A Core ML compile or load cannot be cancelled, and exit() destroys
+// framework state a running one still reads. When exit starts on the main
+// thread and the main thread is armed, this library first waits for the job
+// its Core ML worker is running (automatic default bound: 15 s on macOS, 2 s
+// on iOS; one deadline for the library), before every static destructor and
+// atexit handler. The main thread is armed automatically when it makes a
+// Core ML stage or requests a load. A host that makes its engines on another
+// thread (a Bare or Node addon whose load runs on a worker) arms it with
+// coreml_arm_exit_guard() on its main thread, or calls
+// coreml_shutdown_for_exit() right before it exits. Without either, a process
+// that exits while a load runs can crash inside the frameworks.
+//
+// In builds without Core ML these do nothing (and return false / true).
+
+
+#include <cstdint>
+
+namespace tts_cpp {
+
+// Call on the main thread (the JS thread of a Bare or Node host when that is
+// the process's main thread, e.g. where the addon instance is created).
+// Returns true when the guard is armed; false, doing nothing, on another
+// thread, once process finalization has begun, or in a build without Core ML.
+TTS_CPP_API bool coreml_arm_exit_guard();
+
+// Terminal, for every user of this library in the process: stops new Core ML
+// work for good (reloading the addon does not reopen it), then waits up to
+// timeout_ms for the running job (clamped to one hour; 0 or less only stops
+// new work). Returns true when no job is running; false on timeout or when
+// called from inside a Core ML job. Call it right before the process exits,
+// from any thread; not on an addon unload in a process that goes on, and not
+// from an atexit handler or a static destructor (too late: it only reports).
+TTS_CPP_API bool coreml_shutdown_for_exit(int64_t timeout_ms);
+
+// Per library. false: an automatically armed guard does not wait, whenever
+// this is called (one armed by coreml_arm_exit_guard() still does). For hosts
+// whose main thread may end with pthread_exit() while the process goes on
+// (dispatch_main()): on Apple platforms, after an armed main thread ends,
+// later Core ML requests fail with "the process is exiting". Such hosts call
+// coreml_shutdown_for_exit() right before they exit.
+TTS_CPP_API void coreml_set_automatic_exit_guard(bool on);
+
+}  // namespace tts_cpp
+// --- fit.h ---
+
+// Memory-fit preflight types shared by the tts-cpp engines (audio8,
+// chatterbox): project whether a model set + workload fits the device memory
+// available right now, WITHOUT reading any weight data.
+//
+// A fitter opens each GGUF metadata-only (`no_alloc`), wires the tensor
+// handles exactly as a real load would, and prices every allocation the real
+// engine makes -- weight buffers, persistent caches (KV slabs), and the
+// compute graphs of one synthesis -- through ggml's size-only allocator APIs
+// (ggml_backend_alloc_ctx_tensors_from_buft_size, ggml_gallocr_reserve_n_size,
+// ggml_backend_sched_reserve_size). Nothing is allocated on the device and no
+// graph runs, so a fit call is cheap (milliseconds + metadata reads) and safe
+// to run before committing to a full Engine load.
+//
+// Status semantics follow the SDK's @qvac/model-fit contract:
+//   Success -- a projection was made and it fits (result.fits == true).
+//   Failure -- a projection was made and it does NOT fit. This is a valid
+//              answer, not an error.
+//   Error   -- no projection could be made (unreadable model, no backend
+//              device registered, measurement failure). An empty device
+//              registry is always Error, never Success: a projection made
+//              against a machine the fitter cannot see is worse than none.
+//
+// Per-engine entry points live in tts-cpp/audio8/fit.h and
+// tts-cpp/chatterbox/fit.h, tts-cpp/supertonic/fit.h, and tts-cpp/pocket/fit.h.
+
+
+#include <cstdint>
+#include <string>
+
+namespace tts_cpp {
+
+enum class FitStatus : int {
+    Success = 0,
+    Failure = 1,
+    Error   = 2,
+};
+
+TTS_CPP_API const char * fit_status_name(FitStatus status);
+
+// Projected bytes on the resolved compute device.
+struct FitBreakdown {
+    uint64_t weights_bytes       = 0;  // weight buffers of every sub-model the pipeline loads
+    uint64_t state_bytes         = 0;  // persistent state: KV-cache slabs, conditioning buffers
+    uint64_t lm_compute_bytes    = 0;  // language-model / acoustic-model graphs
+    uint64_t codec_compute_bytes = 0;  // codec / vocoder graphs
+    uint64_t total_bytes         = 0;  // sum of the above
+};
+
+// The Core ML part of a projection, for engines whose stages run on the
+// shared Core ML runtime (Parler's DAC today). The route is decided from the
+// options, OS, build, template match and prebuilt presence, never from the
+// cache, so a projection is the same before and after the first generation.
+struct FitCoreml {
+    std::string route = "none";  // "prebuilt" | "generate" | "none"
+    // The Core ML-inclusive verdict: the ggml projection (its residency kept)
+    // plus the stage's Core ML envelope.
+    bool        fits  = true;
+    uint64_t    bytes = 0;       // the envelope: resident + one transient, with its margin
+    bool        validated = false;  // the envelope was measured for the resolved compute units
+    // "memory" when memory-degrade (a budget, coreml.memory_budget_bytes,
+    // that only the ggml projection fits) makes the engine resolve use = off.
+    std::string disabled_reason;
+    bool        ggml_only_fits = true;  // today's verdict
+};
+
+struct FitResult {
+    FitStatus   status = FitStatus::Error;
+    bool        fits   = false;  // status == Success
+    // "fits" | "does-not-fit" | "model-unreadable" | "no-backend-device" |
+    // "measurement-failed" | "invalid-arguments" | "workload-too-large"
+    std::string reason;
+
+    // Which pipeline the projection is for (e.g. "audio8",
+    // "chatterbox-t3-mtl", "chatterbox-t3-turbo").
+    std::string model_variant;
+
+    // Resolved compute device, after the same registry walk and runtime
+    // fallbacks a real load applies (validated-backend allowlists, Adreno
+    // tier policy, missing GPU build, ...). Its ggml device name, as
+    // ggml_backend_dev_by_name finds it: "CPU", "CUDA0", "MTL0", "GPUOpenCL".
+    std::string device_name;
+    bool        device_is_cpu = false;
+    // True when the device's memory pool IS system RAM (the CPU backend,
+    // integrated GPUs, Apple Metal unified memory, Hexagon, Android's OpenCL
+    // GPUs): host_bytes then competes with `device` for the same physical
+    // memory and the verdict charges both against the free figure. False only
+    // for discrete-VRAM devices.
+    bool        device_shares_host_memory = false;
+    // The device's free and total memory. A device that shares host memory
+    // and reports none of its own carries the CPU's figures.
+    uint64_t    device_free_bytes  = 0;
+    uint64_t    device_total_bytes = 0;
+
+    FitBreakdown device;
+
+    // Host-side memory the workload needs in addition to `device`: waveform
+    // and latent slabs that scale with the synthesis length, staging buffers,
+    // and the CPU-fallback portion of scheduler-dispatched graphs. When
+    // device_shares_host_memory these compete with `device` for the same
+    // physical RAM and the fit test accounts for both.
+    uint64_t host_bytes = 0;
+
+    // Human-readable projection table (multi-line, suitable for logging).
+    std::string report;
+
+    // Engines on the shared Core ML runtime only; route "none" elsewhere.
+    FitCoreml coreml;
+};
+
+}  // namespace tts_cpp
+// --- tts-cpp.h ---
+
+// Top-level entry point for the multi-engine tts-cpp library.
+//
+// Persistent synthesis engines are exposed by:
+//   <tts-cpp/chatterbox/engine.h>
+//   <tts-cpp/supertonic/engine.h>
+//   <tts-cpp/parler/engine.h>
+//   <tts-cpp/cosyvoice/engine.h>
+//   <tts-cpp/audio8/engine.h>
+//   <tts-cpp/pocket/engine.h>
+//   <tts-cpp/moss/engine.h>
+// Sound-effect generation is exposed by <tts-cpp/moss/sound_effect.h>.
+// Speech enhancement is exposed by <tts-cpp/lavasr/denoiser.h> and
+// <tts-cpp/lavasr/enhancer.h>.
+//
+// Two layers of API are exposed today:
+//
+//   1. Persistent struct-based Engine APIs in the per-engine headers above.
+//
+//   2. The tts-cli argv dispatcher below and lower-level per-engine APIs such
+//      as <tts-cpp/chatterbox/s3gen_pipeline.h>.
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+TTS_CPP_API int tts_cpp_cli_main(int argc, char ** argv);
+
+#ifdef __cplusplus
+}
+#endif
+// --- engine.h ---
+
 // Persistent Supertonic engine.
 //
 // Loads the Supertonic GGUF once, validates the requested voice / language /
@@ -42,8 +473,6 @@
 // Implemented in src/supertonic_engine.cpp on top of the library-internal
 // helpers in src/supertonic_internal.h.
 
-#include "tts-cpp/backend.h"
-#include "tts-cpp/export.h"
 
 #include <cstddef>
 #include <functional>

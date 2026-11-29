@@ -3,7 +3,7 @@
 #include <vector>
 #include <ggml-backend.h>
 #include <whisper.h>
-#include <tts-cpp/supertonic/engine.h>
+#include "models/supertonic.hpp"
 
 int main() {
     ggml_backend_load_all();

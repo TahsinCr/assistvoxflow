@@ -2,7 +2,7 @@
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
 
-#include <tts-cpp/supertonic/engine.h>
+#include "models/supertonic.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <exception>
