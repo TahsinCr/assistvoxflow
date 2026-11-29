@@ -621,7 +621,13 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
     }
     try {
       if (msg.cmd === 'start') {
-        await callWorker('duplex_start', { ...msg, wsId });
+        const res = await callWorker('duplex_start', { ...msg, wsId });
+        sendJson(ws, {
+          type: 'status',
+          state: 'running',
+          init_ms: res?.init_ms ?? 0,
+          stt_stream_mode: res?.stt_stream_mode ?? 'auto',
+        });
         sendJson(ws, { type: 'ready' });
       } else if (msg.cmd === 'speak') {
         await callWorker('duplex_speak', { ...msg, wsId });

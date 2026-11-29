@@ -543,6 +543,8 @@ export default function App() {
           setIsSpeaking(!!msg.speaking);
         } else if (msg.type === 'vad_level') {
           setVadProb(Number(msg.prob ?? 0));
+        } else if (msg.type === 'error') {
+          addLog(`Live STT error: ${msg.detail || 'unknown'}`, 'err');
         }
       };
       const mic = new BrowserMicStream();
