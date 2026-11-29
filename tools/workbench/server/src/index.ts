@@ -23,8 +23,11 @@ fs.mkdirSync(MODELS_DIR, { recursive: true });
 // Dedicated Inference Worker (keeps HTTP + WS event loop non-blocking)
 // ---------------------------------------------------------------------------
 
+const ttsCancelSab = new SharedArrayBuffer(4);
+const ttsCancelView = new Int32Array(ttsCancelSab);
+
 const worker = new Worker(path.join(__dirname, 'worker.js'), {
-  workerData: { root: ROOT },
+  workerData: { root: ROOT, ttsCancelSab },
 });
 
 let nextReqId = 1;
@@ -330,6 +333,14 @@ app.post('/api/models/load', async (req: Request, res: Response) => {
     if (!['stt', 'tts', 'vad', 'denoiser'].includes(kind)) {
       res.status(400).json({ detail: `Unsupported model kind: ${kind}` });
       return;
+    }
+    if (kind === 'tts' && activeTtsWsId) {
+      Atomics.store(ttsCancelView, 0, 1);
+      const st = wsTtsStreams.get(activeTtsWsId);
+      if (st) {
+        st.stopped = true;
+        st.queue = [];
+      }
     }
     const meta = await callWorker('load_model', { kind, cfg: req.body });
     res.json({ kind, meta });
@@ -638,6 +649,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         st.stopped = true;
         st.queue = [];
         if (activeTtsWsId === wsId) {
+          Atomics.store(ttsCancelView, 0, 1);
           activeTtsWsId = null;
           await callWorker('tts_stream_cancel');
         }
@@ -646,6 +658,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       }
       if (msg.cmd === 'synthesize' || msg.cmd === 'speak') {
         if (activeTtsWsId && activeTtsWsId !== wsId) {
+          Atomics.store(ttsCancelView, 0, 1);
           const prevSt = wsTtsStreams.get(activeTtsWsId);
           if (prevSt) {
             prevSt.stopped = true;
@@ -653,6 +666,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
           }
           await callWorker('tts_stream_cancel');
         }
+        Atomics.store(ttsCancelView, 0, 0);
         activeTtsWsId = wsId;
         st.stopped = false;
         st.queue = [];
@@ -681,6 +695,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         st.queue = [];
       }
       if (activeTtsWsId === wsId) {
+        Atomics.store(ttsCancelView, 0, 1);
         activeTtsWsId = null;
         void callWorker('tts_stream_cancel');
       }
