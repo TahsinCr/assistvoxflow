@@ -107,25 +107,25 @@ endif()
 # 4. AssistVoxFlow Unified Target (C99 ABI + Modular Engines)
 # ----------------------------------------------------------------------------
 set(AVF_CORE_SOURCES
-    src/core/avf_error.cpp
-    src/backend/avf_device_policy.cpp
-    src/api/avf_c_api.cpp
-    src/audio/avf_audio_io.cpp
-    src/audio/avf_webrtc_ap.cpp
-    src/pipeline/avf_session.cpp
+    src/core/error.cpp
+    src/backend/device_policy.cpp
+    src/api/c_api.cpp
+    src/audio/audio_io.cpp
+    src/audio/webrtc_ap.cpp
+    src/pipeline/session.cpp
 )
 if (AVF_ENABLE_STT)
     list(APPEND AVF_CORE_SOURCES
-        src/models/avf_stt.cpp
-        src/models/avf_stt_stream.cpp
-        src/models/avf_balbal.cpp
+        src/models/stt.cpp
+        src/models/stt_stream.cpp
+        src/models/balbal.cpp
     )
 endif()
 if (AVF_ENABLE_TTS)
-    list(APPEND AVF_CORE_SOURCES src/models/avf_tts.cpp)
+    list(APPEND AVF_CORE_SOURCES src/models/tts.cpp)
 endif()
 if (AVF_ENABLE_VAD)
-    list(APPEND AVF_CORE_SOURCES src/models/avf_vad.cpp)
+    list(APPEND AVF_CORE_SOURCES src/models/vad.cpp)
 endif()
 if (AVF_ENABLE_GTCRN)
     list(APPEND AVF_CORE_SOURCES
@@ -138,8 +138,8 @@ if (AVF_ENABLE_GTCRN)
         third_party/gtcrn/src/framework/modules/norm_modules.cpp
         third_party/gtcrn/src/framework/modules/primitive_modules.cpp
         third_party/gtcrn/src/framework/modules/structural_modules.cpp
-        src/models/avf_gtcrn_shim.cpp
-        src/models/avf_denoiser.cpp
+        src/models/gtcrn_shim.cpp
+        src/models/denoiser.cpp
     )
 endif()
 

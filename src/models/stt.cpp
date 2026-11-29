@@ -1,7 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
-#include "backend/avf_device_policy.hpp"
-#include "core/avf_error.hpp"
-#include "models/avf_stt_internal.hpp"
+#include "backend/device_policy.hpp"
+#include "core/error.hpp"
+#include "models/stt_internal.hpp"
 
 #include <algorithm>
 #include <cstdio>

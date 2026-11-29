@@ -1,5 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
-#include "core/avf_error.hpp"
+#include "core/error.hpp"
 
 #include <atomic>
 #include <cstdio>
