@@ -4,6 +4,27 @@ import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 
 const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
+
+function ttsConfigMatches(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
+  if (!cur) return false;
+  const num = (v: any, d: number) => (v !== undefined && v !== null ? Number(v) : d);
+  const str = (v: any, d: string) => (v !== undefined && v !== null ? String(v) : d);
+  return (
+    str(cur.model, 'auto') === str(req.model, 'auto') &&
+    str(cur.backend, 'auto') === str(req.backend, 'auto') &&
+    num(cur.device_index, -1) === num(req.device_index, -1) &&
+    num(cur.threads, 0) === num(req.threads, 0) &&
+    str(cur.language, 'tr') === str(req.language, 'tr') &&
+    str(cur.voice, '') === str(req.voice, '') &&
+    num(cur.steps, 0) === num(req.steps, 0) &&
+    num(cur.speed, 0) === num(req.speed, 0) &&
+    num(cur.seed, 42) === num(req.seed, 42) &&
+    num(cur.stream_chunk_tokens, 80) === num(req.stream_chunk_tokens, 80) &&
+    num(cur.stream_first_chunk_tokens, 45) === num(req.stream_first_chunk_tokens, 45) &&
+    num(cur.stream_min_chunk_tokens, 30) === num(req.stream_min_chunk_tokens, 30) &&
+    num(cur.stream_chunk_tolerance_pct, 20) === num(req.stream_chunk_tolerance_pct, 20)
+  );
+}
 import {
   avf,
   closeInst,
@@ -107,10 +128,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const text = String(p.text || '').trim();
       if (!text) throw new Error('Text must not be empty');
       const useLoaded = Boolean(p.use_loaded ?? true);
-      let ttsInst = useLoaded ? resident.tts?.inst : null;
+      const canUseLoaded = useLoaded && resident.tts && ttsConfigMatches(resident.tts.meta.load_cfg, p);
+      let ttsInst = canUseLoaded ? resident.tts!.inst : null;
       let loadMs = 0;
       let isTemp = false;
-      if (!ttsInst) {
+      if (!ttsInst && useLoaded && resident.tts) {
+        const tl0 = performance.now();
+        await loadKind('tts', p);
+        ttsInst = resident.tts!.inst;
+        loadMs = Math.round((performance.now() - tl0) * 100) / 100;
+      } else if (!ttsInst) {
         const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
         const tLd = performance.now();
@@ -186,7 +213,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'tts_stream_start': {
       const text = String(p.text || '').trim();
       if (!text) throw new Error('Text must not be empty');
-      let ttsInst = p.use_loaded !== false ? resident.tts?.inst : null;
+      const canUseLoaded = p.use_loaded !== false && resident.tts && ttsConfigMatches(resident.tts.meta.load_cfg, p);
+      let ttsInst = canUseLoaded ? resident.tts!.inst : null;
       let loadMs = 0;
       const usedPreloaded = Boolean(ttsInst);
       if (!ttsInst) {
