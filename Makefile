@@ -82,11 +82,13 @@ validate: ## Run full end-to-end validation (build + CTest + Python + Node.js)
 download-models: ## Download shared real models into data/models/ (PROFILE=full|quick)
 	python3 tools/models/download.py --profile $(or $(PROFILE),full)
 
-e2e: ## Run full real-model E2E & benchmark suite (Python + Node.js + CLI) and archive report
+e2e: ## Run pure functional E2E suite (Python + Node.js + CLI)
 	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
 		python3 tools/e2e/run_e2e.py
-	env -u VK_LOADER_DRIVERS_DISABLE node tools/e2e/run_e2e.mjs
-	env -u VK_LOADER_DRIVERS_DISABLE bash tools/e2e/run_cli_e2e.sh
+
+benchmark: ## Run configurable hardware/model benchmark suite (ARGS="--suite tts,stt --runs 5 ...")
+	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
+		python3 benchmarks/run_benchmark.py $(ARGS)
 
 workbench: ## Launch AssistVoxFlow Engineering Workbench UI on http://127.0.0.1:8765
 	./tools/workbench.sh
