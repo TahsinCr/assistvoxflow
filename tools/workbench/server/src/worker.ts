@@ -48,10 +48,10 @@ function isBalbalFile(p: string): boolean {
   return base.startsWith('balbal-') && base.endsWith('.gguf') && existsSync(p);
 }
 
-function resolveModelPath(kind: ModelKind, model: string): string | null {
+async function resolveModelPath(kind: ModelKind, model: string): Promise<string | null> {
   if (!model || model === 'auto') {
     try {
-      return registry.resolve(kind, 'auto', 'auto', false);
+      return await registry.resolve(kind, 'auto', 'auto', false);
     } catch {
       return null;
     }
@@ -60,7 +60,7 @@ function resolveModelPath(kind: ModelKind, model: string): string | null {
   if (existsSync(direct)) return direct;
   if (existsSync(model)) return model;
   try {
-    return registry.resolve(kind, model, 'auto', false);
+    return await registry.resolve(kind, model, 'auto', false);
   } catch {
     return null;
   }
@@ -134,7 +134,7 @@ function unloadKind(kind: ModelKind): void {
 
 async function loadKind(kind: ModelKind, cfg: Record<string, any>): Promise<Record<string, any>> {
   const model = String(cfg.model || 'auto');
-  const modelPath = resolveModelPath(kind, model);
+  const modelPath = await resolveModelPath(kind, model);
   if (!modelPath || !existsSync(modelPath)) {
     throw new Error(`${kind.toUpperCase()} model not found: ${model}`);
   }
@@ -381,6 +381,7 @@ let activeDuplex: {
   den?: any;
   ap?: any;
   balbalStt?: any;
+  ownsBalbalStt?: boolean;
   buf: Float32Array[];
   speechBuf: Float32Array[];
   speaking: boolean;
@@ -452,7 +453,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       let loadMs = 0;
       let isTemp = false;
       if (!ttsInst) {
-        const modelPath = resolveModelPath('tts', String(p.model || 'auto'));
+        const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
         const tLd = performance.now();
         ttsInst = await avf.TTS.create({
@@ -529,7 +530,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       if (!text) throw new Error('Text must not be empty');
       let ttsInst = p.use_loaded !== false ? resident.tts?.inst : null;
       if (!ttsInst) {
-        const modelPath = resolveModelPath('tts', String(p.model || 'auto'));
+        const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
         await loadKind('tts', p);
         ttsInst = resident.tts!.inst;
@@ -587,7 +588,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       try {
         let denInst = resident.denoiser?.inst;
         if (p.denoise && !denInst) {
-          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          const dp = await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
           if (dp) {
             tempDen = await avf.Denoiser.create({ model: dp });
             denInst = tempDen;
@@ -605,7 +606,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         if (p.use_vad) {
           let vadInst = resident.vad?.inst;
           if (!vadInst) {
-            const vp = resolveModelPath('vad', 'auto');
+            const vp = await resolveModelPath('vad', 'auto');
             if (vp) {
               tempVad = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
               vadInst = tempVad;
@@ -619,7 +620,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         let isBalbal = sttEntry?.isBalbal ?? false;
         let loadMs = 0;
         if (!sttInst) {
-          const sp = resolveModelPath('stt', String(p.model || 'auto'));
+          const sp = await resolveModelPath('stt', String(p.model || 'auto'));
           if (!sp) throw new Error(`STT model not found: ${p.model}`);
           const tLd = performance.now();
           isBalbal = isBalbalFile(sp);
@@ -682,7 +683,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const preloaded = Boolean(denInst);
       let tempDen: any = null;
       if (!denInst) {
-        const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+        const dp = await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
         if (!dp) throw new Error('gtcrn_streaming.safetensors not found in data/models/');
         tempDen = await avf.Denoiser.create({ model: dp });
         denInst = tempDen;
@@ -715,7 +716,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       try {
         let denInst = resident.denoiser?.inst;
         if (p.use_denoiser && !denInst) {
-          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          const dp = await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
           if (dp) {
             tempDen = await avf.Denoiser.create({ model: dp });
             denInst = tempDen;
@@ -739,7 +740,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         if (p.run_vad) {
           let vadInst = resident.vad?.inst;
           if (!vadInst) {
-            const vp = resolveModelPath('vad', 'auto');
+            const vp = await resolveModelPath('vad', 'auto');
             if (vp) {
               tempVad = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
               vadInst = tempVad;
@@ -759,7 +760,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           const sttEntry = resident.stt;
           let sttInst = sttEntry?.inst;
           if (!sttInst) {
-            const sp = resolveModelPath('stt', String(p.stt_model || 'auto'));
+            const sp = await resolveModelPath('stt', String(p.stt_model || 'auto'));
             if (!sp) throw new Error(`STT model not found: ${p.stt_model}`);
             tempStt = isBalbalFile(sp)
               ? await avf.BalbalSTT.create({ model: sp, backend: String(p.backend || 'auto'), itn: Boolean(p.balbal_itn ?? true), temperature: Number(p.balbal_temperature ?? 1.0), blankBias: Number(p.balbal_blank_bias ?? 0.0) })
@@ -817,7 +818,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const presetStats: Record<string, any> = {};
       try {
         if (!denInst) {
-          const dp = resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
+          const dp = await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors');
           if (dp) {
             tempDen = await avf.Denoiser.create({ model: dp });
             denInst = tempDen;
@@ -843,7 +844,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const refText = String(p.reference_text || '').trim();
       const results: any[] = [];
       for (const mName of models) {
-        const sp = resolveModelPath('stt', mName);
+        const sp = await resolveModelPath('stt', mName);
         if (!sp) {
           results.push({ model: mName, preset: '-', mode: '-', error: 'Model not found' });
           continue;
@@ -890,9 +891,9 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'barge_in_benchmark': {
-      const ttsPath = resolveModelPath('tts', String(p.tts_model || 'auto'));
-      const vadPath = resolveModelPath('vad', 'auto');
-      const sttPath = resolveModelPath('stt', String(p.stt_model || 'auto'));
+      const ttsPath = await resolveModelPath('tts', String(p.tts_model || 'auto'));
+      const vadPath = await resolveModelPath('vad', 'auto');
+      const sttPath = await resolveModelPath('stt', String(p.stt_model || 'auto'));
       if (!ttsPath || !vadPath || !sttPath) {
         throw new Error('TTS, Silero VAD, and STT models are all required for barge-in benchmark');
       }
@@ -949,25 +950,32 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'duplex_start': {
+      const tInit = performance.now();
+      const cfg = (p && typeof p.config === 'object' && p.config) ? { ...p, ...p.config } : p;
       if (activeDuplex?.sess) activeDuplex.sess.close();
-      const sp = resolveModelPath('stt', String(p.stt_model || 'auto'));
-      const vp = resolveModelPath('vad', 'auto');
-      const dp = p.denoise_mode && p.denoise_mode !== 'off' ? resolveModelPath('denoiser', 'gtcrn_streaming.safetensors') : null;
+      const sp = await resolveModelPath('stt', String(cfg.stt_model || 'auto'));
+      const vp = await resolveModelPath('vad', 'auto');
+      const dp = cfg.denoise_mode && cfg.denoise_mode !== 'off' ? await resolveModelPath('denoiser', 'gtcrn_streaming.safetensors') : null;
       if (!sp || !vp) throw new Error('STT and VAD models are required for duplex');
 
       if (isBalbalFile(sp)) {
-        const balbalStt = await avf.BalbalSTT.create({
-          model: sp,
-          backend: String(p.backend || 'auto'),
-          itn: Boolean(p.balbal_itn ?? true),
-          temperature: Number(p.balbal_temperature ?? 1.0),
-          blankBias: Number(p.balbal_blank_bias ?? 0.0),
-        });
-        const vad = await avf.VAD.create({ model: vp, threshold: Number(p.vad_threshold ?? 0.5) });
+        const canReuseResident = Boolean(resident.stt?.isBalbal && resident.stt?.filename === path.basename(sp));
+        const balbalStt = canReuseResident
+          ? resident.stt!.inst
+          : await avf.BalbalSTT.create({
+              model: sp,
+              backend: String(cfg.backend || 'auto'),
+              deviceIndex: Number(cfg.device_index ?? -1),
+              itn: Boolean(cfg.balbal_itn ?? true),
+              temperature: Number(cfg.balbal_temperature ?? 1.0),
+              blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
+            });
+        const vad = await avf.VAD.create({ model: vp, threshold: Number(cfg.vad_threshold ?? 0.5) });
         const den = dp ? await avf.Denoiser.create({ model: dp }) : null;
         activeDuplex = {
           isBalbal: true,
           balbalStt,
+          ownsBalbalStt: !canReuseResident,
           vad,
           den,
           buf: [],
@@ -975,25 +983,25 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           speaking: false,
           silenceMs: 0,
           lastStepTime: performance.now(),
-          stepMs: Number(p.step_ms || 0) || 1200,
-          endSilenceMs: Number(p.end_silence_ms ?? 450),
+          stepMs: Number(cfg.step_ms || 0) || 1200,
+          endSilenceMs: Number(cfg.end_silence_ms ?? 450),
           ttsBusy: false,
           ttsCancelled: false,
         };
       } else {
         const sess = await avf.VoiceSession.create({
           sttModel: sp,
-          ttsModel: resolveModelPath('tts', String(p.tts_model || 'auto')),
+          ttsModel: await resolveModelPath('tts', String(cfg.tts_model || 'auto')),
           vadModel: vp,
           denoiserModel: dp,
-          language: String(p.language || 'auto'),
-          sttStreamMode: p.stt_stream_mode || 'auto',
-          denoiseMode: p.denoise_mode || 'off',
-          aec3: Boolean(p.aec3 ?? true),
-          agc2: Boolean(p.agc2 ?? true),
+          language: String(cfg.language || 'auto'),
+          sttStreamMode: cfg.stt_stream_mode || 'auto',
+          denoiseMode: cfg.denoise_mode || 'off',
+          aec3: Boolean(cfg.aec3 ?? true),
+          agc2: Boolean(cfg.agc2 ?? true),
           audioIo: false,
-          bargeIn: Boolean(p.barge_in ?? true),
-          endSilenceMs: Number(p.end_silence_ms ?? 450),
+          bargeIn: Boolean(cfg.barge_in ?? true),
+          endSilenceMs: Number(cfg.end_silence_ms ?? 450),
           onSpeechState: (s: boolean) => parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } }),
           onUtterance: (r: any) =>
             parentPort?.postMessage({
@@ -1017,7 +1025,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           ttsCancelled: false,
         };
       }
-      return { started: true };
+      return {
+        started: true,
+        init_ms: Math.round((performance.now() - tInit) * 100) / 100,
+        stt_stream_mode: isBalbalFile(sp) ? 'balbal_vad_chunk' : String(cfg.stt_stream_mode || 'auto'),
+      };
     }
 
     case 'duplex_pcm': {
@@ -1099,7 +1111,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'duplex_stop':
       if (activeDuplex) {
         if (activeDuplex.sess) activeDuplex.sess.close();
-        closeInst(activeDuplex.balbalStt);
+        if (activeDuplex.ownsBalbalStt) closeInst(activeDuplex.balbalStt);
         closeInst(activeDuplex.vad);
         closeInst(activeDuplex.den);
         activeDuplex = null;
