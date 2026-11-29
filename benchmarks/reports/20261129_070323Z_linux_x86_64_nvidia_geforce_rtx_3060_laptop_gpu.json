@@ -1,0 +1,458 @@
+{
+  "schema_version": 2,
+  "timestamp_utc": "2026-11-29T07:03:23.950108+00:00",
+  "config": {
+    "suites": [
+      "audio_proc",
+      "denoiser",
+      "session",
+      "stt",
+      "tts",
+      "vad"
+    ],
+    "backends": [
+      "auto"
+    ],
+    "device_index": -1,
+    "threads": 0,
+    "warmup": 1,
+    "runs": 3
+  },
+  "hardware": {
+    "os": "Linux",
+    "os_release": "7.3.6-arch1-1",
+    "arch": "x86_64",
+    "python": "3.14.10",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "cpu_cores": 20,
+    "ram_mb": 15640,
+    "audio_devices": {
+      "capture_count": 7,
+      "playback_count": 5,
+      "default_capture": "Alder Lake PCH-P High Definition Audio Controller Digital Microphone",
+      "default_playback": "Alder Lake PCH-P High Definition Audio Controller Speaker"
+    },
+    "capabilities": {
+      "stt": true,
+      "tts": true,
+      "vad": true,
+      "gtcrn": true,
+      "aec3": true,
+      "agc2": true,
+      "audio_io": true,
+      "vulkan": true,
+      "cuda": false,
+      "metal": false
+    },
+    "compute_devices": [
+      {
+        "index": 0,
+        "type": "igpu",
+        "name": "Vulkan0",
+        "description": "Intel(R) Iris(R) Xe Graphics (ADL GT2)",
+        "vram_mb": 11730.2
+      },
+      {
+        "index": 1,
+        "type": "gpu",
+        "name": "Vulkan1",
+        "description": "NVIDIA GeForce RTX 3060 Laptop GPU",
+        "vram_mb": 6144.0
+      },
+      {
+        "index": 2,
+        "type": "cpu",
+        "name": "CPU",
+        "description": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "vram_mb": 15640.3
+      }
+    ]
+  },
+  "results": {
+    "tts": [
+      {
+        "model": "supertonic-3-f16",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.883,
+        "cold_load_ms": 657.26,
+        "batch_latency_ms": {
+          "min": 55.54,
+          "mean": 58.73,
+          "p50": 60.06,
+          "p95": 60.54,
+          "max": 60.59
+        },
+        "batch_rtf": 0.01,
+        "stream_ttfa_ms": {
+          "min": 65.43,
+          "mean": 66.57,
+          "p50": 65.51,
+          "p95": 68.44,
+          "max": 68.76
+        },
+        "stream_total_ms": {
+          "min": 67.66,
+          "mean": 69.28,
+          "p50": 67.99,
+          "p95": 71.76,
+          "max": 72.18
+        },
+        "stream_chunks": 1
+      },
+      {
+        "model": "supertonic-3-f32",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.876,
+        "cold_load_ms": 500.09,
+        "batch_latency_ms": {
+          "min": 46.98,
+          "mean": 47.11,
+          "p50": 47.17,
+          "p95": 47.19,
+          "max": 47.19
+        },
+        "batch_rtf": 0.008,
+        "stream_ttfa_ms": {
+          "min": 63.99,
+          "mean": 64.15,
+          "p50": 64.08,
+          "p95": 64.34,
+          "max": 64.37
+        },
+        "stream_total_ms": {
+          "min": 66.07,
+          "mean": 66.38,
+          "p50": 66.43,
+          "p95": 66.61,
+          "max": 66.64
+        },
+        "stream_chunks": 1
+      },
+      {
+        "model": "supertonic-3-q8_0",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.876,
+        "cold_load_ms": 488.76,
+        "batch_latency_ms": {
+          "min": 45.93,
+          "mean": 46.32,
+          "p50": 46.32,
+          "p95": 46.68,
+          "max": 46.72
+        },
+        "batch_rtf": 0.0079,
+        "stream_ttfa_ms": {
+          "min": 63.89,
+          "mean": 64.87,
+          "p50": 64.95,
+          "p95": 65.68,
+          "max": 65.76
+        },
+        "stream_total_ms": {
+          "min": 66.42,
+          "mean": 67.18,
+          "p50": 67.17,
+          "p95": 67.87,
+          "max": 67.95
+        },
+        "stream_chunks": 1
+      }
+    ],
+    "stt": [
+      {
+        "model": "balbal-v2-manas-q8_0",
+        "engine": "balbal",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (GGML)",
+        "language": "tr",
+        "audio_duration_s": 6.283,
+        "cold_load_ms": 161.25,
+        "latency_ms": {
+          "min": 61.14,
+          "mean": 62.69,
+          "p50": 62.22,
+          "p95": 64.47,
+          "max": 64.72
+        },
+        "rtf": 0.01,
+        "similarity": 0.9935,
+        "text": "Merhaba, ben yerel sesli asistan altyapısı assist voxflow, bugün hava çok güzel."
+      },
+      {
+        "model": "ggml-base-q5_1",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 69.3,
+        "latency_ms": {
+          "min": 41.42,
+          "mean": 41.85,
+          "p50": 41.55,
+          "p95": 42.46,
+          "max": 42.56
+        },
+        "rtf": 0.0075,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-base",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 124.27,
+        "latency_ms": {
+          "min": 46.2,
+          "mean": 46.76,
+          "p50": 46.48,
+          "p95": 47.49,
+          "max": 47.6
+        },
+        "rtf": 0.0083,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-large-v3-turbo-q5_0",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 346.67,
+        "latency_ms": {
+          "min": 197.94,
+          "mean": 198.71,
+          "p50": 198.85,
+          "p95": 199.29,
+          "max": 199.33
+        },
+        "rtf": 0.0355,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-large-v3-turbo",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 49738.93,
+        "latency_ms": {
+          "min": 175.08,
+          "mean": 178.48,
+          "p50": 178.46,
+          "p95": 181.56,
+          "max": 181.9
+        },
+        "rtf": 0.0319,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-medium-q5_0",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 295.46,
+        "latency_ms": {
+          "min": 195.69,
+          "mean": 196.28,
+          "p50": 196.03,
+          "p95": 197.01,
+          "max": 197.12
+        },
+        "rtf": 0.035,
+        "similarity": 1.0,
+        "text": " AssistVoxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-small-q5_1",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 115.19,
+        "latency_ms": {
+          "min": 90.92,
+          "mean": 91.51,
+          "p50": 91.4,
+          "p95": 92.14,
+          "max": 92.22
+        },
+        "rtf": 0.0163,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-small-q8_0",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 163.85,
+        "latency_ms": {
+          "min": 87.88,
+          "mean": 88.62,
+          "p50": 88.05,
+          "p95": 89.73,
+          "max": 89.92
+        },
+        "rtf": 0.0158,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-small",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 270.39,
+        "latency_ms": {
+          "min": 93.0,
+          "mean": 93.87,
+          "p50": 93.18,
+          "p95": 95.2,
+          "max": 95.42
+        },
+        "rtf": 0.0168,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-tiny",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 79.69,
+        "latency_ms": {
+          "min": 33.43,
+          "mean": 33.56,
+          "p50": 33.47,
+          "p95": 33.75,
+          "max": 33.78
+        },
+        "rtf": 0.006,
+        "similarity": 0.9747,
+        "text": " Assist Fox Flow is an offline real-time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-whisper-small-tr-f16",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 272.33,
+        "latency_ms": {
+          "min": 89.6,
+          "mean": 91.7,
+          "p50": 90.97,
+          "p95": 94.16,
+          "max": 94.52
+        },
+        "rtf": 0.0164,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-whisper-small-tr-q8_0",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 162.52,
+        "latency_ms": {
+          "min": 86.38,
+          "mean": 90.76,
+          "p50": 87.49,
+          "p95": 97.31,
+          "max": 98.41
+        },
+        "rtf": 0.0162,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real time voice runtime with hardware acceleration."
+      },
+      {
+        "model": "ggml-whisper-small-tr",
+        "engine": "whisper",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "audio_duration_s": 5.603,
+        "cold_load_ms": 546.85,
+        "latency_ms": {
+          "min": 107.51,
+          "mean": 108.78,
+          "p50": 108.91,
+          "p95": 109.82,
+          "max": 109.92
+        },
+        "rtf": 0.0194,
+        "similarity": 0.9809,
+        "text": " Assist Foxflow is an offline real time voice runtime with hardware acceleration."
+      }
+    ],
+    "vad": {
+      "frames_per_run": 175,
+      "speech_frames": 141,
+      "mean_run_ms": 31.59,
+      "us_per_32ms_frame": 180.51
+    },
+    "denoiser": {
+      "model": "gtcrn",
+      "audio_duration_s": 5.603,
+      "latency_ms": {
+        "min": 296.72,
+        "mean": 298.66,
+        "p50": 297.04,
+        "p95": 301.71,
+        "max": 302.23
+      },
+      "rtf": 0.0533
+    },
+    "audio_processor": {
+      "frames_per_run": 560,
+      "mean_run_ms": 31.67,
+      "us_per_10ms_frame": 56.55
+    },
+    "session": [
+      {
+        "backend": "auto",
+        "cold_load_ms": 312.23,
+        "utterance_e2e_ms": 3605.14,
+        "transcribed": " Assist Foxflow is an offline real-time voice runtime with hardware acceleration.",
+        "passed": true
+      }
+    ]
+  }
+}
