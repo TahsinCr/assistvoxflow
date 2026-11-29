@@ -96,6 +96,8 @@ def collect_hardware_info() -> dict:
         }
         for d in avf.list_devices()
     ]
+    cap_audio = avf.list_audio_devices(capture=True)
+    play_audio = avf.list_audio_devices(capture=False)
     return {
         "os": platform.system(),
         "os_release": platform.release(),
@@ -104,6 +106,12 @@ def collect_hardware_info() -> dict:
         "cpu_model": cpu_model,
         "cpu_cores": os.cpu_count() or 1,
         "ram_mb": ram_mb,
+        "audio_devices": {
+            "capture_count": len(cap_audio),
+            "playback_count": len(play_audio),
+            "default_capture": next((a.name for a in cap_audio if a.is_default), None),
+            "default_playback": next((a.name for a in play_audio if a.is_default), None),
+        },
         "capabilities": {
             "stt": caps.stt_enabled,
             "tts": caps.tts_enabled,
@@ -463,39 +471,73 @@ def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
     md_path = out_dir / f"{stem}.md"
     json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+    aud = hw.get("audio_devices", {})
     md = [
-        f"# AssistVoxFlow Benchmark Report ({report['timestamp_utc']})",
+        f"# AssistVoxFlow Hardware Benchmark Report",
         "",
-        f"- **Schema:** v{report['schema_version']}",
-        f"- **OS / Arch:** `{hw['os']} {hw['os_release']} ({hw['arch']})`",
-        f"- **CPU / RAM:** `{hw['cpu_model']}` ({hw['cpu_cores']} cores), `{hw['ram_mb']} MB`",
-        f"- **Config:** `backends={report['config']['backends']}`, `warmup={report['config']['warmup']}`, `runs={report['config']['runs']}`",
+        f"- **Generated (UTC):** `{report['timestamp_utc']}` (Schema v{report['schema_version']})",
+        f"- **OS / Arch:** `{hw['os']} {hw['os_release']} ({hw['arch']})` · Python `{hw['python']}`",
+        f"- **CPU / RAM:** `{hw['cpu_model']}` (`{hw['cpu_cores']}` cores, `{hw['ram_mb']} MB` RAM)",
+        f"- **Audio I/O:** capture={aud.get('capture_count', 0)} (`{aud.get('default_capture')}`), playback={aud.get('playback_count', 0)} (`{aud.get('default_playback')}`)",
+        f"- **Config:** `backends={report['config']['backends']}`, `device_index={report['config']['device_index']}`, `threads={report['config']['threads']}`, `warmup={report['config']['warmup']}`, `runs={report['config']['runs']}`",
         "",
+        "## Compute Devices",
+        "",
+        "| Index | Type | Name | Description | VRAM (MB) |",
+        "|---:|---|---|---|---:|",
     ]
+    for d in hw.get("compute_devices", []):
+        md.append(f"| {d['index']} | `{d['type']}` | `{d['name']}` | {d['description']} | {d['vram_mb']} |")
+    md.append("")
+
     if report["results"].get("tts"):
-        md += ["## TTS", "| Model | Backend | Load (ms) | Mean (ms) | p95 (ms) | RTF | Stream TTFA (ms) |", "|---|---|---:|---:|---:|---:|---:|"]
+        md += [
+            "## 1. TTS",
+            "",
+            "| Model | Req | Active | Lang | Audio (s) | Load (ms) | Min (ms) | Mean (ms) | p50 (ms) | p95 (ms) | Max (ms) | RTF | Stream TTFA (ms) | Stream Total (ms) | Chunks |",
+            "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
         for r in report["results"]["tts"]:
+            lat = r["batch_latency_ms"]
             ttfa = r["stream_ttfa_ms"]["mean"] if r["stream_ttfa_ms"] else "—"
-            md.append(f"| `{r['model']}` | `{r['backend_active']}` | {r['cold_load_ms']} | {r['batch_latency_ms']['mean']} | {r['batch_latency_ms']['p95']} | {r['batch_rtf']}x | {ttfa} |")
+            st_tot = r["stream_total_ms"]["mean"] if r.get("stream_total_ms") else "—"
+            md.append(
+                f"| `{r['model']}` | `{r['backend_requested']}` | `{r['backend_active']}` | `{r['language']}` | "
+                f"{r['audio_duration_s']} | {r['cold_load_ms']} | {lat['min']} | **{lat['mean']}** | {lat['p50']} | {lat['p95']} | {lat['max']} | "
+                f"**{r['batch_rtf']}x** | {ttfa} | {st_tot} | {r['stream_chunks']} |"
+            )
         md.append("")
     if report["results"].get("stt"):
-        md += ["## STT", "| Model | Engine | Backend | Load (ms) | Mean (ms) | p95 (ms) | RTF | Similarity |", "|---|---|---|---:|---:|---:|---:|---:|"]
+        md += [
+            "## 2. STT",
+            "",
+            "| Model | Engine | Req | Active | Lang | Audio (s) | Load (ms) | Min (ms) | Mean (ms) | p50 (ms) | p95 (ms) | Max (ms) | RTF | Similarity | Output |",
+            "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        ]
         for r in report["results"]["stt"]:
-            md.append(f"| `{r['model']}` | `{r['engine']}` | `{r['backend_active']}` | {r['cold_load_ms']} | {r['latency_ms']['mean']} | {r['latency_ms']['p95']} | {r['rtf']}x | {r['similarity']} |")
+            lat = r["latency_ms"]
+            txt = (r.get("text") or "").replace("|", "\\|").strip()
+            md.append(
+                f"| `{r['model']}` | `{r['engine']}` | `{r['backend_requested']}` | `{r['backend_active']}` | `{r['language']}` | "
+                f"{r['audio_duration_s']} | {r['cold_load_ms']} | {lat['min']} | **{lat['mean']}** | {lat['p50']} | {lat['p95']} | {lat['max']} | "
+                f"**{r['rtf']}x** | {r['similarity']} | {txt} |"
+            )
         md.append("")
     if report["results"].get("vad") or report["results"].get("denoiser") or report["results"].get("audio_processor"):
-        md += ["## Audio Pipeline (VAD / Denoiser / WebRTC AP)", "| Component | Metric | Value |", "|---|---|---|"]
+        md += ["## 3. Audio Pipeline (VAD / Denoiser / WebRTC AP)", "", "| Component | Metric | Value |", "|---|---|---|"]
         if v := report["results"].get("vad"):
-            md.append(f"| Silero VAD | us / 32ms frame | {v['us_per_32ms_frame']} us ({v['mean_run_ms']} ms/run) |")
+            md.append(f"| Silero VAD | 32ms Frame / Run | **{v['us_per_32ms_frame']} us/frame** ({v['mean_run_ms']} ms/run, {v['speech_frames']}/{v['frames_per_run']} speech frames) |")
         if d := report["results"].get("denoiser"):
-            md.append(f"| GTCRN Denoiser | Mean / RTF | {d['latency_ms']['mean']} ms ({d['rtf']}x) |")
+            lat = d["latency_ms"]
+            md.append(f"| GTCRN Denoiser | Latency / RTF | min={lat['min']} ms, **mean={lat['mean']} ms**, p95={lat['p95']} ms (**{d['rtf']}x** RTF) |")
         if a := report["results"].get("audio_processor"):
-            md.append(f"| WebRTC AEC3+AGC2 | us / 10ms frame | {a['us_per_10ms_frame']} us ({a['mean_run_ms']} ms/run) |")
+            md.append(f"| WebRTC AEC3+AGC2+HPF | 10ms Frame / Run | **{a['us_per_10ms_frame']} us/frame** ({a['mean_run_ms']} ms/run, {a['frames_per_run']} frames) |")
         md.append("")
     if report["results"].get("session"):
-        md += ["## VoiceSession", "| Backend | Load (ms) | Utterance E2E (ms) | Passed |", "|---|---:|---:|---|"]
+        md += ["## 4. VoiceSession", "", "| Backend | Load (ms) | Utterance E2E (ms) | Passed | Output |", "|---|---:|---:|---|---|"]
         for s in report["results"]["session"]:
-            md.append(f"| `{s['backend']}` | {s['cold_load_ms']} | {s['utterance_e2e_ms']} | {s['passed']} |")
+            txt = (s.get("transcribed") or "").replace("|", "\\|").strip()
+            md.append(f"| `{s['backend']}` | {s['cold_load_ms']} | **{s['utterance_e2e_ms']}** | {s['passed']} | {txt} |")
         md.append("")
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
     return json_path, md_path
