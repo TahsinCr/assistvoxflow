@@ -29,12 +29,18 @@ export function AudioSpectrum({
     const freqData = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
 
     const draw = () => {
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
-      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-        canvas.width = Math.floor(w * dpr);
-        canvas.height = Math.floor(h * dpr);
+      if (w <= 0 || h <= 0) {
+        if (active && analyser) rafId = requestAnimationFrame(draw);
+        return;
+      }
+      const targetW = Math.min(4096, Math.floor(w * dpr));
+      const targetH = Math.min(512, Math.floor(h * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
