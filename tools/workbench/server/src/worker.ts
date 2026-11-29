@@ -160,12 +160,16 @@ async function loadKind(kind: ModelKind, cfg: Record<string, any>): Promise<Reco
       backend,
       deviceIndex,
       threads,
-      flashAttn: Boolean(cfg.flash_attn ?? true),
-      beamSize: Number(cfg.beam_size || 0),
       temperature: isBalbal ? Number(cfg.balbal_temperature ?? 1.0) : Number(cfg.temperature || 0),
-      initialPrompt: cfg.initial_prompt || null,
-      blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
-      itn: Boolean(cfg.balbal_itn ?? true),
+      whisper: {
+        flashAttn: Boolean(cfg.flash_attn ?? true),
+        beamSize: Number(cfg.beam_size || 0),
+        initialPrompt: cfg.initial_prompt || null,
+      },
+      balbal: {
+        blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
+        itn: Boolean(cfg.balbal_itn ?? true),
+      },
     });
     engine = inst.engineName === 'balbal' ? 'balbal-ggml' : 'whisper-ggml';
     activeBackend = inst.activeBackend;
@@ -608,12 +612,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
             backend: String(p.backend || 'auto'),
             deviceIndex: Number(p.device_index ?? -1),
             threads: Number(p.threads || 0),
-            flashAttn: Boolean(p.flash_attn ?? true),
-            beamSize: Number(p.beam_size || 0),
             temperature: isBalbal ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
-            initialPrompt: p.initial_prompt || null,
-            blankBias: Number(p.balbal_blank_bias ?? 0.0),
-            itn: Boolean(p.balbal_itn ?? true),
+            whisper: {
+              flashAttn: Boolean(p.flash_attn ?? true),
+              beamSize: Number(p.beam_size || 0),
+              initialPrompt: p.initial_prompt || null,
+            },
+            balbal: {
+              blankBias: Number(p.balbal_blank_bias ?? 0.0),
+              itn: Boolean(p.balbal_itn ?? true),
+            },
           });
           isBalbal = tempStt.engineName === 'balbal';
           sttInst = tempStt;
@@ -737,9 +745,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
               language: String(p.language || 'auto'),
               backend: String(p.backend || 'auto'),
               deviceIndex: Number(p.device_index ?? -1),
-              itn: Boolean(p.balbal_itn ?? true),
               temperature: isBalbalFile(sp) ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
-              blankBias: Number(p.balbal_blank_bias ?? 0.0),
+              balbal: {
+                blankBias: Number(p.balbal_blank_bias ?? 0.0),
+                itn: Boolean(p.balbal_itn ?? true),
+              },
             });
             sttInst = tempStt;
           }
@@ -831,9 +841,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           language: String(p.language || 'auto'),
           backend: String(p.backend || 'auto'),
           deviceIndex: Number(p.device_index ?? -1),
-          itn: Boolean(p.balbal_itn ?? true),
           temperature: isBalbalFile(sp) ? Number(p.balbal_temperature ?? 1.0) : Number(p.temperature || 0),
-          blankBias: Number(p.balbal_blank_bias ?? 0.0),
+          balbal: {
+            blankBias: Number(p.balbal_blank_bias ?? 0.0),
+            itn: Boolean(p.balbal_itn ?? true),
+          },
         });
         try {
           const loadMs = Math.round((performance.now() - tLd) * 100) / 100;
@@ -961,12 +973,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         language: String(cfg.language || 'auto'),
         backend: String(cfg.backend || 'auto'),
         deviceIndex: Number(cfg.device_index ?? -1),
-        beamSize: Number(cfg.beam_size || 0),
-        flashAttn: Boolean(cfg.flash_attn ?? true),
-        initialPrompt: cfg.initial_prompt || null,
         sttTemperature: isBalbal ? Number(cfg.balbal_temperature ?? 1.0) : Number(cfg.temperature || 0),
-        blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
-        itn: Boolean(cfg.balbal_itn ?? true),
+        whisper: {
+          beamSize: Number(cfg.beam_size || 0),
+          flashAttn: Boolean(cfg.flash_attn ?? true),
+          initialPrompt: cfg.initial_prompt || null,
+        },
+        balbal: {
+          blankBias: Number(cfg.balbal_blank_bias ?? 0.0),
+          itn: Boolean(cfg.balbal_itn ?? true),
+        },
         vadThreshold: Number(cfg.vad_threshold ?? 0.5),
         sttStreamMode: effectiveStreamMode as any,
         stepMs: Number(cfg.step_ms || 0),

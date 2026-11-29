@@ -119,10 +119,10 @@ int cmd_stt(int argc, char ** argv) {
         else if ((a == "-l" || a == "--lang") && i + 1 < argc) cfg.language = argv[++i];
         else if (a == "--backend" && i + 1 < argc) cfg.backend = parse_backend(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) cfg.threads = std::atoi(argv[++i]);
-        else if (a == "--beam" && i + 1 < argc) cfg.beam_size = std::atoi(argv[++i]);
+        else if (a == "--beam" && i + 1 < argc) cfg.whisper.beam_size = std::atoi(argv[++i]);
         else if (a == "--vad" && i + 1 < argc) vad_path = argv[++i];
         else if (a == "--denoise" && i + 1 < argc) denoise_path = argv[++i];
-        else if (a == "--translate") cfg.translate = true;
+        else if (a == "--translate") cfg.whisper.translate = true;
         else if (a == "--json") json_out = true;
     }
     if (!cfg.model_path || input_path.empty()) {
