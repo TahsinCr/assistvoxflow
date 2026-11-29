@@ -146,6 +146,24 @@ class AvfAudioDeviceInfo(Structure):
     ]
 
 
+class AvfWhisperOptions(Structure):
+    _fields_ = [
+        ("translate", c_bool),
+        ("flash_attn", c_bool),
+        ("beam_size", c_int32),
+        ("initial_prompt", c_char_p),
+        ("no_timestamps", c_bool),
+        ("suppress_blank", c_bool),
+    ]
+
+
+class AvfBalbalOptions(Structure):
+    _fields_ = [
+        ("blank_bias", c_float),
+        ("itn", c_bool),
+    ]
+
+
 class AvfSttConfig(Structure):
     _fields_ = [
         ("struct_size", c_uint32),
@@ -154,15 +172,9 @@ class AvfSttConfig(Structure):
         ("backend", c_int32),
         ("device_index", c_int32),
         ("threads", c_int32),
-        ("translate", c_bool),
-        ("flash_attn", c_bool),
-        ("beam_size", c_int32),
         ("temperature", c_float),
-        ("initial_prompt", c_char_p),
-        ("no_timestamps", c_bool),
-        ("suppress_blank", c_bool),
-        ("blank_bias", c_float),
-        ("itn", c_bool),
+        ("whisper", AvfWhisperOptions),
+        ("balbal", AvfBalbalOptions),
     ]
 
 

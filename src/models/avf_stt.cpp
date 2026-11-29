@@ -39,6 +39,24 @@ bool is_gguf_file(const char * path) {
 
 extern "C" {
 
+avf_whisper_options_t avf_whisper_options_default(void) {
+    avf_whisper_options_t opt{};
+    opt.translate = false;
+    opt.flash_attn = true;
+    opt.beam_size = 0;
+    opt.initial_prompt = nullptr;
+    opt.no_timestamps = false;
+    opt.suppress_blank = true;
+    return opt;
+}
+
+avf_balbal_options_t avf_balbal_options_default(void) {
+    avf_balbal_options_t opt{};
+    opt.blank_bias = 0.0f;
+    opt.itn = true;
+    return opt;
+}
+
 avf_stt_config_t avf_stt_config_default(void) {
     avf_stt_config_t cfg{};
     cfg.struct_size = sizeof(avf_stt_config_t);
@@ -47,15 +65,9 @@ avf_stt_config_t avf_stt_config_default(void) {
     cfg.backend = AVF_BACKEND_AUTO;
     cfg.device_index = -1;
     cfg.threads = 0;
-    cfg.translate = false;
-    cfg.flash_attn = true;
-    cfg.beam_size = 0;
     cfg.temperature = 0.0f;
-    cfg.initial_prompt = nullptr;
-    cfg.no_timestamps = false;
-    cfg.suppress_blank = true;
-    cfg.blank_bias = 0.0f;
-    cfg.itn = true;
+    cfg.whisper = avf_whisper_options_default();
+    cfg.balbal = avf_balbal_options_default();
     return cfg;
 }
 
@@ -79,8 +91,8 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         bcfg.device_index = config->device_index;
         bcfg.threads = config->threads;
         bcfg.temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
-        bcfg.blank_bias = config->blank_bias;
-        bcfg.itn = config->itn;
+        bcfg.blank_bias = config->balbal.blank_bias;
+        bcfg.itn = config->balbal.itn;
 
         avf_balbal_t * balbal = nullptr;
         const avf_status_t bst = avf_balbal_create(&bcfg, &balbal);
@@ -108,7 +120,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
 
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = dev.use_gpu;
-    cparams.flash_attn = dev.use_gpu ? config->flash_attn : false;
+    cparams.flash_attn = dev.use_gpu ? config->whisper.flash_attn : false;
     if (dev.use_gpu && dev.ggml_index >= 0) {
         cparams.gpu_device = dev.vulkan_index >= 0 ? dev.vulkan_index : dev.ggml_index;
     }
@@ -129,12 +141,12 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         const unsigned hc = std::thread::hardware_concurrency();
         handle->threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
     }
-    handle->translate = config->translate;
-    handle->beam_size = config->beam_size;
+    handle->translate = config->whisper.translate;
+    handle->beam_size = config->whisper.beam_size;
     handle->temperature = config->temperature;
-    handle->initial_prompt = (config->initial_prompt && config->initial_prompt[0]) ? config->initial_prompt : "";
-    handle->no_timestamps = config->no_timestamps;
-    handle->suppress_blank = config->suppress_blank;
+    handle->initial_prompt = (config->whisper.initial_prompt && config->whisper.initial_prompt[0]) ? config->whisper.initial_prompt : "";
+    handle->no_timestamps = config->whisper.no_timestamps;
+    handle->suppress_blank = config->whisper.suppress_blank;
     handle->active_backend = dev.backend_label;
 
     assistvoxflow::core::clear_last_error();

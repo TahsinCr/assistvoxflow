@@ -114,8 +114,22 @@ export class VAD {
   close(): void;
 }
 
+export interface WhisperOptions {
+  translate?: boolean;
+  flashAttn?: boolean;
+  beamSize?: number;
+  initialPrompt?: string | null;
+  noTimestamps?: boolean;
+  suppressBlank?: boolean;
+}
+
+export interface BalbalOptions {
+  blankBias?: number;
+  itn?: boolean;
+}
+
 export class STT {
-  static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; flashAttn?: boolean; beamSize?: number; temperature?: number; initialPrompt?: string | null; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<STT>;
+  static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; whisper?: WhisperOptions; balbal?: BalbalOptions; registry?: ModelRegistry }): Promise<STT>;
   readonly activeBackend: string;
   readonly engineName: string;
   transcribe(input: string | Float32Array): SttResult;
@@ -157,12 +171,9 @@ export class VoiceSession {
     sttDeviceIndex?: number | null;
     ttsDeviceIndex?: number | null;
     sttThreads?: number;
-    beamSize?: number;
-    flashAttn?: boolean;
-    initialPrompt?: string | null;
     sttTemperature?: number;
-    blankBias?: number;
-    itn?: boolean;
+    whisper?: WhisperOptions;
+    balbal?: BalbalOptions;
     vadThreshold?: number;
     sttStreamMode?: SttStreamMode;
     stepMs?: number;

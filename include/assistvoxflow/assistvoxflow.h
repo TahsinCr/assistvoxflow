@@ -52,6 +52,20 @@ AVF_API void avf_stt_result_free(avf_stt_result_t * res);
 
 typedef struct avf_stt avf_stt_t;
 
+typedef struct avf_whisper_options_t {
+    bool translate;
+    bool flash_attn;
+    int32_t beam_size;           /* 0 => greedy/auto; >1 => beam search */
+    const char * initial_prompt; /* optional prompt/vocabulary hint (NULL => none) */
+    bool no_timestamps;          /* true => faster token-only decoding */
+    bool suppress_blank;         /* true => default blank suppression */
+} avf_whisper_options_t;
+
+typedef struct avf_balbal_options_t {
+    float blank_bias;            /* CTC blank logit bias (0.0f => default) */
+    bool itn;                    /* Turkish inverse text normalization (default true) */
+} avf_balbal_options_t;
+
 typedef struct avf_stt_config_t {
     uint32_t struct_size;
     const char * model_path;
@@ -59,17 +73,13 @@ typedef struct avf_stt_config_t {
     avf_backend_mode_t backend;
     int32_t device_index;        /* -1 => auto-select best matching device */
     int32_t threads;             /* 0 => auto */
-    bool translate;              /* Whisper only */
-    bool flash_attn;             /* Whisper only */
-    int32_t beam_size;           /* Whisper: 0 => greedy/auto; >1 => beam search */
     float temperature;           /* <=0.0f => engine default (Whisper 0.0 / Balbal 1.0) */
-    const char * initial_prompt; /* Whisper: optional prompt/vocabulary hint (NULL => none) */
-    bool no_timestamps;          /* Whisper: true => faster token-only decoding */
-    bool suppress_blank;         /* Whisper: true => default blank suppression */
-    float blank_bias;            /* Balbal CTC: blank logit bias (0.0f => default) */
-    bool itn;                    /* Balbal CTC: Turkish inverse text normalization (default true) */
+    avf_whisper_options_t whisper;
+    avf_balbal_options_t balbal;
 } avf_stt_config_t;
 
+AVF_API avf_whisper_options_t avf_whisper_options_default(void);
+AVF_API avf_balbal_options_t avf_balbal_options_default(void);
 AVF_API avf_stt_config_t avf_stt_config_default(void);
 AVF_API avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_stt);
 AVF_API void avf_stt_free(avf_stt_t * stt);

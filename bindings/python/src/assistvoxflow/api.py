@@ -450,6 +450,39 @@ class VAD:
         return bool(speech.value)
 
 
+@dataclass(frozen=True)
+class WhisperOptions:
+    translate: bool = False
+    flash_attn: bool = True
+    beam_size: int = 0
+    initial_prompt: str | None = None
+    no_timestamps: bool = False
+    suppress_blank: bool = True
+
+
+@dataclass(frozen=True)
+class BalbalOptions:
+    blank_bias: float = 0.0
+    itn: bool = True
+
+
+def _apply_stt_sub_options(
+    cfg_stt: object,
+    whisper: WhisperOptions | None,
+    balbal: BalbalOptions | None,
+) -> None:
+    if whisper is not None:
+        cfg_stt.whisper.translate = whisper.translate
+        cfg_stt.whisper.flash_attn = whisper.flash_attn
+        cfg_stt.whisper.beam_size = whisper.beam_size
+        cfg_stt.whisper.initial_prompt = c_str(whisper.initial_prompt)
+        cfg_stt.whisper.no_timestamps = whisper.no_timestamps
+        cfg_stt.whisper.suppress_blank = whisper.suppress_blank
+    if balbal is not None:
+        cfg_stt.balbal.blank_bias = balbal.blank_bias
+        cfg_stt.balbal.itn = balbal.itn
+
+
 class STT:
     def __init__(
         self,
@@ -459,15 +492,9 @@ class STT:
         backend: str | int = "auto",
         device_index: int = -1,
         threads: int = 0,
-        translate: bool = False,
-        flash_attn: bool = True,
-        beam_size: int = 0,
         temperature: float = 0.0,
-        initial_prompt: str | None = None,
-        no_timestamps: bool = False,
-        suppress_blank: bool = True,
-        blank_bias: float = 0.0,
-        itn: bool = True,
+        whisper: WhisperOptions | None = None,
+        balbal: BalbalOptions | None = None,
         registry: ModelRegistry = _DEFAULT_REGISTRY,
     ) -> None:
         self._lib = get_lib()
@@ -479,15 +506,8 @@ class STT:
         cfg.backend = parse_backend(backend)
         cfg.device_index = device_index
         cfg.threads = threads
-        cfg.translate = translate
-        cfg.flash_attn = flash_attn
-        cfg.beam_size = beam_size
         cfg.temperature = temperature
-        cfg.initial_prompt = c_str(initial_prompt)
-        cfg.no_timestamps = no_timestamps
-        cfg.suppress_blank = suppress_blank
-        cfg.blank_bias = blank_bias
-        cfg.itn = itn
+        _apply_stt_sub_options(cfg, whisper, balbal)
         self._handle = ctypes.c_void_p()
         check(self._lib.avf_stt_create(ctypes.byref(cfg), ctypes.byref(self._handle)))
 
@@ -553,8 +573,7 @@ class BalbalSTT(STT):
             device_index=device_index,
             threads=threads,
             temperature=temperature,
-            blank_bias=blank_bias,
-            itn=itn,
+            balbal=BalbalOptions(blank_bias=blank_bias, itn=itn),
             registry=registry,
         )
 
@@ -710,12 +729,9 @@ class VoiceSession:
         stt_device_index: int | None = None,
         tts_device_index: int | None = None,
         stt_threads: int = 0,
-        beam_size: int = 0,
-        flash_attn: bool = True,
-        initial_prompt: str | None = None,
         stt_temperature: float = 0.0,
-        blank_bias: float = 0.0,
-        itn: bool = True,
+        whisper: WhisperOptions | None = None,
+        balbal: BalbalOptions | None = None,
         vad_threshold: float = 0.5,
         stt_stream_mode: str = "none",
         step_ms: int = 0,
@@ -747,12 +763,8 @@ class VoiceSession:
             cfg.stt.backend = parse_backend(stt_backend if stt_backend is not None else backend)
             cfg.stt.device_index = stt_device_index if stt_device_index is not None else device_index
             cfg.stt.threads = stt_threads
-            cfg.stt.beam_size = beam_size
-            cfg.stt.flash_attn = flash_attn
-            cfg.stt.initial_prompt = c_str(initial_prompt)
             cfg.stt.temperature = stt_temperature
-            cfg.stt.blank_bias = blank_bias
-            cfg.stt.itn = itn
+            _apply_stt_sub_options(cfg.stt, whisper, balbal)
             cfg.enable_stt = True
         else:
             cfg.enable_stt = False

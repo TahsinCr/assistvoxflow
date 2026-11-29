@@ -613,26 +613,38 @@ static napi_value js_vad_detect(napi_env env, napi_callback_info info) {
 /* STT & TTS                                                                  */
 /* -------------------------------------------------------------------------- */
 
+static void parse_stt_sub_options(napi_env env, napi_value obj, avf_stt_config_t * cfg, char ** out_prompt) {
+    napi_value w_obj = NULL, b_obj = NULL;
+    napi_value w_src = get_opt_prop(env, obj, "whisper", &w_obj) ? w_obj : obj;
+    *out_prompt = opt_str(env, w_src, "initialPrompt");
+    if (!*out_prompt && w_src != obj) *out_prompt = opt_str(env, obj, "initialPrompt");
+    if (*out_prompt) cfg->whisper.initial_prompt = *out_prompt;
+    cfg->whisper.translate = opt_bool(env, w_src, "translate", cfg->whisper.translate);
+    cfg->whisper.flash_attn = opt_bool(env, w_src, "flashAttn", cfg->whisper.flash_attn);
+    cfg->whisper.beam_size = opt_i32(env, w_src, "beamSize", cfg->whisper.beam_size);
+    cfg->whisper.no_timestamps = opt_bool(env, w_src, "noTimestamps", cfg->whisper.no_timestamps);
+    cfg->whisper.suppress_blank = opt_bool(env, w_src, "suppressBlank", cfg->whisper.suppress_blank);
+
+    napi_value b_src = get_opt_prop(env, obj, "balbal", &b_obj) ? b_obj : obj;
+    cfg->balbal.blank_bias = (float)opt_f64(env, b_src, "blankBias", cfg->balbal.blank_bias);
+    cfg->balbal.itn = opt_bool(env, b_src, "itn", cfg->balbal.itn);
+}
+
 static napi_value js_stt_create(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     avf_stt_config_t cfg = avf_stt_config_default();
     char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
     char * lang = argc >= 1 ? opt_str(env, argv[0], "language") : NULL;
-    char * prompt = argc >= 1 ? opt_str(env, argv[0], "initialPrompt") : NULL;
+    char * prompt = NULL;
     cfg.model_path = mp;
     if (lang) cfg.language = lang;
-    if (prompt) cfg.initial_prompt = prompt;
     if (argc >= 1) {
         cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
         cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
         cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
-        cfg.translate = opt_bool(env, argv[0], "translate", cfg.translate);
-        cfg.flash_attn = opt_bool(env, argv[0], "flashAttn", cfg.flash_attn);
-        cfg.beam_size = opt_i32(env, argv[0], "beamSize", cfg.beam_size);
         cfg.temperature = (float)opt_f64(env, argv[0], "temperature", cfg.temperature);
-        cfg.blank_bias = (float)opt_f64(env, argv[0], "blankBias", cfg.blank_bias);
-        cfg.itn = opt_bool(env, argv[0], "itn", cfg.itn);
+        parse_stt_sub_options(env, argv[0], &cfg, &prompt);
     }
     avf_stt_t * h = NULL;
     avf_status_t st = avf_stt_create(&cfg, &h);
@@ -1010,18 +1022,13 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         vad_p = opt_str(env, argv[0], "vadModelPath");
         den_p = opt_str(env, argv[0], "denoiserModelPath");
         lang = opt_str(env, argv[0], "language");
-        prompt = opt_str(env, argv[0], "initialPrompt");
         cfg.stt.model_path = stt_p;
         if (lang) cfg.stt.language = lang;
-        if (prompt) cfg.stt.initial_prompt = prompt;
         cfg.stt.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "sttBackend", (int32_t)cfg.stt.backend);
         cfg.stt.device_index = opt_i32(env, argv[0], "sttDeviceIndex", cfg.stt.device_index);
         cfg.stt.threads = opt_i32(env, argv[0], "sttThreads", cfg.stt.threads);
-        cfg.stt.beam_size = opt_i32(env, argv[0], "beamSize", cfg.stt.beam_size);
-        cfg.stt.flash_attn = opt_bool(env, argv[0], "flashAttn", cfg.stt.flash_attn);
         cfg.stt.temperature = (float)opt_f64(env, argv[0], "sttTemperature", cfg.stt.temperature);
-        cfg.stt.blank_bias = (float)opt_f64(env, argv[0], "blankBias", cfg.stt.blank_bias);
-        cfg.stt.itn = opt_bool(env, argv[0], "itn", cfg.stt.itn);
+        parse_stt_sub_options(env, argv[0], &cfg.stt, &prompt);
 
         cfg.tts.model_path = tts_p;
         cfg.tts.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "ttsBackend", (int32_t)cfg.tts.backend);
