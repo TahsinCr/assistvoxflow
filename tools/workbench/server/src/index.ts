@@ -32,6 +32,7 @@ const worker = new Worker(path.join(__dirname, 'worker.js'), {
 
 let nextReqId = 1;
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+let workerFailure: Error | undefined;
 const wsClients = new Map<string, WebSocket>();
 let activeTtsWsId: string | null = null;
 const wsTtsStreams = new Map<
@@ -47,11 +48,17 @@ const wsTtsStreams = new Map<
   }
 >();
 
-function callWorker<T = any>(cmd: string, payload: any = {}): Promise<T> {
+function callWorker<T = any>(cmd: string, payload: any = {}, transfer: ArrayBuffer[] = []): Promise<T> {
+  if (workerFailure) return Promise.reject(workerFailure);
   return new Promise<T>((resolve, reject) => {
     const id = nextReqId++;
     pending.set(id, { resolve, reject });
-    worker.postMessage({ id, cmd, payload });
+    try {
+      worker.postMessage({ id, cmd, payload }, transfer);
+    } catch (error) {
+      pending.delete(id);
+      reject(error);
+    }
   });
 }
 
@@ -79,7 +86,7 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
         }
         if (st.stopped || ws.readyState !== WebSocket.OPEN) break;
       }
-      const samples = new Float32Array(ev.samples);
+      const samples: Float32Array = ev.samples;
       const pcm16 = float32ToPcm16Bytes(samples);
       const nowBufferedSec = Math.max(
         0,
@@ -129,7 +136,7 @@ worker.on('message', (msg: any) => {
   } else if (msg.event === 'duplex') {
     sendJson(ws, msg.msg);
   } else if (msg.event === 'duplex_audio') {
-    const samples = new Float32Array(msg.samples);
+    const samples: Float32Array = msg.samples;
     sendJson(ws, {
       type: 'tts_chunk',
       chunk_index: msg.chunk_index,
@@ -140,9 +147,16 @@ worker.on('message', (msg: any) => {
   }
 });
 
-worker.on('error', (err) => {
+function failWorker(err: Error): void {
+  if (workerFailure) return;
+  workerFailure = err;
   console.error('[workbench-worker] fatal error:', err);
-});
+  for (const entry of pending.values()) entry.reject(err);
+  pending.clear();
+}
+
+worker.on('error', failWorker);
+worker.on('exit', (code) => failWorker(new Error(`Inference worker exited (${code})`)));
 
 // ---------------------------------------------------------------------------
 // Catalog & Local Model Discovery
@@ -697,7 +711,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       if (activeTtsWsId === wsId) {
         Atomics.store(ttsCancelView, 0, 1);
         activeTtsWsId = null;
-        void callWorker('tts_stream_cancel');
+        void callWorker('tts_stream_cancel').catch(() => {});
       }
       wsTtsStreams.delete(wsId);
       wsClients.delete(wsId);
@@ -709,7 +723,9 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
   ws.on('message', async (data, isBinary) => {
     if (isBinary) {
       const pcm = pcm16BytesToFloat32(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
-      void callWorker('duplex_pcm', { wsId, pcm });
+      void callWorker('duplex_pcm', { wsId, pcm }, [pcm.buffer as ArrayBuffer]).catch((error) => {
+        sendJson(ws, { type: 'error', detail: error.message });
+      });
       return;
     }
     let msg: any;
@@ -743,7 +759,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
     }
   });
   ws.on('close', () => {
-    void callWorker('duplex_stop', { wsId });
+    void callWorker('duplex_stop', { wsId }).catch(() => {});
     wsClients.delete(wsId);
   });
 });

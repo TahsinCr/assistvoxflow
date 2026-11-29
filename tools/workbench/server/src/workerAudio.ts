@@ -1,4 +1,4 @@
-import { avf, resident } from './workerState.js';
+import { avf } from './workerState.js';
 
 export function dbfs(arr: Float32Array): [number, number] {
   if (arr.length === 0) return [-96.0, -96.0];
@@ -18,19 +18,23 @@ export function dbfs(arr: Float32Array): [number, number] {
 
 export function werCer(ref: string, hyp: string): { wer_pct: number; cer_pct: number } {
   const lev = (a: string[], b: string[]): number => {
-    const dp = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1));
-    for (let i = 0; i <= a.length; i++) dp[i][0] = i;
-    for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+    if (a.length < b.length) [a, b] = [b, a];
+    const dp = new Int32Array(b.length + 1);
+    for (let j = 0; j <= b.length; j++) dp[j] = j;
     for (let i = 1; i <= a.length; i++) {
+      let diagonal = dp[0];
+      dp[0] = i;
       for (let j = 1; j <= b.length; j++) {
-        dp[i][j] = Math.min(
-          dp[i - 1][j] + 1,
-          dp[i][j - 1] + 1,
-          dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        const above = dp[j];
+        dp[j] = Math.min(
+          above + 1,
+          dp[j - 1] + 1,
+          diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
         );
+        diagonal = above;
       }
     }
-    return dp[a.length][b.length];
+    return dp[b.length];
   };
   const norm = (s: string) =>
     s
@@ -43,7 +47,8 @@ export function werCer(ref: string, hyp: string): { wer_pct: number; cer_pct: nu
   const rw = rN ? rN.split(' ') : [];
   const hw = hN ? hN.split(' ') : [];
   const wer = rw.length ? (lev(rw, hw) / rw.length) * 100 : hw.length ? 100 : 0;
-  const cer = rN.length ? (lev([...rN], [...hN]) / rN.length) * 100 : hN.length ? 100 : 0;
+  const refChars = [...rN];
+  const cer = refChars.length ? (lev(refChars, [...hN]) / refChars.length) * 100 : hN.length ? 100 : 0;
   return { wer_pct: Math.round(wer * 100) / 100, cer_pct: Math.round(cer * 100) / 100 };
 }
 
@@ -83,10 +88,11 @@ export function applyAudioPipeline(
     denoiseInst?: any;
   },
 ): { pcm: Float32Array; applied: string[] } {
-  let pcm = new Float32Array(pcmIn);
+  let pcm = pcmIn;
   const applied: string[] = [];
 
   if ((opts.addNoiseLevel ?? 0) > 0) {
+    pcm = new Float32Array(pcmIn);
     let sumSq = 0;
     for (let i = 0; i < pcm.length; i++) sumSq += pcm[i] * pcm[i];
     const rms = Math.sqrt(sumSq / Math.max(1, pcm.length)) + 1e-6;
@@ -110,12 +116,14 @@ export function applyAudioPipeline(
     });
     try {
       const out = new Float32Array(pcm.length);
-      for (let off = 0; off < pcm.length; off += 160) {
-        const len = Math.min(160, pcm.length - off);
-        const chunk = new Float32Array(160);
-        chunk.set(pcm.subarray(off, off + len));
-        const proc = ap.processCapture(chunk);
-        out.set(proc.subarray(0, len), off);
+      let off = 0;
+      for (; off + 160 <= pcm.length; off += 160) {
+        out.set(ap.processCapture(pcm.subarray(off, off + 160)), off);
+      }
+      if (off < pcm.length) {
+        const tail = new Float32Array(160);
+        tail.set(pcm.subarray(off));
+        out.set(ap.processCapture(tail).subarray(0, pcm.length - off), off);
       }
       pcm = out;
     } finally {
@@ -126,8 +134,7 @@ export function applyAudioPipeline(
   }
 
   if (opts.useDenoiser && opts.denoiseInst) {
-    const out = opts.denoiseInst.denoiseOffline(pcm);
-    pcm = new Float32Array(out);
+    pcm = opts.denoiseInst.denoiseOffline(pcm);
     applied.push('gtcrn');
   }
 

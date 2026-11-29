@@ -26,7 +26,7 @@ let prevSysIdle = 0;
 let prevSysTotal = 0;
 
 function readProcessRssMb(): number {
-  return Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
+  return Math.round((process.memoryUsage.rss() / (1024 * 1024)) * 10) / 10;
 }
 
 function readProcessThreads(): number {
@@ -58,13 +58,13 @@ function readSystemMem(): { usedMb: number; totalMb: number } {
   return { usedMb: Math.max(0, totalMb - freeMb), totalMb };
 }
 
-function sampleCpuPct(): { procPct: number | null; procPctNorm: number | null; sysPct: number | null } {
+function sampleCpuPct(cpus: os.CpuInfo[]): { procPct: number | null; procPctNorm: number | null; sysPct: number | null } {
   const nowMs = performance.now();
   const cpuUsage = process.cpuUsage();
   const procUs = cpuUsage.user + cpuUsage.system;
   let procPct: number | null = null;
   let procPctNorm: number | null = null;
-  const cores = Math.max(1, os.cpus().length);
+  const cores = Math.max(1, cpus.length);
   if (prevWallMs > 0 && nowMs > prevWallMs) {
     const dtUs = (nowMs - prevWallMs) * 1000;
     const dProc = procUs - prevProcCpuUs;
@@ -77,7 +77,7 @@ function sampleCpuPct(): { procPct: number | null; procPctNorm: number | null; s
   let sysPct: number | null = null;
   let idle = 0;
   let total = 0;
-  for (const c of os.cpus()) {
+  for (const c of cpus) {
     idle += c.times.idle;
     total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
   }
@@ -157,7 +157,8 @@ export function memDelta(before: MemSnapshot, after: MemSnapshot): { ram_mb: num
 }
 
 export async function getSystemStats() {
-  const cpu = sampleCpuPct();
+  const cpus = os.cpus();
+  const cpu = sampleCpuPct(cpus);
   const sysMem = readSystemMem();
   const { gpus, procVramMb } = await queryGpus();
   return {
@@ -170,7 +171,7 @@ export async function getSystemStats() {
       vram_mb: procVramMb,
     },
     system: {
-      cpu_count: os.cpus().length,
+      cpu_count: cpus.length,
       cpu_pct: cpu.sysPct,
       ram_used_mb: sysMem.usedMb,
       ram_total_mb: sysMem.totalMb,

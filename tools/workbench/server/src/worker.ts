@@ -154,9 +154,11 @@ import { applyAudioPipeline, dbfs, trimChunkTail, werCer } from './workerAudio.j
 
 // Active duplex session state (if any) — delegates 100% of audio DSP, VAD, Pre-Roll, Denoiser & Streaming STT to core C++ avf_session
 let activeDuplex: {
+  wsId: string;
   sess: any;
   sttStreamMode: string;
 } | null = null;
+let duplexStart: { wsId: string } | null = null;
 
 async function handleCommand(cmd: string, p: any): Promise<any> {
   switch (cmd) {
@@ -287,7 +289,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           ttsInst.synthesizeStream(text, (chunk: Float32Array, rate: number) => {
             if (ttfaMs === null) ttfaMs = performance.now() - t0;
             sr = rate;
-            parts.push(new Float32Array(chunk));
+          parts.push(chunk);
             chunksCount += 1;
           });
           const total = parts.reduce((acc, a) => acc + a.length, 0);
@@ -369,7 +371,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           audio_ms: Math.round((trimmed.length / Math.max(1, rate)) * 10000) / 10,
           trimmed_ms: trimmedMs,
           elapsed_ms: Math.round((performance.now() - t0) * 10) / 10,
-        });
+        }, [trimmed.buffer as ArrayBuffer]);
       });
       const wallMs = performance.now() - t0;
       recordUse('tts', wallMs);
@@ -790,6 +792,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'duplex_start': {
+      const start = { wsId: p.wsId as string };
+      duplexStart = start;
       const tInit = performance.now();
       const cfg = (p && typeof p.config === 'object' && p.config) ? { ...p, ...p.config } : p;
       if (activeDuplex?.sess) {
@@ -805,6 +809,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
       const sttOnly = cfg.duplex_mode === 'stt_only';
       const tp = (!sttOnly && cfg.tts_model) ? await resolveModelPath('tts', String(cfg.tts_model || 'auto')) : null;
+      if (duplexStart !== start) throw new Error('Duplex start was cancelled');
       const isBalbal = isBalbalFile(sp);
       const reqStreamMode = String(cfg.stt_stream_mode || 'auto');
       const effectiveStreamMode = (reqStreamMode === 'none') ? 'auto' : reqStreamMode;
@@ -886,8 +891,14 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           });
         },
       });
-      sess.start();
-      activeDuplex = { sess, sttStreamMode: effectiveStreamMode };
+      try {
+        if (duplexStart !== start) throw new Error('Duplex start was cancelled');
+        sess.start();
+      } catch (error) {
+        sess.close();
+        throw error;
+      }
+      activeDuplex = { wsId: start.wsId, sess, sttStreamMode: effectiveStreamMode };
       return {
         started: true,
         init_ms: Math.round((performance.now() - tInit) * 100) / 100,
@@ -896,13 +907,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'duplex_pcm': {
-      if (!activeDuplex?.sess) return { ok: false };
+      if (!activeDuplex || activeDuplex.wsId !== p.wsId) return { ok: false };
       activeDuplex.sess.pushCapturePcm(p.pcm as Float32Array);
       return { ok: true };
     }
 
     case 'duplex_speak': {
+      const owner = activeDuplex;
+      if (!owner || owner.wsId !== p.wsId) return { ok: false };
       if (!resident.tts) await loadKind('tts', { model: p.tts_model || 'auto', language: p.language || 'tr' });
+      if (activeDuplex !== owner) return { ok: false };
       const ttsInst = resident.tts!.inst;
       ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
         parentPort?.postMessage({
@@ -912,18 +926,19 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           sample_rate: sr,
           chunk_index: idx,
           is_last: isLast,
-        });
+        }, [chunk.buffer as ArrayBuffer]);
       });
       return { ok: true };
     }
 
     case 'duplex_interrupt':
       resident.tts?.inst?.cancel?.();
-      activeDuplex?.sess?.interrupt?.();
+      if (activeDuplex && activeDuplex.wsId === p.wsId) activeDuplex.sess.interrupt();
       return { ok: true };
 
     case 'duplex_stop':
-      if (activeDuplex) {
+      if (duplexStart?.wsId === p.wsId) duplexStart = null;
+      if (activeDuplex && activeDuplex.wsId === p.wsId) {
         activeDuplex.sess?.close();
         activeDuplex = null;
       }
