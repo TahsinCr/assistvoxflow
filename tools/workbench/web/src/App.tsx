@@ -109,7 +109,7 @@ export default function App() {
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsRes, setTtsRes] = useState<any>(null);
   const [ttsChunksLog, setTtsChunksLog] = useState<
-    Array<{ index: number; elapsed_ms: number; audio_sec: number; chunk_wall_ms: number; chunk_rtf: number; trimmed_ms: number; buffered_ahead_sec: number; pace_mode: string }>
+    Array<{ index: number; arrived_ms: number; elapsed_ms: number; audio_sec: number; chunk_wall_ms: number; chunk_rtf: number; trimmed_ms: number; buffered_ahead_sec: number; adaptive_lead_sec?: number; pace_mode: string }>
   >([]);
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
 
@@ -746,6 +746,7 @@ export default function App() {
     ttsWsRef.current = ws;
 
     let lastMetaSr = 44100;
+    const streamStartedAt = performance.now();
     ws.binaryType = 'arraybuffer';
     ws.onerror = () => {
       if (ttsWsRef.current === ws) {
@@ -790,20 +791,23 @@ export default function App() {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'chunk_meta') {
             lastMetaSr = msg.sample_rate;
+            const arrivedMs = Math.round((performance.now() - streamStartedAt) * 10) / 10;
             setTtsChunksLog((prev) => [
               ...prev,
               {
                 index: msg.index,
+                arrived_ms: arrivedMs,
                 elapsed_ms: msg.elapsed_ms,
                 audio_sec: msg.audio_sec ?? 0,
                 chunk_wall_ms: msg.chunk_wall_ms ?? msg.elapsed_ms,
                 chunk_rtf: msg.chunk_rtf ?? 0,
                 trimmed_ms: msg.trimmed_ms ?? 0,
                 buffered_ahead_sec: msg.buffered_ahead_sec ?? 0,
+                adaptive_lead_sec: msg.adaptive_lead_sec,
                 pace_mode: msg.pace_mode ?? ttsPaceMode,
               },
             ]);
-            addLog(`TTS chunk #${msg.index} at ${msg.elapsed_ms} ms (${msg.audio_sec ?? '?'}s, RTF=${msg.chunk_rtf ?? '?'})`);
+            addLog(`TTS chunk #${msg.index} arrived=${arrivedMs} ms | synth=${msg.chunk_wall_ms ?? '?'} ms (${msg.audio_sec ?? '?'}s, RTF=${msg.chunk_rtf ?? '?'})`);
           } else if (msg.type === 'done') {
             setTtsRes(msg);
             const blob = player.getCombinedWavBlob();
@@ -1724,23 +1728,25 @@ export default function App() {
                         <tr style={{ color: 'var(--muted)', textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
                           <th style={{ padding: '4px 6px' }}>#</th>
                           <th style={{ padding: '4px 6px' }}>Arrived</th>
-                          <th style={{ padding: '4px 6px' }}>Audio</th>
                           <th style={{ padding: '4px 6px' }}>Synth Wall</th>
+                          <th style={{ padding: '4px 6px' }}>Audio</th>
                           <th style={{ padding: '4px 6px' }}>Chunk RTF</th>
                           <th style={{ padding: '4px 6px' }}>Tail Trim</th>
-                          <th style={{ padding: '4px 6px' }}>Buffer</th>
+                          <th style={{ padding: '4px 6px' }}>Buffer / Lead</th>
                         </tr>
                       </thead>
                       <tbody>
                         {ttsChunksLog.map((c) => (
                           <tr key={c.index} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                             <td style={{ padding: '4px 6px' }}>{c.index}</td>
-                            <td style={{ padding: '4px 6px' }}>{c.elapsed_ms} ms</td>
-                            <td style={{ padding: '4px 6px' }}>{c.audio_sec}s</td>
+                            <td style={{ padding: '4px 6px' }}>{c.arrived_ms} ms</td>
                             <td style={{ padding: '4px 6px' }}>{c.chunk_wall_ms} ms</td>
+                            <td style={{ padding: '4px 6px' }}>{c.audio_sec}s</td>
                             <td style={{ padding: '4px 6px' }}>{c.chunk_rtf}</td>
                             <td style={{ padding: '4px 6px' }}>{c.trimmed_ms} ms</td>
-                            <td style={{ padding: '4px 6px' }}>{c.buffered_ahead_sec}s</td>
+                            <td style={{ padding: '4px 6px' }}>
+                              {c.buffered_ahead_sec}s{c.adaptive_lead_sec !== undefined ? ` / ${c.adaptive_lead_sec}s` : ''}
+                            </td>
                           </tr>
                         ))}
                       </tbody>

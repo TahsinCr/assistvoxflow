@@ -2464,8 +2464,8 @@ public:
             config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 30;
         const std::string warm_text =
             (opts.language == "tr")
-                ? "Merhaba, bugün ses sentezi testi yapıyoruz. Akış önbelleğini ısıtıyoruz."
-                : "Hello, this is a quick streaming voice test. Warming up the flow cache.";
+                ? "Merhaba, bugün ses sentezi sistemimizin canlı akış önbelleğini ve uzun cümle performansını baştan sona test edip ısıtıyoruz. İkinci cümle ile akışı tamamlıyoruz."
+                : "Hello, today we are warming up the live streaming voice synthesis pipeline and testing a full realistic sentence for low latency. Completing the stream cache.";
         if (config.prewarm && opts.stream_chunk_tokens == 0) {
             opts.prewarm_text = warm_text;
         }
