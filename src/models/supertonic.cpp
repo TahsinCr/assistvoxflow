@@ -2418,7 +2418,9 @@ public:
         opts.stream_chunk_tolerance_pct =
             config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 20;
         if (config.prewarm) {
-            opts.prewarm_text = (opts.language == "tr") ? "Merhaba." : "Hello.";
+            opts.prewarm_text = (opts.language == "tr")
+                                    ? "Merhaba, bugün ses sentezi testi yapıyoruz."
+                                    : "Hello, this is a quick streaming voice test.";
         }
 
         engine_ = std::make_unique<tts_cpp::supertonic::Engine>(opts);
