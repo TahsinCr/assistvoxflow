@@ -155,7 +155,7 @@ export class LivePcmPlayer {
   public sampleRate = 44100;
 
   warmUp(sampleRate = 44100): void {
-    if (!this.ctx || this.ctx.sampleRate !== sampleRate) {
+    if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
       this.reset(sampleRate);
     } else if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -163,22 +163,28 @@ export class LivePcmPlayer {
   }
 
   reset(sampleRate = 44100): void {
-    this.stop();
-    this.sampleRate = sampleRate;
-    this.ctx = new AudioContext({ sampleRate });
+    this.stopSources();
+    if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
+      if (this.ctx && this.ctx.state !== 'closed') {
+        void this.ctx.close();
+      }
+      this.sampleRate = sampleRate;
+      this.ctx = new AudioContext({ sampleRate });
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.72;
+      this.analyser.connect(this.ctx.destination);
+    }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
-    this.analyser = this.ctx.createAnalyser();
-    this.analyser.fftSize = 256;
-    this.analyser.smoothingTimeConstant = 0.72;
-    this.analyser.connect(this.ctx.destination);
     this.nextTime = this.ctx.currentTime + 0.04;
     this.collected = [];
   }
 
   enqueue(samples: Float32Array, sampleRate: number): void {
-    if (!this.ctx || this.ctx.sampleRate !== sampleRate) {
+    if (!samples || samples.length === 0) return;
+    if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
       this.reset(sampleRate);
     }
     const ctx = this.ctx!;
@@ -212,7 +218,7 @@ export class LivePcmPlayer {
     return encodeWav16k(out, this.sampleRate);
   }
 
-  stop(): void {
+  private stopSources(): void {
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -222,10 +228,10 @@ export class LivePcmPlayer {
       }
     }
     this.activeSources.clear();
-    if (this.ctx) {
-      void this.ctx.close();
-      this.ctx = null;
-    }
-    this.nextTime = 0;
+    this.nextTime = this.ctx ? this.ctx.currentTime + 0.04 : 0;
+  }
+
+  stop(): void {
+    this.stopSources();
   }
 }
