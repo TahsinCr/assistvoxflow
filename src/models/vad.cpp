@@ -51,7 +51,6 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED,
                                          std::string("Failed to load Silero VAD model: ") + config->model_path);
     }
-    whisper_vad_reset_state(vctx);
     // Zero-initialize LSTM hidden/cell state buffer before streaming no-reset detection
     whisper_vad_reset_state(vctx);
 

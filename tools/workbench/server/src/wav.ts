@@ -2,6 +2,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
+
+function writeFloat32AsInt16LE(samples: Float32Array, buf: Buffer, byteOffset: number): void {
+  const n = samples.length;
+  if (IS_LITTLE_ENDIAN && (buf.byteOffset + byteOffset) % 2 === 0) {
+    const view = new Int16Array(buf.buffer, buf.byteOffset + byteOffset, n);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      view[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    }
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    buf.writeInt16LE(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), byteOffset + i * 2);
+  }
+}
+
 export function encodeWavInt16(samples: Float32Array, sampleRate: number, channels = 1): Buffer {
   const n = samples.length;
   const buf = Buffer.allocUnsafe(44 + n * 2);
@@ -18,10 +36,7 @@ export function encodeWavInt16(samples: Float32Array, sampleRate: number, channe
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36);
   buf.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    buf.writeInt16LE(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), 44 + i * 2);
-  }
+  writeFloat32AsInt16LE(samples, buf, 44);
   return buf;
 }
 
@@ -46,16 +61,20 @@ export async function withTempAudioFile<T>(
 
 export function float32ToPcm16Bytes(samples: Float32Array): Buffer {
   const buf = Buffer.allocUnsafe(samples.length * 2);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    buf.writeInt16LE(s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), i * 2);
-  }
+  writeFloat32AsInt16LE(samples, buf, 0);
   return buf;
 }
 
 export function pcm16BytesToFloat32(bytes: Buffer): Float32Array {
   const n = Math.floor(bytes.length / 2);
   const out = new Float32Array(n);
+  if (IS_LITTLE_ENDIAN && bytes.byteOffset % 2 === 0) {
+    const view = new Int16Array(bytes.buffer, bytes.byteOffset, n);
+    for (let i = 0; i < n; i++) {
+      out[i] = view[i] / 32768.0;
+    }
+    return out;
+  }
   for (let i = 0; i < n; i++) {
     out[i] = bytes.readInt16LE(i * 2) / 32768.0;
   }
