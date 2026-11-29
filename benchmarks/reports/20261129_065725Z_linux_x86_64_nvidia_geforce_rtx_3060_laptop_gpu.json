@@ -1,0 +1,192 @@
+{
+  "schema_version": 2,
+  "timestamp_utc": "2026-11-29T06:57:25.831163+00:00",
+  "config": {
+    "suites": [
+      "audio_proc",
+      "denoiser",
+      "tts",
+      "vad"
+    ],
+    "backends": [
+      "auto"
+    ],
+    "device_index": -1,
+    "threads": 0,
+    "warmup": 1,
+    "runs": 2
+  },
+  "hardware": {
+    "os": "Linux",
+    "os_release": "7.3.6-arch1-1",
+    "arch": "x86_64",
+    "python": "3.14.10",
+    "cpu_model": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "cpu_cores": 20,
+    "ram_mb": 15640,
+    "capabilities": {
+      "stt": true,
+      "tts": true,
+      "vad": true,
+      "gtcrn": true,
+      "aec3": true,
+      "agc2": true,
+      "audio_io": true,
+      "vulkan": true,
+      "cuda": false,
+      "metal": false
+    },
+    "compute_devices": [
+      {
+        "index": 0,
+        "type": "igpu",
+        "name": "Vulkan0",
+        "description": "Intel(R) Iris(R) Xe Graphics (ADL GT2)",
+        "vram_mb": 11730.2
+      },
+      {
+        "index": 1,
+        "type": "gpu",
+        "name": "Vulkan1",
+        "description": "NVIDIA GeForce RTX 3060 Laptop GPU",
+        "vram_mb": 6144.0
+      },
+      {
+        "index": 2,
+        "type": "cpu",
+        "name": "CPU",
+        "description": "12th Gen Intel(R) Core(TM) i7-12700H",
+        "vram_mb": 15640.3
+      }
+    ]
+  },
+  "results": {
+    "tts": [
+      {
+        "model": "supertonic-3-f16",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.883,
+        "cold_load_ms": 670.68,
+        "batch_latency_ms": {
+          "min": 60.01,
+          "mean": 60.3,
+          "p50": 60.3,
+          "p95": 60.57,
+          "max": 60.6
+        },
+        "batch_rtf": 0.0102,
+        "stream_ttfa_ms": {
+          "min": 68.34,
+          "mean": 69.23,
+          "p50": 69.23,
+          "p95": 70.03,
+          "max": 70.12
+        },
+        "stream_total_ms": {
+          "min": 70.53,
+          "mean": 71.35,
+          "p50": 71.35,
+          "p95": 72.09,
+          "max": 72.17
+        },
+        "stream_chunks": 1
+      },
+      {
+        "model": "supertonic-3-f32",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.876,
+        "cold_load_ms": 477.23,
+        "batch_latency_ms": {
+          "min": 48.05,
+          "mean": 48.09,
+          "p50": 48.09,
+          "p95": 48.13,
+          "max": 48.13
+        },
+        "batch_rtf": 0.0082,
+        "stream_ttfa_ms": {
+          "min": 65.49,
+          "mean": 65.8,
+          "p50": 65.8,
+          "p95": 66.08,
+          "max": 66.11
+        },
+        "stream_total_ms": {
+          "min": 67.74,
+          "mean": 68.0,
+          "p50": 68.0,
+          "p95": 68.23,
+          "max": 68.26
+        },
+        "stream_chunks": 1
+      },
+      {
+        "model": "supertonic-3-q8_0",
+        "backend_requested": "auto",
+        "backend_active": "Vulkan1 (NVIDIA GeForce RTX 3060 Laptop GPU)",
+        "language": "en",
+        "voice": "F1",
+        "steps": 5,
+        "sample_rate": 44100,
+        "audio_duration_s": 5.876,
+        "cold_load_ms": 520.61,
+        "batch_latency_ms": {
+          "min": 48.34,
+          "mean": 48.52,
+          "p50": 48.52,
+          "p95": 48.69,
+          "max": 48.71
+        },
+        "batch_rtf": 0.0083,
+        "stream_ttfa_ms": {
+          "min": 65.82,
+          "mean": 66.38,
+          "p50": 66.38,
+          "p95": 66.89,
+          "max": 66.94
+        },
+        "stream_total_ms": {
+          "min": 67.51,
+          "mean": 68.56,
+          "p50": 68.56,
+          "p95": 69.52,
+          "max": 69.62
+        },
+        "stream_chunks": 1
+      }
+    ],
+    "vad": {
+      "frames_per_run": 175,
+      "speech_frames": 141,
+      "mean_run_ms": 32.55,
+      "us_per_32ms_frame": 186.01
+    },
+    "denoiser": {
+      "model": "gtcrn",
+      "audio_duration_s": 5.603,
+      "latency_ms": {
+        "min": 315.45,
+        "mean": 317.43,
+        "p50": 317.43,
+        "p95": 319.21,
+        "max": 319.41
+      },
+      "rtf": 0.0567
+    },
+    "audio_processor": {
+      "frames_per_run": 560,
+      "mean_run_ms": 32.53,
+      "us_per_10ms_frame": 58.09
+    }
+  }
+}

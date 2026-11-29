@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""AssistVoxFlow configurable hardware & model benchmark suite (v2)."""
+from __future__ import annotations
+
+import argparse
+import difflib
+import importlib.util
+import json
+import os
+import platform
+import re
+import statistics
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+_PKG_SRC = ROOT / "bindings" / "python" / "src"
+_SPEC = importlib.util.spec_from_file_location(
+    "assistvoxflow", _PKG_SRC / "__init__.py", submodule_search_locations=[str(_PKG_SRC)]
+)
+assert _SPEC and _SPEC.loader
+avf = importlib.util.module_from_spec(_SPEC)
+sys.modules["assistvoxflow"] = avf
+_SPEC.loader.exec_module(avf)
+
+MODELS_DIR = ROOT / "data" / "models"
+AUDIO_DIR = ROOT / "data" / "audio"
+REPORTS_DIR = ROOT / "benchmarks" / "reports"
+
+EN_TEXT = "AssistVoxFlow is an offline real time voice runtime with hardware acceleration."
+TR_TEXT = "Merhaba, ben yerel sesli asistan altyapısı AssistVoxFlow. Bugün hava çok güzel."
+
+
+def normalize_text(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", text.lower(), flags=re.UNICODE)
+    return " ".join(cleaned.split())
+
+
+def similarity(ref: str, hyp: str) -> float:
+    return round(difflib.SequenceMatcher(None, normalize_text(ref), normalize_text(hyp)).ratio(), 4)
+
+
+def percentile(sorted_vals: list[float], p: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 2)
+    idx = (len(sorted_vals) - 1) * (p / 100.0)
+    lo = int(idx)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = idx - lo
+    return round(sorted_vals[lo] + frac * (sorted_vals[hi] - sorted_vals[lo]), 2)
+
+
+def summarize_latencies(samples_ms: list[float]) -> dict[str, float]:
+    s = sorted(samples_ms)
+    return {
+        "min": round(s[0], 2),
+        "mean": round(statistics.fmean(s), 2),
+        "p50": percentile(s, 50.0),
+        "p95": percentile(s, 95.0),
+        "max": round(s[-1], 2),
+    }
+
+
+def collect_hardware_info() -> dict:
+    cpu_model = platform.processor() or "unknown"
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name"):
+                cpu_model = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+
+    ram_mb = 0
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        psize = os.sysconf("SC_PAGE_SIZE")
+        ram_mb = int((pages * psize) // (1024 * 1024))
+    except (ValueError, OSError, AttributeError):
+        pass
+
+    caps = avf.capabilities()
+    devices = [
+        {
+            "index": d.index,
+            "type": d.type,
+            "name": d.name,
+            "description": d.description,
+            "vram_mb": round(d.total_memory_bytes / (1024 * 1024), 1),
+        }
+        for d in avf.list_devices()
+    ]
+    return {
+        "os": platform.system(),
+        "os_release": platform.release(),
+        "arch": platform.machine(),
+        "python": platform.python_version(),
+        "cpu_model": cpu_model,
+        "cpu_cores": os.cpu_count() or 1,
+        "ram_mb": ram_mb,
+        "capabilities": {
+            "stt": caps.stt_enabled,
+            "tts": caps.tts_enabled,
+            "vad": caps.vad_enabled,
+            "gtcrn": caps.gtcrn_enabled,
+            "aec3": caps.aec3_enabled,
+            "agc2": caps.agc2_enabled,
+            "audio_io": caps.audio_io_enabled,
+            "vulkan": caps.vulkan_enabled,
+            "cuda": caps.cuda_enabled,
+            "metal": caps.metal_enabled,
+        },
+        "compute_devices": devices,
+    }
+
+
+def resolve_model_candidates(kind: str, requested: list[str]) -> list[tuple[str, Path]]:
+    if requested and requested != ["auto"]:
+        out: list[tuple[str, Path]] = []
+        reg = avf.ModelRegistry()
+        for item in requested:
+            p = Path(item)
+            if p.is_file():
+                out.append((p.stem, p))
+                continue
+            direct = MODELS_DIR / item
+            if direct.is_file():
+                out.append((direct.stem, direct))
+                continue
+            try:
+                spec = reg.resolve(kind, item)
+                out.append((spec.stem if hasattr(spec, "stem") else Path(spec).stem, Path(spec)))
+            except Exception as exc:
+                print(f"[WARN] Could not resolve {kind} model '{item}': {exc}", file=sys.stderr)
+        return out
+
+    if kind == "tts":
+        candidates = sorted(MODELS_DIR.glob("supertonic-*.gguf"))
+        return [(p.stem, p) for p in candidates if p.is_file()]
+    if kind == "stt":
+        candidates = sorted(list(MODELS_DIR.glob("ggml-*.bin")) + list(MODELS_DIR.glob("balbal-*.gguf")))
+        # Skip Silero VAD .bin files
+        return [(p.stem, p) for p in candidates if p.is_file() and "silero" not in p.name.lower()]
+    return []
+
+
+def ensure_test_audio_16k(custom_wav: str | None) -> tuple[np.ndarray, np.ndarray]:
+    if custom_wav:
+        wav = avf.load_audio(custom_wav, sample_rate=16000, channels=1).samples
+        return wav, wav
+    en_wav = AUDIO_DIR / "bench_en_16k.wav"
+    tr_wav = AUDIO_DIR / "bench_tr_16k.wav"
+    if en_wav.is_file() and tr_wav.is_file():
+        return (
+            avf.load_audio(en_wav, sample_rate=16000, channels=1).samples,
+            avf.load_audio(tr_wav, sample_rate=16000, channels=1).samples,
+        )
+    # Synthesize fallback reference audio using Supertonic if available
+    tts_cands = resolve_model_candidates("tts", ["auto"])
+    if tts_cands:
+        _, mpath = tts_cands[0]
+        with avf.TTS(model=str(mpath), language="en", voice="F1", steps=5, prewarm=False) as tts:
+            res_en = tts.synthesize(EN_TEXT)
+        with avf.TTS(model=str(mpath), language="tr", voice="F1", steps=5, prewarm=False) as tts_tr:
+            res_tr = tts_tr.synthesize(TR_TEXT)
+        with avf.Resampler(res_en.sample_rate, 16000, 1, 1, quality="sinc") as rs:
+            pcm_en = rs.process(res_en.samples)
+            pcm_tr = rs.process(res_tr.samples)
+        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        avf.save_wav(en_wav, pcm_en, 16000, 1)
+        avf.save_wav(tr_wav, pcm_tr, 16000, 1)
+        return pcm_en, pcm_tr
+    # Deterministic speech-like sine fallback
+    t = np.linspace(0.0, 2.0, 32000, endpoint=False, dtype=np.float32)
+    sine = (0.25 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    return sine, sine
+
+
+def bench_tts(args: argparse.Namespace) -> list[dict]:
+    models = resolve_model_candidates("tts", args.tts_models)
+    results: list[dict] = []
+    for label, mpath in models:
+        for backend in args.backends:
+            t0 = time.perf_counter()
+            with avf.TTS(
+                model=str(mpath),
+                voice=args.tts_voice,
+                language=args.tts_lang,
+                steps=args.tts_steps,
+                speed=args.tts_speed,
+                backend=backend,
+                device_index=args.device_index,
+                threads=args.threads,
+                stream_chunk_tokens=args.tts_stream_chunk_tokens,
+                prewarm=args.tts_prewarm,
+            ) as tts:
+                cold_load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                active_be = tts.active_backend
+
+                for _ in range(args.warmup):
+                    _ = tts.synthesize(EN_TEXT)
+
+                batch_ms: list[float] = []
+                audio_dur_s = 0.0
+                sample_rate = 44100
+                for _ in range(args.runs):
+                    t1 = time.perf_counter()
+                    res = tts.synthesize(EN_TEXT)
+                    batch_ms.append((time.perf_counter() - t1) * 1000.0)
+                    audio_dur_s = res.duration_s
+                    sample_rate = res.sample_rate
+
+                ttfa_ms_list: list[float] = []
+                stream_total_ms_list: list[float] = []
+                stream_chunks = 0
+                for _ in range(args.runs):
+                    ts0 = time.perf_counter()
+                    ttfa = None
+                    cnt = 0
+                    for _chunk in tts.stream(EN_TEXT):
+                        if ttfa is None:
+                            ttfa = (time.perf_counter() - ts0) * 1000.0
+                        cnt += 1
+                    stream_total_ms_list.append((time.perf_counter() - ts0) * 1000.0)
+                    if ttfa is not None:
+                        ttfa_ms_list.append(ttfa)
+                    stream_chunks = cnt
+
+                batch_stats = summarize_latencies(batch_ms)
+                rtf = round((batch_stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
+                entry = {
+                    "model": label,
+                    "backend_requested": backend,
+                    "backend_active": active_be,
+                    "language": args.tts_lang,
+                    "voice": args.tts_voice,
+                    "steps": args.tts_steps,
+                    "sample_rate": sample_rate,
+                    "audio_duration_s": round(audio_dur_s, 3),
+                    "cold_load_ms": cold_load_ms,
+                    "batch_latency_ms": batch_stats,
+                    "batch_rtf": rtf,
+                    "stream_ttfa_ms": summarize_latencies(ttfa_ms_list) if ttfa_ms_list else None,
+                    "stream_total_ms": summarize_latencies(stream_total_ms_list),
+                    "stream_chunks": stream_chunks,
+                }
+                results.append(entry)
+                print(
+                    f"[TTS] {label} | {active_be} | mean={batch_stats['mean']} ms "
+                    f"(p95={batch_stats['p95']} ms, rtf={rtf}x) | ttfa={entry['stream_ttfa_ms']['mean'] if entry['stream_ttfa_ms'] else 'n/a'} ms",
+                    flush=True,
+                )
+    return results
+
+
+def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) -> list[dict]:
+    models = resolve_model_candidates("stt", args.stt_models)
+    results: list[dict] = []
+    for label, mpath in models:
+        is_balbal = mpath.name.startswith("balbal-") and mpath.suffix == ".gguf"
+        lang = args.stt_lang if args.stt_lang != "auto" else ("tr" if is_balbal else "en")
+        pcm = pcm_tr if lang == "tr" else pcm_en
+        ref = TR_TEXT if lang == "tr" else EN_TEXT
+        audio_dur_s = float(pcm.size) / 16000.0
+        whisper_opts = avf.WhisperOptions(flash_attn=args.stt_flash_attn, beam_size=args.stt_beam_size) if not is_balbal else None
+
+        for backend in args.backends:
+            t0 = time.perf_counter()
+            with avf.STT(
+                model=str(mpath),
+                language=lang,
+                backend=backend,
+                device_index=args.device_index,
+                threads=args.threads,
+                temperature=args.stt_temperature,
+                whisper=whisper_opts,
+            ) as stt:
+                cold_load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                active_be = stt.active_backend
+                eng_name = stt.engine_name
+
+                for _ in range(args.warmup):
+                    _ = stt.transcribe(pcm)
+
+                lat_ms: list[float] = []
+                last_text = ""
+                for _ in range(args.runs):
+                    t1 = time.perf_counter()
+                    res = stt.transcribe(pcm)
+                    lat_ms.append((time.perf_counter() - t1) * 1000.0)
+                    last_text = res.text
+
+                stats = summarize_latencies(lat_ms)
+                rtf = round((stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
+                sim = similarity(ref, last_text)
+                entry = {
+                    "model": label,
+                    "engine": eng_name,
+                    "backend_requested": backend,
+                    "backend_active": active_be,
+                    "language": lang,
+                    "audio_duration_s": round(audio_dur_s, 3),
+                    "cold_load_ms": cold_load_ms,
+                    "latency_ms": stats,
+                    "rtf": rtf,
+                    "similarity": sim,
+                    "text": last_text,
+                }
+                results.append(entry)
+                print(
+                    f"[STT] {label} ({eng_name}) | {active_be} | mean={stats['mean']} ms "
+                    f"(p95={stats['p95']} ms, rtf={rtf}x) | sim={sim}",
+                    flush=True,
+                )
+    return results
+
+
+def bench_vad(args: argparse.Namespace, pcm: np.ndarray) -> dict:
+    with avf.VAD(threshold=args.vad_threshold, threads=max(1, args.threads or 2)) as vad:
+        n_frames = pcm.size // 512
+        t0 = time.perf_counter()
+        speech_frames = 0
+        for _ in range(args.runs):
+            vad.reset()
+            speech_frames = 0
+            for i in range(n_frames):
+                if vad.detect(pcm[i * 512 : (i + 1) * 512]):
+                    speech_frames += 1
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        ms_per_run = round(total_ms / args.runs, 2)
+        us_per_frame = round((total_ms * 1000.0) / max(1, n_frames * args.runs), 2)
+        out = {
+            "frames_per_run": n_frames,
+            "speech_frames": speech_frames,
+            "mean_run_ms": ms_per_run,
+            "us_per_32ms_frame": us_per_frame,
+        }
+        print(f"[VAD] {n_frames} frames/run | mean={ms_per_run} ms | {us_per_frame} us/frame", flush=True)
+        return out
+
+
+def bench_denoiser(args: argparse.Namespace, pcm: np.ndarray) -> dict | None:
+    try:
+        with avf.Denoiser(threads=max(1, args.threads or 1)) as den:
+            lat_ms: list[float] = []
+            for _ in range(args.runs):
+                t0 = time.perf_counter()
+                _ = den.denoise_offline(pcm)
+                lat_ms.append((time.perf_counter() - t0) * 1000.0)
+            stats = summarize_latencies(lat_ms)
+            audio_dur_s = float(pcm.size) / 16000.0
+            rtf = round((stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
+            print(f"[Denoiser] GTCRN | mean={stats['mean']} ms (rtf={rtf}x)", flush=True)
+            return {"model": "gtcrn", "audio_duration_s": round(audio_dur_s, 3), "latency_ms": stats, "rtf": rtf}
+    except Exception as exc:
+        print(f"[Denoiser] Skipped: {exc}", flush=True)
+        return None
+
+
+def bench_audio_processor(args: argparse.Namespace, pcm: np.ndarray) -> dict:
+    with avf.AudioProcessor(sample_rate=16000, channels=1, aec3=True, agc2=True) as ap:
+        n_frames = pcm.size // 160
+        t0 = time.perf_counter()
+        for _ in range(args.runs):
+            ap.reset()
+            for i in range(n_frames):
+                frame = pcm[i * 160 : (i + 1) * 160]
+                ap.analyze_render(frame)
+                _ = ap.process_capture(frame)
+        total_ms = (time.perf_counter() - t0) * 1000.0
+        ms_per_run = round(total_ms / args.runs, 2)
+        us_per_frame = round((total_ms * 1000.0) / max(1, n_frames * args.runs), 2)
+        print(f"[AudioProcessor] AEC3+AGC2 {n_frames} frames/run | mean={ms_per_run} ms | {us_per_frame} us/10ms_frame", flush=True)
+        return {"frames_per_run": n_frames, "mean_run_ms": ms_per_run, "us_per_10ms_frame": us_per_frame}
+
+
+def bench_session(args: argparse.Namespace, pcm: np.ndarray) -> list[dict]:
+    results: list[dict] = []
+    for backend in args.backends:
+        t0 = time.perf_counter()
+        with avf.VoiceSession(
+            stt_model="auto",
+            tts_model=None,
+            vad_model="auto",
+            backend=backend,
+            device_index=args.device_index,
+            audio_io=False,
+            aec3=False,
+            agc2=False,
+            end_silence_ms=250,
+        ) as sess:
+            cold_load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            utts: list[str] = []
+            sess.on_utterance(lambda r: utts.append(r.text))
+            t1 = time.perf_counter()
+            for off in range(0, pcm.size, 160):
+                chunk = pcm[off : off + 160]
+                if chunk.size == 160:
+                    sess.push_capture_pcm(chunk)
+                time.sleep(0.002)
+            sess.push_capture_pcm(np.zeros(9600, dtype=np.float32))
+            deadline = time.time() + 10.0
+            while not utts and time.time() < deadline:
+                time.sleep(0.05)
+            e2e_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+            results.append({
+                "backend": backend,
+                "cold_load_ms": cold_load_ms,
+                "utterance_e2e_ms": e2e_ms,
+                "transcribed": utts[0] if utts else "",
+                "passed": bool(utts),
+            })
+            print(f"[Session] {backend} | load={cold_load_ms} ms | utt={e2e_ms} ms | text={utts[0] if utts else 'NONE'}", flush=True)
+    return results
+
+
+def compare_with_previous(current: dict, prev_path: Path) -> None:
+    if not prev_path.is_file():
+        print(f"[Compare] File not found: {prev_path}", file=sys.stderr)
+        return
+    prev = json.loads(prev_path.read_text(encoding="utf-8"))
+    print(f"\n=== Comparison vs {prev_path.name} (schema v{prev.get('schema_version', 1)}) ===", flush=True)
+    prev_tts = prev.get("tts") or prev.get("results", {}).get("tts") or []
+    for cur in current["results"].get("tts", []):
+        match = next((p for p in prev_tts if cur["model"] in str(p.get("model", ""))), None)
+        if match:
+            old_ms = match.get("batch_ms") or match.get("batch_latency_ms", {}).get("mean")
+            new_ms = cur["batch_latency_ms"]["mean"]
+            if old_ms:
+                delta_pct = round(((new_ms - old_ms) / old_ms) * 100.0, 1)
+                print(f"  TTS {cur['model']}: {old_ms} ms -> {new_ms} ms ({delta_pct:+.1f}%)", flush=True)
+    prev_stt = prev.get("stt") or prev.get("results", {}).get("stt") or []
+    for cur in current["results"].get("stt", []):
+        match = next((p for p in prev_stt if cur["model"] in str(p.get("model", ""))), None)
+        if match:
+            old_ms = match.get("ms") or match.get("latency_ms", {}).get("mean")
+            new_ms = cur["latency_ms"]["mean"]
+            if old_ms:
+                delta_pct = round(((new_ms - old_ms) / old_ms) * 100.0, 1)
+                print(f"  STT {cur['model']}: {old_ms} ms -> {new_ms} ms ({delta_pct:+.1f}%)", flush=True)
+
+
+def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hw = report["hardware"]
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%SZ")
+    devs = hw["compute_devices"]
+    picked = (
+        next((d for d in devs if d["type"] in ("gpu", "npu")), None)
+        or next((d for d in devs if d["type"] == "igpu"), None)
+        or (devs[0] if devs else None)
+    )
+    primary_dev = (picked.get("description") or picked["name"]) if picked else hw["cpu_model"]
+    slug = re.sub(r"[^a-z0-9]+", "_", f"{hw['os']}_{hw['arch']}_{primary_dev}".lower()).strip("_")
+    stem = f"{ts}_{slug}"
+    json_path = out_dir / f"{stem}.json"
+    md_path = out_dir / f"{stem}.md"
+    json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    md = [
+        f"# AssistVoxFlow Benchmark Report ({report['timestamp_utc']})",
+        "",
+        f"- **Schema:** v{report['schema_version']}",
+        f"- **OS / Arch:** `{hw['os']} {hw['os_release']} ({hw['arch']})`",
+        f"- **CPU / RAM:** `{hw['cpu_model']}` ({hw['cpu_cores']} cores), `{hw['ram_mb']} MB`",
+        f"- **Config:** `backends={report['config']['backends']}`, `warmup={report['config']['warmup']}`, `runs={report['config']['runs']}`",
+        "",
+    ]
+    if report["results"].get("tts"):
+        md += ["## TTS", "| Model | Backend | Load (ms) | Mean (ms) | p95 (ms) | RTF | Stream TTFA (ms) |", "|---|---|---:|---:|---:|---:|---:|"]
+        for r in report["results"]["tts"]:
+            ttfa = r["stream_ttfa_ms"]["mean"] if r["stream_ttfa_ms"] else "—"
+            md.append(f"| `{r['model']}` | `{r['backend_active']}` | {r['cold_load_ms']} | {r['batch_latency_ms']['mean']} | {r['batch_latency_ms']['p95']} | {r['batch_rtf']}x | {ttfa} |")
+        md.append("")
+    if report["results"].get("stt"):
+        md += ["## STT", "| Model | Engine | Backend | Load (ms) | Mean (ms) | p95 (ms) | RTF | Similarity |", "|---|---|---|---:|---:|---:|---:|---:|"]
+        for r in report["results"]["stt"]:
+            md.append(f"| `{r['model']}` | `{r['engine']}` | `{r['backend_active']}` | {r['cold_load_ms']} | {r['latency_ms']['mean']} | {r['latency_ms']['p95']} | {r['rtf']}x | {r['similarity']} |")
+        md.append("")
+    if report["results"].get("vad") or report["results"].get("denoiser") or report["results"].get("audio_processor"):
+        md += ["## Audio Pipeline (VAD / Denoiser / WebRTC AP)", "| Component | Metric | Value |", "|---|---|---|"]
+        if v := report["results"].get("vad"):
+            md.append(f"| Silero VAD | us / 32ms frame | {v['us_per_32ms_frame']} us ({v['mean_run_ms']} ms/run) |")
+        if d := report["results"].get("denoiser"):
+            md.append(f"| GTCRN Denoiser | Mean / RTF | {d['latency_ms']['mean']} ms ({d['rtf']}x) |")
+        if a := report["results"].get("audio_processor"):
+            md.append(f"| WebRTC AEC3+AGC2 | us / 10ms frame | {a['us_per_10ms_frame']} us ({a['mean_run_ms']} ms/run) |")
+        md.append("")
+    if report["results"].get("session"):
+        md += ["## VoiceSession", "| Backend | Load (ms) | Utterance E2E (ms) | Passed |", "|---|---:|---:|---|"]
+        for s in report["results"]["session"]:
+            md.append(f"| `{s['backend']}` | {s['cold_load_ms']} | {s['utterance_e2e_ms']} | {s['passed']} |")
+        md.append("")
+    md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    return json_path, md_path
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="AssistVoxFlow Configurable Benchmark Suite (v2)")
+    p.add_argument("--suite", default="all", help="Comma-separated suites: all,tts,stt,vad,denoiser,audio_proc,session")
+    p.add_argument("--backends", default="auto", help="Comma-separated backends to test: auto,gpu,cpu,vulkan")
+    p.add_argument("--device-index", type=int, default=-1, help="Compute device index (-1 = auto)")
+    p.add_argument("--threads", type=int, default=0, help="CPU threads (0 = auto)")
+    p.add_argument("--warmup", type=int, default=1, help="Warmup iterations per model")
+    p.add_argument("--runs", type=int, default=3, help="Measured iterations per model")
+
+    p.add_argument("--tts-models", default="auto", help="Comma-separated TTS models/paths (default: all local supertonic)")
+    p.add_argument("--tts-voice", default="F1")
+    p.add_argument("--tts-lang", default="en")
+    p.add_argument("--tts-steps", type=int, default=5)
+    p.add_argument("--tts-speed", type=float, default=1.0)
+    p.add_argument("--tts-stream-chunk-tokens", type=int, default=80)
+    p.add_argument("--no-tts-prewarm", dest="tts_prewarm", action="store_false", default=True)
+
+    p.add_argument("--stt-models", default="auto", help="Comma-separated STT models/paths (default: all local Whisper/Balbal)")
+    p.add_argument("--stt-lang", default="auto")
+    p.add_argument("--stt-beam-size", type=int, default=0)
+    p.add_argument("--stt-temperature", type=float, default=0.0)
+    p.add_argument("--no-stt-flash-attn", dest="stt_flash_attn", action="store_false", default=True)
+
+    p.add_argument("--vad-threshold", type=float, default=0.5)
+    p.add_argument("--audio-file", default=None, help="Optional 16 kHz WAV input for STT/VAD/Denoiser/AudioProcessor")
+    p.add_argument("--out-dir", default=str(REPORTS_DIR))
+    p.add_argument("--no-save", action="store_true", help="Print results without saving JSON/MD report")
+    p.add_argument("--compare", default=None, help="Path to a previous JSON report to compare against")
+    return p.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    args.backends = [b.strip() for b in args.backends.split(",") if b.strip()]
+    args.tts_models = [m.strip() for m in args.tts_models.split(",") if m.strip()]
+    args.stt_models = [m.strip() for m in args.stt_models.split(",") if m.strip()]
+    suites = {s.strip().lower() for s in args.suite.split(",") if s.strip()}
+    if "all" in suites:
+        suites = {"tts", "stt", "vad", "denoiser", "audio_proc", "session"}
+
+    os.environ.setdefault("ASSISTVOXFLOW_CACHE", str(MODELS_DIR))
+    hw = collect_hardware_info()
+    print(f"[Hardware] {hw['cpu_model']} | RAM={hw['ram_mb']} MB | devices={[d['name'] for d in hw['compute_devices']]}", flush=True)
+
+    pcm_en, pcm_tr = ensure_test_audio_16k(args.audio_file)
+    results: dict = {}
+
+    if "tts" in suites:
+        results["tts"] = bench_tts(args)
+    if "stt" in suites:
+        results["stt"] = bench_stt(args, pcm_en, pcm_tr)
+    if "vad" in suites:
+        results["vad"] = bench_vad(args, pcm_en)
+    if "denoiser" in suites:
+        results["denoiser"] = bench_denoiser(args, pcm_en)
+    if "audio_proc" in suites:
+        results["audio_processor"] = bench_audio_processor(args, pcm_en)
+    if "session" in suites:
+        results["session"] = bench_session(args, pcm_en)
+
+    report = {
+        "schema_version": 2,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "config": {
+            "suites": sorted(suites),
+            "backends": args.backends,
+            "device_index": args.device_index,
+            "threads": args.threads,
+            "warmup": args.warmup,
+            "runs": args.runs,
+        },
+        "hardware": hw,
+        "results": results,
+    }
+
+    if args.compare:
+        compare_with_previous(report, Path(args.compare))
+
+    if not args.no_save:
+        json_path, md_path = write_reports(report, Path(args.out_dir))
+        print(f"[Report] JSON: {json_path}\n[Report] MD  : {md_path}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
