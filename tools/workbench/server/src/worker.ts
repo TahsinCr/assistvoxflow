@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
+
+const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
 import {
   avf,
   closeInst,
@@ -202,6 +204,10 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       let totalSamples = 0;
       let count = 0;
       ttsInst.synthesizeStream(text, (rawChunk: Float32Array, rate: number, idx: number, isLast: boolean) => {
+        if (ttsCancelView && Atomics.load(ttsCancelView, 0) !== 0) {
+          ttsInst.cancel?.();
+          return;
+        }
         if (firstMs === null) firstMs = performance.now() - t0;
         sr = rate;
         const [trimmed, trimmedMs] = trimChunkTail(rawChunk, rate, trimDb, 40);
