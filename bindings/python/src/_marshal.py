@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Sequence
-from typing import Any, Self
+from typing import Any, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 Float32Array = NDArray[np.float32]
 _C_FLOAT_PTR = ctypes.POINTER(ctypes.c_float)
+_NativeHandleT = TypeVar("_NativeHandleT", bound="NativeHandle")
 
 BACKEND_MAP: dict[str, int] = {
     "auto": 0,
@@ -108,7 +109,7 @@ class NativeHandle:
     def __del__(self) -> None:
         self.close()
 
-    def __enter__(self) -> Self:
+    def __enter__(self: _NativeHandleT) -> _NativeHandleT:
         return self
 
     def __exit__(self, *_: object) -> None:
