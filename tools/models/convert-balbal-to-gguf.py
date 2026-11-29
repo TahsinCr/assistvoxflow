@@ -59,23 +59,28 @@ def convert_balbal_to_gguf(model_dir: Path, out_path: Path, ftype: str = "q8_0")
 
     tensors: dict[str, np.ndarray] = {}
 
-    # 1. Dequantize all MatMulInteger INT8 weights -> FP32 [out_features, in_features]
+    # 1. Extract linear weights from MatMulInteger (INT8) or MatMul (FP32) -> [out_features, in_features]
     used_quant_inits: set[str] = set()
     for node in model.graph.node:
-        if node.op_type != "MatMulInteger":
+        if node.op_type == "MatMulInteger":
+            w_name = node.input[1]
+            zp_name = node.input[3] if len(node.input) > 3 else ""
+            scale_name = w_name.replace("_quantized", "_scale")
+            w_arr = inits[w_name].astype(np.float32)
+            zp_arr = inits[zp_name].astype(np.float32) if zp_name in inits else np.float32(0.0)
+            sc_arr = inits[scale_name].astype(np.float32)
+            deq = (w_arr - zp_arr) * sc_arr
+            used_quant_inits.update({w_name, zp_name, scale_name})
+        elif node.op_type == "MatMul" and len(node.input) >= 2 and node.input[1] in inits:
+            w_name = node.input[1]
+            deq = inits[w_name].astype(np.float32)
+            used_quant_inits.add(w_name)
+        else:
             continue
-        w_name = node.input[1]
-        zp_name = node.input[3] if len(node.input) > 3 else ""
-        scale_name = w_name.replace("_quantized", "_scale")
-        w_arr = inits[w_name].astype(np.float32)
-        zp_arr = inits[zp_name].astype(np.float32) if zp_name in inits else np.float32(0.0)
-        sc_arr = inits[scale_name].astype(np.float32)
-        deq = (w_arr - zp_arr) * sc_arr
         if deq.ndim == 2:
             deq = np.ascontiguousarray(deq.T, dtype=np.float32)
         canonical = _node_to_weight_name(node.name)
         tensors[canonical] = deq
-        used_quant_inits.update({w_name, zp_name, scale_name})
 
     # 2. Extract Conv folded weights/biases (depthwise_conv), PKM keys, per-pass query_norm inv_std, and inv_temp
     const_nodes = {n.output[0]: numpy_helper.to_array(n.attribute[0].t) for n in model.graph.node if n.op_type == "Constant" and n.attribute}
@@ -169,17 +174,23 @@ def convert_balbal_to_gguf(model_dir: Path, out_path: Path, ftype: str = "q8_0")
 
     for name in sorted(tensors.keys()):
         arr = tensors[name]
-        # Quantize 2D linear / embedding / PKM value weights when aligned to 32 (for q8_0)
-        can_quant = (
+        # Quantize 2D linear / embedding / PKM value weights; in q8_0 mode fall back to F16 when last dim % 32 != 0
+        is_2d_weight = (
             arr.ndim == 2
             and name.endswith(".weight")
             and arr.shape[-1] >= 64
-            and (q_type != gguf.GGMLQuantizationType.Q8_0 or arr.shape[-1] % 32 == 0)
             and not name.startswith("frontend.")
         )
-        if can_quant and q_type != gguf.GGMLQuantizationType.F32:
-            qdata = gguf.quants.quantize(arr, q_type)
-            writer.add_tensor(name, qdata, raw_dtype=q_type)
+        if is_2d_weight and q_type == gguf.GGMLQuantizationType.Q8_0:
+            if arr.shape[-1] % 32 == 0:
+                qdata = gguf.quants.quantize(arr, gguf.GGMLQuantizationType.Q8_0)
+                writer.add_tensor(name, qdata, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+            else:
+                qdata = gguf.quants.quantize(arr, gguf.GGMLQuantizationType.F16)
+                writer.add_tensor(name, qdata, raw_dtype=gguf.GGMLQuantizationType.F16)
+        elif is_2d_weight and q_type == gguf.GGMLQuantizationType.F16:
+            qdata = gguf.quants.quantize(arr, gguf.GGMLQuantizationType.F16)
+            writer.add_tensor(name, qdata, raw_dtype=gguf.GGMLQuantizationType.F16)
         else:
             writer.add_tensor(name, np.ascontiguousarray(arr, dtype=np.float32), raw_dtype=gguf.GGMLQuantizationType.F32)
 
