@@ -9,7 +9,13 @@
     ".": {
       "types": "./src/index.d.ts",
       "import": "./src/index.mjs"
-    }
+    },
+    "./runtime": "./src/runtime.mjs",
+    "./models": "./src/models.mjs",
+    "./audio": "./src/audio.mjs",
+    "./stt": "./src/stt.mjs",
+    "./tts": "./src/tts.mjs",
+    "./session": "./src/session.mjs"
   },
   "engines": {
     "node": ">=18.0.0"

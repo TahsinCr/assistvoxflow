@@ -38,9 +38,9 @@ def _find_library() -> str:
     here = Path(__file__).resolve()
     search_dirs = [
         here.parent,
-        here.parents[4] / "build",
-        here.parents[4] / "build" / "Release",
-        here.parents[4] / "install" / "lib",
+        here.parents[3] / "build",
+        here.parents[3] / "build" / "Release",
+        here.parents[3] / "install" / "lib",
         Path("/usr/local/lib"),
         Path("/usr/lib"),
     ]

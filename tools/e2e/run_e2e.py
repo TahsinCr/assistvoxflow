@@ -36,9 +36,15 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "bindings" / "python" / "src"))
-
-import assistvoxflow as avf  # noqa: E402
+_PKG_SRC = ROOT / "bindings" / "python" / "src"
+import importlib.util as _ilu  # noqa: E402
+_SPEC = _ilu.spec_from_file_location(
+    "assistvoxflow", _PKG_SRC / "__init__.py", submodule_search_locations=[str(_PKG_SRC)]
+)
+assert _SPEC and _SPEC.loader
+avf = _ilu.module_from_spec(_SPEC)
+sys.modules["assistvoxflow"] = avf
+_SPEC.loader.exec_module(avf)
 
 MODELS_DIR = ROOT / "data" / "models"
 AUDIO_DIR = ROOT / "data" / "audio"
