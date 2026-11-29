@@ -555,9 +555,10 @@ export default function App() {
       setIsSpeaking(false);
       if (sttMode === 'live_mic') {
         micRef.current?.stop();
-        wsRef.current?.send(JSON.stringify({ cmd: 'stop' }));
-        wsRef.current?.close();
+        const ws = wsRef.current;
         wsRef.current = null;
+        if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: 'stop' }));
+        ws?.close();
         addLog('Live STT mic stream stopped', 'warn');
       } else {
         const pcm = micRef.current?.stop() ?? new Float32Array(0);
@@ -636,18 +637,36 @@ export default function App() {
           addLog(`Live STT error: ${msg.detail || 'unknown'}`, 'err');
         }
       };
-      const mic = new BrowserMicStream();
+      const mic = new BrowserMicStream(false);
       micRef.current = mic;
-      await mic.start((chunk, rms) => {
-        setMicRms(rms);
-        if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
-      }, selectedMicId || undefined);
+      try {
+        await mic.start((chunk, rms) => {
+          setMicRms(rms);
+          if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
+        }, selectedMicId || undefined);
+      } catch (error) {
+        mic.stop();
+        if (wsRef.current === ws) wsRef.current = null;
+        ws.close();
+        addLog(`Microphone error: ${String(error)}`, 'err');
+        return;
+      }
+      if (wsRef.current !== ws || ws.readyState >= WebSocket.CLOSING) {
+        mic.stop();
+        return;
+      }
       setSttRecording(true);
       addLog('Live STT mic streaming started...');
     } else {
       const mic = new BrowserMicStream();
       micRef.current = mic;
-      await mic.start((_c, rms) => setMicRms(rms), selectedMicId || undefined);
+      try {
+        await mic.start((_c, rms) => setMicRms(rms), selectedMicId || undefined);
+      } catch (error) {
+        mic.stop();
+        addLog(`Microphone error: ${String(error)}`, 'err');
+        return;
+      }
       setSttRecording(true);
       addLog('Recording normal mic sample...');
     }
@@ -946,7 +965,7 @@ export default function App() {
   // --- Duplex & Barge-in ---
   const startDuplex = async () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const player = new LivePcmPlayer();
+    const player = new LivePcmPlayer(false);
     player.warmUp(44100);
     livePlayerRef.current = player;
     let lastDuplexSr = 44100;
@@ -1009,12 +1028,24 @@ export default function App() {
         },
       }));
       if (audioSource === 'browser') {
-        const mic = new BrowserMicStream();
+        const mic = new BrowserMicStream(false);
         micRef.current = mic;
-        await mic.start((chunk, rms) => {
-          setMicRms(rms);
-          if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
-        }, selectedMicId || undefined);
+        try {
+          await mic.start((chunk, rms) => {
+            setMicRms(rms);
+            if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
+          }, selectedMicId || undefined);
+        } catch (error) {
+          mic.stop();
+          if (wsRef.current === ws) wsRef.current = null;
+          ws.close();
+          addLog(`Microphone error: ${String(error)}`, 'err');
+          return;
+        }
+        if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+          mic.stop();
+          return;
+        }
       }
       setDuplexRunning(true);
     };
@@ -1064,11 +1095,10 @@ export default function App() {
   const stopDuplex = () => {
     micRef.current?.stop();
     setMicRms(0);
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ cmd: 'stop' }));
-      wsRef.current.close();
-    }
+    const ws = wsRef.current;
     wsRef.current = null;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: 'stop' }));
+    ws?.close();
     setDuplexRunning(false);
     setIsSpeaking(false);
     setTtsActive(false);

@@ -90,6 +90,8 @@ export class BrowserMicStream {
   private chunks: Float32Array[] = [];
   public analyser: AnalyserNode | null = null;
 
+  constructor(private readonly collectRecording = true) {}
+
   async start(onChunk16k?: (chunk: Float32Array, rms: number) => void, deviceId?: string): Promise<void> {
     this.chunks = [];
     const audioConstraint: MediaTrackConstraints = {
@@ -113,7 +115,7 @@ export class BrowserMicStream {
     this.proc.onaudioprocess = (ev) => {
       const mono = ev.inputBuffer.getChannelData(0);
       const pcm16k = downsampleTo16k(mono, sr);
-      this.chunks.push(new Float32Array(pcm16k));
+      if (this.collectRecording) this.chunks.push(new Float32Array(pcm16k));
       if (onChunk16k) {
         let sum = 0;
         for (let i = 0; i < pcm16k.length; i++) sum += pcm16k[i] * pcm16k[i];
@@ -154,6 +156,8 @@ export class LivePcmPlayer {
   public analyser: AnalyserNode | null = null;
   public sampleRate = 44100;
 
+  constructor(private readonly collectRecording = true) {}
+
   warmUp(sampleRate = 44100): void {
     if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
       this.reset(sampleRate);
@@ -191,7 +195,7 @@ export class LivePcmPlayer {
     if (ctx.state === 'suspended') {
       void ctx.resume();
     }
-    this.collected.push(new Float32Array(samples));
+    if (this.collectRecording) this.collected.push(new Float32Array(samples));
     const buf = ctx.createBuffer(1, samples.length, sampleRate);
     buf.getChannelData(0).set(samples);
     const src = ctx.createBufferSource();
