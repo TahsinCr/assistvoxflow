@@ -465,6 +465,8 @@ typedef struct avf_session_config_t {
 } avf_session_config_t;
 
 AVF_API avf_session_config_t avf_session_config_default(void);
+/* Enabled session capture and audio processing require 16 kHz mono.
+ * Session TTS playback requires mono output. Standalone audio APIs support multiple channels. */
 AVF_API avf_status_t avf_session_create(const avf_session_config_t * config,
                                         avf_session_t ** out_session);
 AVF_API void avf_session_free(avf_session_t * session);

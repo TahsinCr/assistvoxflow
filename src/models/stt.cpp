@@ -280,10 +280,13 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     }
 
     const int n_seg = whisper_full_n_segments(stt->ctx);
-    out_result->n_segments = static_cast<size_t>(std::max(0, n_seg));
-    if (out_result->n_segments > 0) {
+    if (n_seg > 0) {
         out_result->segments = static_cast<avf_stt_segment_t *>(
-            std::calloc(out_result->n_segments, sizeof(avf_stt_segment_t)));
+            std::calloc(static_cast<size_t>(n_seg), sizeof(avf_stt_segment_t)));
+        if (!out_result->segments) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segments");
+        }
+        out_result->n_segments = static_cast<size_t>(n_seg);
     }
 
     std::string full_text;
@@ -291,13 +294,19 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
         const char * stxt = whisper_full_get_segment_text(stt->ctx, i);
         const std::string seg_str = stxt ? stxt : "";
         full_text += seg_str;
-        if (out_result->segments) {
-            out_result->segments[i].t0_ms = whisper_full_get_segment_t0(stt->ctx, i) * 10;
-            out_result->segments[i].t1_ms = whisper_full_get_segment_t1(stt->ctx, i) * 10;
-            out_result->segments[i].text = dup_cstr(seg_str);
+        out_result->segments[i].t0_ms = whisper_full_get_segment_t0(stt->ctx, i) * 10;
+        out_result->segments[i].t1_ms = whisper_full_get_segment_t1(stt->ctx, i) * 10;
+        out_result->segments[i].text = dup_cstr(seg_str);
+        if (!out_result->segments[i].text) {
+            avf_stt_result_free(out_result);
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segment text");
         }
     }
     out_result->text = dup_cstr(full_text);
+    if (!out_result->text) {
+        avf_stt_result_free(out_result);
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT result text");
+    }
 
     const int lang_id = whisper_full_lang_id(stt->ctx);
     const char * lang_str = (lang_id >= 0) ? whisper_lang_str(lang_id) : stt->language.c_str();

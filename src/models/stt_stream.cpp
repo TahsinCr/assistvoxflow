@@ -6,51 +6,46 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-struct WordSpan {
-    std::string word;
-    int64_t t1_ms = 0;
-};
-
-std::vector<WordSpan> split_words(const std::string & text, int64_t fallback_t1_ms) {
-    std::vector<WordSpan> out;
+std::vector<std::string> split_words(const std::string & text) {
+    std::vector<std::string> out;
     std::istringstream iss(text);
     std::string w;
     while (iss >> w) {
-        out.push_back({w, fallback_t1_ms});
+        out.push_back(w);
     }
     return out;
 }
 
-std::string join_words(const std::vector<WordSpan> & words, size_t start, size_t end) {
+std::string join_words(const std::vector<std::string> & words, size_t start, size_t end) {
     std::string s;
     for (size_t i = start; i < end && i < words.size(); ++i) {
         if (!s.empty()) s += ' ';
-        s += words[i].word;
+        s += words[i];
     }
     return s;
 }
 
 void apply_local_agreement(const std::string & hyp_text,
-                           int64_t window_ms,
                            bool is_final,
-                           std::vector<WordSpan> & prev_words,
+                           std::vector<std::string> & prev_words,
                            std::string & out_committed,
                            std::string & out_partial) {
-    auto cur_words = split_words(hyp_text, window_ms);
     if (is_final) {
         out_committed = hyp_text;
         prev_words.clear();
         return;
     }
+    auto cur_words = split_words(hyp_text);
     size_t lcp = 0;
     while (lcp < prev_words.size() && lcp < cur_words.size() &&
-           prev_words[lcp].word == cur_words[lcp].word) {
+           prev_words[lcp] == cur_words[lcp]) {
         ++lcp;
     }
     if (lcp > 0) {
@@ -106,32 +101,32 @@ struct avf_stt_stream {
 
     std::vector<float> audio_window;
     size_t samples_since_last_step = 0;
-    std::vector<WordSpan> prev_words;
+    std::vector<std::string> prev_words;
     std::string confirmed_text;
     std::string last_partial;
     std::string locked_language;
 
-    void run_step(bool is_final) {
-        if (!stt || (!stt->ctx && !stt->balbal) || audio_window.empty()) return;
+    avf_status_t run_step(bool is_final) {
+        if (!stt || (!stt->ctx && !stt->balbal) || audio_window.empty()) return AVF_OK;
         const bool is_balbal = stt->engine == avf_stt::Engine::Balbal;
         const size_t min_partial_samples = is_balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
-        if (!is_final && audio_window.size() < min_partial_samples) return;
+        if (!is_final && audio_window.size() < min_partial_samples) return AVF_OK;
 
         std::string hyp_text;
-        int64_t commit_audio_ms = 0;
         std::string newly_committed;
         std::string trailing_partial;
 
         if (is_balbal) {
             avf_stt_result_t bres{};
-            if (avf_balbal_transcribe(stt->balbal, audio_window.data(), audio_window.size(), &bres) != AVF_OK) {
-                return;
+            const auto status = avf_balbal_transcribe(stt->balbal, audio_window.data(), audio_window.size(), &bres);
+            if (status != AVF_OK) {
+                avf_stt_result_free(&bres);
+                return status;
             }
             if (bres.text) hyp_text = bres.text;
             avf_stt_result_free(&bres);
 
-            const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
-            apply_local_agreement(hyp_text, window_ms, is_final, prev_words, newly_committed, trailing_partial);
+            apply_local_agreement(hyp_text, is_final, prev_words, newly_committed, trailing_partial);
         } else {
             const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
             struct whisper_full_params wparams = whisper_full_default_params(
@@ -167,9 +162,11 @@ struct avf_stt_stream {
                 wparams.token_timestamps = true;
             }
 
-            if (whisper_full(stt->ctx, wparams, audio_window.data(),
-                             static_cast<int>(audio_window.size())) != 0) {
-                return;
+            const int rc = whisper_full(stt->ctx, wparams, audio_window.data(),
+                                        static_cast<int>(audio_window.size()));
+            if (rc != 0) {
+                return assistvoxflow::core::fail(AVF_ERR_RUNTIME,
+                    "Streaming whisper_full failed with code " + std::to_string(rc));
             }
             if (stt->language == "auto" && locked_language.empty() && audio_window.size() >= 24000) {
                 const int lang_id = whisper_full_lang_id(stt->ctx);
@@ -194,7 +191,6 @@ struct avf_stt_stream {
                         const int64_t tok_frame = (td.t_dtw > 0) ? td.t_dtw : td.t1;
                         if (tok_frame > 0 && tok_frame <= cutoff_frame && trailing_partial.empty()) {
                             newly_committed += tok_str;
-                            commit_audio_ms = tok_frame * 10;
                         } else {
                             trailing_partial += tok_str;
                         }
@@ -205,13 +201,12 @@ struct avf_stt_stream {
                     const char * stxt = whisper_full_get_segment_text(stt->ctx, s);
                     if (stxt) hyp_text += stxt;
                 }
-                const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
-                apply_local_agreement(hyp_text, window_ms, is_final, prev_words, newly_committed, trailing_partial);
+                apply_local_agreement(hyp_text, is_final, prev_words, newly_committed, trailing_partial);
             }
         }
 
-        confirmed_text = newly_committed;
-        last_partial = trailing_partial;
+        confirmed_text = std::move(newly_committed);
+        last_partial = std::move(trailing_partial);
 
         // Keep full utterance audio intact up to max_window_ms so we never slice mid-word
         const size_t max_samples = static_cast<size_t>(max_window_ms) * 16;
@@ -224,6 +219,7 @@ struct avf_stt_stream {
         if (on_transcript) {
             on_transcript(confirmed_text.c_str(), last_partial.c_str(), is_final, user_data);
         }
+        return AVF_OK;
     }
 };
 
@@ -249,6 +245,14 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     }
     if (config->mode == AVF_STT_STREAM_NONE) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Cannot create stream with AVF_STT_STREAM_NONE");
+    }
+    if (config->mode != AVF_STT_STREAM_AUTO && config->mode != AVF_STT_STREAM_LOCAL_AGREEMENT &&
+        config->mode != AVF_STT_STREAM_ALIGN_ATT) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid STT stream mode");
+    }
+    constexpr int32_t max_pcm_ms = (std::numeric_limits<int>::max)() / 16;
+    if (config->max_window_ms > max_pcm_ms || config->step_ms > max_pcm_ms) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream duration exceeds sample count limit");
     }
     assistvoxflow::core::clear_last_error();
 
@@ -302,6 +306,9 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     }
     if (n_samples == 0) return AVF_OK;
 
+    if (n_samples > static_cast<size_t>((std::numeric_limits<int>::max)()) - stream->audio_window.size()) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream input exceeds sample count limit");
+    }
     stream->audio_window.insert(stream->audio_window.end(),
                                 samples_16k_f32, samples_16k_f32 + n_samples);
     stream->samples_since_last_step += n_samples;
@@ -310,7 +317,7 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     if (stream->samples_since_last_step >= step_samples &&
         stream->audio_window.size() >= 1600) {
         stream->samples_since_last_step = 0;
-        stream->run_step(false);
+        return stream->run_step(false);
     }
     return AVF_OK;
 }
@@ -318,12 +325,18 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
 avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
                                   avf_stt_result_t * out_final) {
     if (!stream) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream");
-    if (!stream->audio_window.empty()) {
-        stream->run_step(true);
+    if (out_final) *out_final = {};
+    const auto status = stream->run_step(true);
+    if (status != AVF_OK) {
+        avf_stt_stream_reset(stream);
+        return status;
     }
     if (out_final) {
-        std::memset(out_final, 0, sizeof(*out_final));
         out_final->text = dup_cstr(stream->confirmed_text);
+        if (!out_final->text) {
+            avf_stt_stream_reset(stream);
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate streaming STT result");
+        }
         if (stream->stt) {
             std::snprintf(out_final->language, sizeof(out_final->language), "%s",
                           stream->stt->language.c_str());
