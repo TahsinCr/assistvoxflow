@@ -1230,7 +1230,7 @@ export default function App() {
                       {(info?.options.backends || ['auto', 'vulkan', 'gpu', 'cpu']).map((b) => (
                         <option key={b} value={b}>
                           {b === 'auto' && info?.resolved_defaults?.device_label
-                            ? `auto (→ ${info.resolved_defaults.device_label})`
+                            ? `auto (${info.resolved_defaults.device_label})`
                             : b}
                         </option>
                       ))}
@@ -1240,7 +1240,7 @@ export default function App() {
                     <label>Language</label>
                     <select value={language} onChange={(e) => setLanguage(e.target.value)}>
                       {(info?.options.languages || ['auto', 'tr', 'en']).map((l) => (
-                        <option key={l} value={l}>{l === 'auto' ? 'auto (→ detect)' : l}</option>
+                        <option key={l} value={l}>{l === 'auto' ? 'auto (detect)' : l}</option>
                       ))}
                     </select>
                   </div>
@@ -1252,7 +1252,7 @@ export default function App() {
                   </div>
                   <div className="field">
                     <label>
-                      Threads {threads === 0 && info?.resolved_defaults?.threads ? `(0 → ${info.resolved_defaults.threads})` : '(0=auto)'}
+                      Threads {threads === 0 && info?.resolved_defaults?.threads ? `(auto: ${info.resolved_defaults.threads})` : '(0=auto)'}
                     </label>
                     <input type="number" min={0} max={64} value={threads} onChange={(e) => setThreads(Number(e.target.value))} />
                   </div>
@@ -1268,7 +1268,7 @@ export default function App() {
                     <label>Model</label>
                     <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
                       <option value="auto">
-                        {info?.resolved_defaults?.stt_model ? `auto (→ ${info.resolved_defaults.stt_model})` : 'auto (policy)'}
+                        {info?.resolved_defaults?.stt_model ? `auto (${info.resolved_defaults.stt_model})` : 'auto (policy)'}
                       </option>
                       {info?.models.stt.map((m) => (
                         <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
@@ -1303,7 +1303,7 @@ export default function App() {
                             {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
                               <option key={m} value={m}>
                                 {m === 'auto' && info?.resolved_defaults?.stt_stream_mode
-                                  ? `auto (→ ${info.resolved_defaults.stt_stream_mode})`
+                                  ? `auto (${info.resolved_defaults.stt_stream_mode})`
                                   : m}
                               </option>
                             ))}
@@ -1356,7 +1356,7 @@ export default function App() {
                     <label>Model</label>
                     <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
                       <option value="auto">
-                        {info?.resolved_defaults?.tts_model ? `auto (→ ${info.resolved_defaults.tts_model})` : 'auto (policy)'}
+                        {info?.resolved_defaults?.tts_model ? `auto (${info.resolved_defaults.tts_model})` : 'auto (policy)'}
                       </option>
                       {info?.models.tts.map((m) => (
                         <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
