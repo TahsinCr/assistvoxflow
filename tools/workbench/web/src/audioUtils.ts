@@ -1,5 +1,15 @@
 /** 16 kHz WAV encoder/decoder, selectable browser mic stream, and live streaming PCM player. */
 
+/** Convert Int16 PCM bytes received over WebSocket into Float32 PCM in [-1, 1]. */
+export function pcm16ToFloat32(buf: ArrayBuffer): Float32Array {
+  const i16 = new Int16Array(buf);
+  const out = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) {
+    out[i] = i16[i] / 32768.0;
+  }
+  return out;
+}
+
 /** Convert 16 kHz mono Float32 PCM in [-1, 1] into Int16 PCM bytes for WebSocket streaming. */
 export function float32ToPcm16(samples: Float32Array): Int16Array {
   const out = new Int16Array(samples.length);
