@@ -119,6 +119,17 @@ session.start();
 
 ---
 
+## Pre-converted GGUF Models (Hugging Face Hub)
+
+Ready-to-run GGUF weights (`f32`, `f16`, `q8_0`) for AssistVoxFlow are hosted on Hugging Face Hub and referenced directly in [`manifests/models.catalog.json`](manifests/models.catalog.json):
+
+| Model | Task | Variants | Hugging Face Repository |
+|---|---|---|---|
+| **Supertonic 3** | Multilingual TTS (31 languages) | `f32`, `f16`, `q8_0` | [TahsinCr/supertonic-3-gguf](https://huggingface.co/TahsinCr/supertonic-3-gguf) |
+| **Balbal v2 & v2-manas** | Turkish & English STT (Conformer-CTC) | `f32`, `f16`, `q8_0` | [TahsinCr/balbal-gguf](https://huggingface.co/TahsinCr/balbal-gguf) |
+
+---
+
 ## Project Layout
 
 - `include/assistvoxflow/` — C99 ABI (`assistvoxflow.h`, `types.h`) and C++17 RAII wrapper (`assistvoxflow.hpp`)
