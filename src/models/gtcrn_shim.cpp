@@ -8,14 +8,16 @@
 #include <ggml.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace engine::assets {
@@ -27,6 +29,7 @@ struct SafetensorsEntry {
     std::vector<int64_t> shape;
     size_t begin = 0;
     size_t end = 0;
+    size_t elements = 1;
 };
 
 float fp16_to_fp32(uint16_t h) {
@@ -79,31 +82,78 @@ public:
         if (!f) {
             throw std::runtime_error("Failed to open SafeTensors file: " + path.string());
         }
-        const auto file_size = static_cast<size_t>(f.tellg());
-        if (file_size < 8) {
+        const auto end = static_cast<std::streamoff>(f.tellg());
+        if (end < 8 || static_cast<uintmax_t>(end) > std::numeric_limits<size_t>::max() ||
+            static_cast<uintmax_t>(end) > std::numeric_limits<std::streamsize>::max()) {
             throw std::runtime_error("Truncated SafeTensors file: " + path.string());
         }
+        const auto file_size = static_cast<size_t>(end);
         f.seekg(0);
+        unsigned char length_bytes[8];
+        if (!f.read(reinterpret_cast<char *>(length_bytes), sizeof(length_bytes))) {
+            throw std::runtime_error("Failed to read SafeTensors header length: " + path.string());
+        }
         uint64_t hdr_len = 0;
-        f.read(reinterpret_cast<char *>(&hdr_len), 8);
-        if (hdr_len == 0 || 8 + hdr_len > file_size) {
+        for (size_t i = 0; i < sizeof(length_bytes); ++i) {
+            hdr_len |= static_cast<uint64_t>(length_bytes[i]) << (8 * i);
+        }
+        if (hdr_len == 0 || hdr_len > file_size - sizeof(length_bytes)) {
             throw std::runtime_error("Invalid SafeTensors header length: " + path.string());
         }
         std::string hdr_json(hdr_len, '\0');
-        f.read(hdr_json.data(), static_cast<std::streamsize>(hdr_len));
+        if (!f.read(hdr_json.data(), static_cast<std::streamsize>(hdr_len))) {
+            throw std::runtime_error("Failed to read SafeTensors header: " + path.string());
+        }
         const size_t data_offset = 8 + static_cast<size_t>(hdr_len);
         raw_data_.resize(file_size - data_offset);
-        f.read(reinterpret_cast<char *>(raw_data_.data()), static_cast<std::streamsize>(raw_data_.size()));
+        if (!raw_data_.empty() &&
+            !f.read(reinterpret_cast<char *>(raw_data_.data()), static_cast<std::streamsize>(raw_data_.size()))) {
+            throw std::runtime_error("Failed to read SafeTensors payload: " + path.string());
+        }
 
         const auto j = nlohmann::json::parse(hdr_json);
+        if (!j.is_object()) throw std::runtime_error("SafeTensors header must be an object");
         for (auto it = j.begin(); it != j.end(); ++it) {
             if (it.key() == "__metadata__") continue;
             SafetensorsEntry e;
             e.dtype = it.value().at("dtype").get<std::string>();
-            e.shape = it.value().at("shape").get<std::vector<int64_t>>();
-            const auto offs = it.value().at("data_offsets").get<std::vector<size_t>>();
-            e.begin = offs.at(0);
-            e.end = offs.at(1);
+            const auto & shape = it.value().at("shape");
+            const auto & offsets = it.value().at("data_offsets");
+            auto read_unsigned = [&](const nlohmann::json & value) -> uint64_t {
+                if (!value.is_number_integer() ||
+                    (!value.is_number_unsigned() && value.get<int64_t>() < 0)) {
+                    throw std::runtime_error("Invalid SafeTensors integer for: " + it.key());
+                }
+                return value.get<uint64_t>();
+            };
+            if (!shape.is_array() || shape.size() > core::kMaxTensorRank ||
+                !offsets.is_array() || offsets.size() != 2) {
+                throw std::runtime_error("Invalid SafeTensors shape or offsets for: " + it.key());
+            }
+            for (const auto & value : shape) {
+                const auto dim = read_unsigned(value);
+                constexpr uint64_t max_elements = static_cast<uint64_t>(std::min<uintmax_t>(
+                    (std::numeric_limits<size_t>::max)(), (std::numeric_limits<int64_t>::max)()));
+                if (dim > max_elements || (dim && e.elements > max_elements / dim)) {
+                    throw std::runtime_error("SafeTensors shape is too large for: " + it.key());
+                }
+                e.shape.push_back(static_cast<int64_t>(dim));
+                e.elements *= static_cast<size_t>(dim);
+            }
+            const auto begin = read_unsigned(offsets[0]);
+            const auto end = read_unsigned(offsets[1]);
+            if (begin > end || end > raw_data_.size()) {
+                throw std::runtime_error("SafeTensors offsets outside payload for: " + it.key());
+            }
+            e.begin = static_cast<size_t>(begin);
+            e.end = static_cast<size_t>(end);
+            const size_t width = e.dtype == "I64" ? 8 :
+                (e.dtype == "F32" || e.dtype == "I32") ? 4 :
+                (e.dtype == "F16" || e.dtype == "BF16") ? 2 : 0;
+            const size_t nbytes = e.end - e.begin;
+            if (width && (nbytes % width != 0 || nbytes / width != e.elements)) {
+                throw std::runtime_error("SafeTensors shape and payload size differ for: " + it.key());
+            }
             entries_.emplace(it.key(), std::move(e));
         }
     }
@@ -111,7 +161,7 @@ public:
     const std::filesystem::path & source_path() const noexcept override { return path_; }
 
     bool has_tensor(std::string_view name) const noexcept override {
-        return entries_.find(std::string(name)) != entries_.end();
+        return entries_.find(name) != entries_.end();
     }
 
     TensorMetadata require_metadata(std::string_view name) const override {
@@ -134,7 +184,8 @@ public:
     RawTensorData require_tensor_data(std::string_view name) const override {
         const auto & e = find_entry(name);
         RawTensorData out;
-        out.metadata = require_metadata(name);
+        out.metadata = TensorMetadata{std::string(name), e.dtype, e.shape};
+        check_storage(e);
         const size_t nbytes = e.end - e.begin;
         out.bytes.resize(nbytes);
         if (nbytes > 0) std::memcpy(out.bytes.data(), raw_data_.data() + e.begin, nbytes);
@@ -148,20 +199,33 @@ public:
         if (expected_shape.has_value() && e.shape != *expected_shape) {
             throw std::runtime_error("Tensor shape mismatch for: " + std::string(name));
         }
-        size_t n_elems = 1;
-        for (int64_t d : e.shape) n_elems *= static_cast<size_t>(d);
-        std::vector<float> out(n_elems);
-        const std::byte * src = raw_data_.data() + e.begin;
-        if (e.dtype == "F32") {
-            std::memcpy(out.data(), src, n_elems * sizeof(float));
-        } else if (e.dtype == "F16") {
-            const auto * p = reinterpret_cast<const uint16_t *>(src);
-            for (size_t i = 0; i < n_elems; ++i) out[i] = fp16_to_fp32(p[i]);
-        } else if (e.dtype == "BF16") {
-            const auto * p = reinterpret_cast<const uint16_t *>(src);
-            for (size_t i = 0; i < n_elems; ++i) out[i] = bf16_to_fp32(p[i]);
-        } else {
+        check_storage(e);
+        if (e.dtype != "F32" && e.dtype != "F16" && e.dtype != "BF16") {
             throw std::runtime_error("Unsupported SafeTensors dtype " + e.dtype + " for " + std::string(name));
+        }
+        const size_t n_elems = e.elements;
+        std::vector<float> out(n_elems);
+        if (out.empty()) return out;
+        const auto * src = reinterpret_cast<const unsigned char *>(raw_data_.data() + e.begin);
+        const uint16_t endian_probe = 1;
+        const bool little_endian = *reinterpret_cast<const unsigned char *>(&endian_probe) == 1;
+        if (e.dtype == "F32") {
+            if (little_endian) {
+                std::memcpy(out.data(), src, n_elems * sizeof(float));
+            } else {
+                for (size_t i = 0; i < n_elems; ++i) {
+                    const auto * p = src + i * 4;
+                    const uint32_t bits = uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
+                        (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+                    std::memcpy(&out[i], &bits, sizeof(bits));
+                }
+            }
+        } else {
+            const auto convert = e.dtype == "F16" ? fp16_to_fp32 : bf16_to_fp32;
+            for (size_t i = 0; i < n_elems; ++i) {
+                const uint16_t bits = uint16_t(src[2 * i]) | (uint16_t(src[2 * i + 1]) << 8);
+                out[i] = convert(bits);
+            }
         }
         return out;
     }
@@ -175,14 +239,26 @@ public:
 
     int64_t require_i64_scalar(std::string_view name) const override {
         const auto & e = find_entry(name);
+        check_storage(e);
+        if (e.dtype != "I64" || e.elements != 1) {
+            throw std::runtime_error("Expected SafeTensors I64 scalar for: " + std::string(name));
+        }
+        uint64_t bits = 0;
+        for (size_t i = 0; i < sizeof(bits); ++i) {
+            bits |= std::to_integer<uint64_t>(raw_data_[e.begin + i]) << (8 * i);
+        }
         int64_t v = 0;
-        std::memcpy(&v, raw_data_.data() + e.begin, sizeof(int64_t));
+        std::memcpy(&v, &bits, sizeof(v));
         return v;
     }
 
 private:
+    void check_storage(const SafetensorsEntry & e) const {
+        if (e.end > raw_data_.size()) throw std::runtime_error("SafeTensors storage was released");
+    }
+
     const SafetensorsEntry & find_entry(std::string_view name) const {
-        auto it = entries_.find(std::string(name));
+        auto it = entries_.find(name);
         if (it == entries_.end()) {
             throw std::runtime_error("Missing tensor in SafeTensors: " + std::string(name));
         }
@@ -191,7 +267,7 @@ private:
 
     std::filesystem::path path_;
     mutable std::vector<std::byte> raw_data_;
-    std::unordered_map<std::string, SafetensorsEntry> entries_;
+    std::map<std::string, SafetensorsEntry, std::less<>> entries_;
 };
 
 } // namespace
@@ -202,7 +278,7 @@ ggml_type ggml_type_for_tensor_dtype(std::string_view dtype) {
     if (dtype == "BF16") return GGML_TYPE_BF16;
     if (dtype == "I32") return GGML_TYPE_I32;
     if (dtype == "I64") return GGML_TYPE_I64;
-    return GGML_TYPE_F32;
+    throw std::runtime_error("Unsupported SafeTensors dtype: " + std::string(dtype));
 }
 
 std::shared_ptr<const TensorSource> open_tensor_source(const std::filesystem::path & path) {
