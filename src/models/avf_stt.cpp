@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <thread>
@@ -18,6 +19,21 @@ char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
     if (p) std::memcpy(p, s.c_str(), s.size() + 1);
     return p;
+}
+
+bool is_gguf_file(const char * path) {
+    if (!path) return false;
+    std::ifstream ifs(path, std::ios::binary);
+    if (ifs) {
+        char magic[4] = {0, 0, 0, 0};
+        ifs.read(magic, 4);
+        if (ifs.gcount() == 4 &&
+            magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F') {
+            return true;
+        }
+    }
+    const std::string sp(path);
+    return sp.size() >= 5 && sp.compare(sp.size() - 5, 5, ".gguf") == 0;
 }
 } // namespace
 
@@ -38,6 +54,8 @@ avf_stt_config_t avf_stt_config_default(void) {
     cfg.initial_prompt = nullptr;
     cfg.no_timestamps = false;
     cfg.suppress_blank = true;
+    cfg.blank_bias = 0.0f;
+    cfg.itn = true;
     return cfg;
 }
 
@@ -52,6 +70,35 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
     if (!std::filesystem::exists(config->model_path)) {
         return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
                                          std::string("STT model not found: ") + config->model_path);
+    }
+
+    if (is_gguf_file(config->model_path)) {
+        avf_balbal_config_t bcfg = avf_balbal_config_default();
+        bcfg.model_path = config->model_path;
+        bcfg.backend = config->backend;
+        bcfg.device_index = config->device_index;
+        bcfg.threads = config->threads;
+        bcfg.temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
+        bcfg.blank_bias = config->blank_bias;
+        bcfg.itn = config->itn;
+
+        avf_balbal_t * balbal = nullptr;
+        const avf_status_t bst = avf_balbal_create(&bcfg, &balbal);
+        if (bst != AVF_OK) return bst;
+
+        auto * handle = new avf_stt();
+        handle->engine = avf_stt::Engine::Balbal;
+        handle->balbal = balbal;
+        handle->language = (config->language && config->language[0]) ? config->language : "tr";
+        if (handle->language == "auto") handle->language = "tr";
+        handle->threads = bcfg.threads;
+        handle->temperature = bcfg.temperature;
+        const char * be = avf_balbal_active_backend(balbal);
+        handle->active_backend = be ? be : "";
+
+        assistvoxflow::core::clear_last_error();
+        *out_stt = handle;
+        return AVF_OK;
     }
 
     assistvoxflow::backend::ResolvedDevice dev;
@@ -73,6 +120,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
     }
 
     auto * handle = new avf_stt();
+    handle->engine = avf_stt::Engine::Whisper;
     handle->ctx = ctx;
     handle->language = (config->language && config->language[0]) ? config->language : "auto";
     if (config->threads > 0) {
@@ -97,6 +145,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
 void avf_stt_free(avf_stt_t * stt) {
     if (!stt) return;
     if (stt->ctx) whisper_free(stt->ctx);
+    if (stt->balbal) avf_balbal_free(stt->balbal);
     delete stt;
 }
 
@@ -104,12 +153,20 @@ const char * avf_stt_active_backend(const avf_stt_t * stt) {
     return stt ? stt->active_backend.c_str() : "";
 }
 
+const char * avf_stt_engine_name(const avf_stt_t * stt) {
+    if (!stt) return "";
+    return stt->engine == avf_stt::Engine::Balbal ? "balbal" : "whisper";
+}
+
 avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
                                     const float * samples_16k_f32,
                                     size_t n_samples,
                                     avf_stt_result_t * out_result) {
-    if (!stt || !stt->ctx || !out_result) {
+    if (!stt || !out_result || (!stt->ctx && !stt->balbal)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or out_result");
+    }
+    if (stt->engine == avf_stt::Engine::Balbal) {
+        return avf_balbal_transcribe(stt->balbal, samples_16k_f32, n_samples, out_result);
     }
     if (!samples_16k_f32 && n_samples > 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM pointer is null for a non-empty input");

@@ -36,6 +36,9 @@ export class ModelRegistry {
   }
 
   _hardwareProfile() {
+    if (typeof this._native.hardwareProfile === 'function') {
+      return this._native.hardwareProfile();
+    }
     const devs = this._native.listDevices();
     let bestType = 'cpu';
     let bestVramMb = 0;
@@ -63,6 +66,19 @@ export class ModelRegistry {
     const candidates = this._catalog.filter((m) => m.kind === kind);
     if (candidates.length === 0) throw new Error(`Unknown model kind: ${kind}`);
 
+    const kindMap = { stt: 0, tts: 1, vad: 2, denoiser: 3 };
+    if (typeof this._native.recommendModel === 'function' && kind in kindMap) {
+      try {
+        const cSpec = this._native.recommendModel(kindMap[kind], String(model || 'auto'), String(quant || 'auto'));
+        const matched = candidates.find((c) => c.filename === cSpec.filename)
+          ?? candidates.find((c) => c.name === cSpec.name && c.quant === cSpec.quant);
+        if (matched) return matched;
+        return { kind: cSpec.kind, name: cSpec.name, quant: cSpec.quant, filename: cSpec.filename, url: '', min_vram_mb: 0, min_ram_mb: 512, sha256: null };
+      } catch {
+        // Fall through to catalog search for custom registered models
+      }
+    }
+
     if (model !== 'auto') {
       const byName = candidates.filter((m) => m.name === model);
       if (byName.length === 0) throw new Error(`Unknown ${kind} model: ${model}`);
@@ -73,41 +89,7 @@ export class ModelRegistry {
       }
       return byName[0];
     }
-
-    const hw = this._hardwareProfile();
-    let targetName = candidates[0].name;
-    let targetQuant = candidates[0].quant;
-
-    if (kind === 'stt') {
-      if ((hw.bestDevice === 'gpu' || hw.bestDevice === 'npu') && (hw.vramMb === 0 || hw.vramMb >= 4096)) {
-        targetName = 'large-v3-turbo';
-        targetQuant = 'q5_0';
-      } else if ((hw.bestDevice === 'gpu' || hw.bestDevice === 'igpu' || hw.bestDevice === 'npu') && hw.ramMb >= 4096) {
-        targetName = 'small';
-        targetQuant = 'q5_1';
-      } else if (hw.ramMb >= 4096) {
-        targetName = 'base';
-        targetQuant = 'q5_1';
-      } else {
-        targetName = 'tiny';
-        targetQuant = 'f16';
-      }
-    } else if (kind === 'tts') {
-      targetName = 'supertonic-3';
-      targetQuant = (hw.bestDevice === 'gpu' || hw.bestDevice === 'npu') && (hw.vramMb === 0 || hw.vramMb >= 2048) ? 'f16' : 'q8_0';
-    } else if (kind === 'vad') {
-      targetName = 'silero-v6.2.0';
-      targetQuant = 'f32';
-    } else if (kind === 'denoiser') {
-      targetName = 'gtcrn-streaming';
-      targetQuant = 'f32';
-    }
-
-    return (
-      candidates.find(
-        (c) => c.name === targetName && (quant === 'auto' ? c.quant === targetQuant : c.quant === quant),
-      ) ?? candidates[0]
-    );
+    return candidates[0];
   }
 
   async resolve(kind, modelOrPath = 'auto', quant = 'auto', download = true) {

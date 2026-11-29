@@ -5,7 +5,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -141,7 +140,11 @@ struct avf_session {
                 if (avf_vad_detect(vad, vad_in, eval_n, &is_speech) != AVF_OK) {
                     is_speech = false;
                 }
-                last_vad_prob.store(avf_vad_last_prob(vad), std::memory_order_relaxed);
+                const float vp = avf_vad_last_prob(vad);
+                last_vad_prob.store(vp, std::memory_order_relaxed);
+                if (cfg.on_vad_prob) {
+                    cfg.on_vad_prob(vp, is_speech, cfg.user_data);
+                }
             }
 
             const int32_t step_ms = static_cast<int32_t>((eval_n * 1000) / 16000);

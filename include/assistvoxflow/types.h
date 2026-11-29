@@ -87,6 +87,32 @@ typedef struct avf_capabilities_t {
     uint32_t device_count;
 } avf_capabilities_t;
 
+typedef enum avf_model_kind_t {
+    AVF_MODEL_STT      = 0,
+    AVF_MODEL_TTS      = 1,
+    AVF_MODEL_VAD      = 2,
+    AVF_MODEL_DENOISER = 3
+} avf_model_kind_t;
+
+typedef struct avf_hardware_profile_t {
+    uint32_t struct_size;
+    avf_device_type_t best_device;
+    uint32_t vram_mb;
+    uint32_t ram_mb;
+    uint32_t cpu_cores;
+    bool vulkan_available;
+    bool cuda_available;
+    bool metal_available;
+} avf_hardware_profile_t;
+
+typedef struct avf_model_spec_t {
+    uint32_t struct_size;
+    avf_model_kind_t kind;
+    char name[64];
+    char quant[32];
+    char filename[128];
+} avf_model_spec_t;
+
 typedef struct avf_audio_buffer_t {
     float * samples;
     size_t n_samples;

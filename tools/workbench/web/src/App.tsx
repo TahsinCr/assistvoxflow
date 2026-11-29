@@ -24,6 +24,7 @@ import {
   BrowserMicStream,
   LivePcmPlayer,
   encodeWav16k,
+  float32ToPcm16,
   listBrowserMicrophones,
 } from './audioUtils';
 import { AudioSpectrum } from './AudioSpectrum';
@@ -495,6 +496,7 @@ export default function App() {
             stt_model: sttModel,
             language,
             backend,
+            device_index: deviceIndex,
             stt_stream_mode: sttStreamMode,
             step_ms: stepMs,
             max_window_ms: maxWindowMs,
@@ -551,7 +553,7 @@ export default function App() {
       micRef.current = mic;
       await mic.start((chunk, rms) => {
         setMicRms(rms);
-        if (ws.readyState === WebSocket.OPEN) ws.send(chunk.buffer);
+        if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
       }, selectedMicId || undefined);
       setSttRecording(true);
       addLog('Live STT mic streaming started...');
@@ -843,6 +845,7 @@ export default function App() {
           tts_model: ttsModel,
           language,
           backend,
+          device_index: deviceIndex,
           stt_stream_mode: sttStreamMode,
           step_ms: stepMs,
           max_window_ms: maxWindowMs,
@@ -886,7 +889,7 @@ export default function App() {
         micRef.current = mic;
         await mic.start((chunk, rms) => {
           setMicRms(rms);
-          if (ws.readyState === WebSocket.OPEN) ws.send(chunk.buffer);
+          if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16(chunk).buffer);
         }, selectedMicId || undefined);
       }
       setDuplexRunning(true);

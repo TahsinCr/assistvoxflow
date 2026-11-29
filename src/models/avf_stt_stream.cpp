@@ -36,25 +36,50 @@ std::string join_words(const std::vector<WordSpan> & words, size_t start, size_t
     return s;
 }
 
+void apply_local_agreement(const std::string & hyp_text,
+                           int64_t window_ms,
+                           bool is_final,
+                           std::vector<WordSpan> & prev_words,
+                           std::string & out_committed,
+                           std::string & out_partial) {
+    auto cur_words = split_words(hyp_text, window_ms);
+    if (is_final) {
+        out_committed = hyp_text;
+        prev_words.clear();
+        return;
+    }
+    size_t lcp = 0;
+    while (lcp < prev_words.size() && lcp < cur_words.size() &&
+           prev_words[lcp].word == cur_words[lcp].word) {
+        ++lcp;
+    }
+    if (lcp > 0) {
+        out_committed = join_words(cur_words, 0, lcp);
+    }
+    out_partial = join_words(cur_words, lcp, cur_words.size());
+    prev_words = std::move(cur_words);
+}
+
 avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_step_ms) {
+    const bool is_balbal = stt && stt->engine == avf_stt::Engine::Balbal;
     const std::string backend = avf_stt_active_backend(stt);
     if (backend.empty() || backend.rfind("cpu", 0) == 0 || backend.rfind("CPU", 0) == 0) {
-        if (out_step_ms <= 0) out_step_ms = 1400;
+        if (out_step_ms <= 0) out_step_ms = is_balbal ? 1200 : 1400;
         return AVF_STT_STREAM_LOCAL_AGREEMENT;
     }
     const auto devs = assistvoxflow::backend::enumerate_devices();
     for (const auto & d : devs) {
-        if (backend == d.name) {
+        if (backend.rfind(d.name, 0) == 0) {
             if (d.type == AVF_DEVICE_GPU || d.type == AVF_DEVICE_NPU) {
-                if (out_step_ms <= 0) out_step_ms = 450;
-                return AVF_STT_STREAM_ALIGN_ATT;
+                if (out_step_ms <= 0) out_step_ms = is_balbal ? 550 : 450;
+                return is_balbal ? AVF_STT_STREAM_LOCAL_AGREEMENT : AVF_STT_STREAM_ALIGN_ATT;
             }
             if (d.type == AVF_DEVICE_CPU) {
-                if (out_step_ms <= 0) out_step_ms = 1400;
+                if (out_step_ms <= 0) out_step_ms = is_balbal ? 1200 : 1400;
                 return AVF_STT_STREAM_LOCAL_AGREEMENT;
             }
             // iGPU: avoid cross-attention readback overhead over shared system RAM
-            if (out_step_ms <= 0) out_step_ms = 1000;
+            if (out_step_ms <= 0) out_step_ms = is_balbal ? 900 : 1000;
             return AVF_STT_STREAM_LOCAL_AGREEMENT;
         }
     }
@@ -87,105 +112,101 @@ struct avf_stt_stream {
     std::string locked_language;
 
     void run_step(bool is_final) {
-        if (!stt || !stt->ctx || audio_window.empty()) return;
-        if (!is_final && audio_window.size() < 12800) return; // wait for >=0.8s before first partial decode
+        if (!stt || (!stt->ctx && !stt->balbal) || audio_window.empty()) return;
+        const bool is_balbal = stt->engine == avf_stt::Engine::Balbal;
+        const size_t min_partial_samples = is_balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
+        if (!is_final && audio_window.size() < min_partial_samples) return;
 
-        const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
-        struct whisper_full_params wparams = whisper_full_default_params(
-            eff_beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
-        wparams.print_progress = false;
-        wparams.print_special = false;
-        wparams.print_realtime = false;
-        wparams.print_timestamps = false;
-        wparams.translate = stt->translate;
-        wparams.n_threads = stt->threads;
-        wparams.temperature = stt->temperature;
-        wparams.suppress_blank = stt->suppress_blank;
-        wparams.no_context = true;
-        wparams.single_segment = !is_final;
-        const bool is_cpu = stt->active_backend.empty() ||
-                            stt->active_backend.rfind("cpu", 0) == 0 ||
-                            stt->active_backend.rfind("CPU", 0) == 0;
-        if (is_cpu && !is_final && audio_window.size() < 16000 * 12) {
-            const int frames_20ms = static_cast<int>((audio_window.size() + 319) / 320);
-            const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
-            wparams.audio_ctx = std::min(1500, std::max(256, rounded));
-        }
-        if (eff_beam > 1) wparams.beam_search.beam_size = eff_beam;
-        if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
-        if (stt->language == "auto") {
-            wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
-        } else {
-            wparams.language = stt->language.c_str();
-        }
-        wparams.detect_language = false;
-
-        if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
-            wparams.token_timestamps = true;
-        }
-
-        if (whisper_full(stt->ctx, wparams, audio_window.data(),
-                         static_cast<int>(audio_window.size())) != 0) {
-            return;
-        }
-        if (stt->language == "auto" && locked_language.empty() && audio_window.size() >= 24000) {
-            const int lang_id = whisper_full_lang_id(stt->ctx);
-            const char * lang_s = (lang_id >= 0) ? whisper_lang_str(lang_id) : nullptr;
-            if (lang_s && lang_s[0]) {
-                locked_language = lang_s;
-            }
-        }
-
-        const int n_seg = whisper_full_n_segments(stt->ctx);
         std::string hyp_text;
         int64_t commit_audio_ms = 0;
         std::string newly_committed;
         std::string trailing_partial;
 
-        if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
-            // AlignAtt: commit tokens whose DTW acoustic alignment is safely
-            // before the audio tail margin (total_10ms_frames - tail_frames).
-            const int64_t total_frames = static_cast<int64_t>((audio_window.size() * 100) / 16000);
-            const int64_t cutoff_frame = total_frames - align_att_tail_frames;
+        if (is_balbal) {
+            avf_stt_result_t bres{};
+            if (avf_balbal_transcribe(stt->balbal, audio_window.data(), audio_window.size(), &bres) != AVF_OK) {
+                return;
+            }
+            if (bres.text) hyp_text = bres.text;
+            avf_stt_result_free(&bres);
 
-            for (int s = 0; s < n_seg; ++s) {
-                const int n_tok = whisper_full_n_tokens(stt->ctx, s);
-                for (int t = 0; t < n_tok; ++t) {
-                    const whisper_token_data td = whisper_full_get_token_data(stt->ctx, s, t);
-                    if (td.id >= whisper_token_eot(stt->ctx)) continue;
-                    const char * tok_str = whisper_full_get_token_text(stt->ctx, s, t);
-                    if (!tok_str) continue;
-                    const int64_t tok_frame = (td.t_dtw > 0) ? td.t_dtw : td.t1;
-                    if (tok_frame > 0 && tok_frame <= cutoff_frame && trailing_partial.empty()) {
-                        newly_committed += tok_str;
-                        commit_audio_ms = tok_frame * 10;
-                    } else {
-                        trailing_partial += tok_str;
+            const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
+            apply_local_agreement(hyp_text, window_ms, is_final, prev_words, newly_committed, trailing_partial);
+        } else {
+            const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
+            struct whisper_full_params wparams = whisper_full_default_params(
+                eff_beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+            wparams.print_progress = false;
+            wparams.print_special = false;
+            wparams.print_realtime = false;
+            wparams.print_timestamps = false;
+            wparams.translate = stt->translate;
+            wparams.n_threads = stt->threads;
+            wparams.temperature = stt->temperature;
+            wparams.suppress_blank = stt->suppress_blank;
+            wparams.no_context = true;
+            wparams.single_segment = !is_final;
+            const bool is_cpu = stt->active_backend.empty() ||
+                                stt->active_backend.rfind("cpu", 0) == 0 ||
+                                stt->active_backend.rfind("CPU", 0) == 0;
+            if (is_cpu && !is_final && audio_window.size() < 16000 * 12) {
+                const int frames_20ms = static_cast<int>((audio_window.size() + 319) / 320);
+                const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
+                wparams.audio_ctx = std::min(1500, std::max(256, rounded));
+            }
+            if (eff_beam > 1) wparams.beam_search.beam_size = eff_beam;
+            if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
+            if (stt->language == "auto") {
+                wparams.language = locked_language.empty() ? "auto" : locked_language.c_str();
+            } else {
+                wparams.language = stt->language.c_str();
+            }
+            wparams.detect_language = false;
+
+            if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+                wparams.token_timestamps = true;
+            }
+
+            if (whisper_full(stt->ctx, wparams, audio_window.data(),
+                             static_cast<int>(audio_window.size())) != 0) {
+                return;
+            }
+            if (stt->language == "auto" && locked_language.empty() && audio_window.size() >= 24000) {
+                const int lang_id = whisper_full_lang_id(stt->ctx);
+                const char * lang_s = (lang_id >= 0) ? whisper_lang_str(lang_id) : nullptr;
+                if (lang_s && lang_s[0]) {
+                    locked_language = lang_s;
+                }
+            }
+
+            const int n_seg = whisper_full_n_segments(stt->ctx);
+            if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+                const int64_t total_frames = static_cast<int64_t>((audio_window.size() * 100) / 16000);
+                const int64_t cutoff_frame = total_frames - align_att_tail_frames;
+
+                for (int s = 0; s < n_seg; ++s) {
+                    const int n_tok = whisper_full_n_tokens(stt->ctx, s);
+                    for (int t = 0; t < n_tok; ++t) {
+                        const whisper_token_data td = whisper_full_get_token_data(stt->ctx, s, t);
+                        if (td.id >= whisper_token_eot(stt->ctx)) continue;
+                        const char * tok_str = whisper_full_get_token_text(stt->ctx, s, t);
+                        if (!tok_str) continue;
+                        const int64_t tok_frame = (td.t_dtw > 0) ? td.t_dtw : td.t1;
+                        if (tok_frame > 0 && tok_frame <= cutoff_frame && trailing_partial.empty()) {
+                            newly_committed += tok_str;
+                            commit_audio_ms = tok_frame * 10;
+                        } else {
+                            trailing_partial += tok_str;
+                        }
                     }
                 }
-            }
-        } else {
-            // LocalAgreement-2: longest common word prefix between consecutive steps
-            for (int s = 0; s < n_seg; ++s) {
-                const char * stxt = whisper_full_get_segment_text(stt->ctx, s);
-                if (stxt) hyp_text += stxt;
-            }
-            const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
-            auto cur_words = split_words(hyp_text, window_ms);
-            if (is_final) {
-                newly_committed = hyp_text;
-                prev_words.clear();
             } else {
-                size_t lcp = 0;
-                while (lcp < prev_words.size() && lcp < cur_words.size() &&
-                       prev_words[lcp].word == cur_words[lcp].word) {
-                    ++lcp;
+                for (int s = 0; s < n_seg; ++s) {
+                    const char * stxt = whisper_full_get_segment_text(stt->ctx, s);
+                    if (stxt) hyp_text += stxt;
                 }
-                if (lcp > 0) {
-                    newly_committed = join_words(cur_words, 0, lcp);
-                }
-                trailing_partial = join_words(cur_words, lcp, cur_words.size());
-                prev_words = std::move(cur_words);
+                const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000) / 16000);
+                apply_local_agreement(hyp_text, window_ms, is_final, prev_words, newly_committed, trailing_partial);
             }
         }
 
@@ -259,6 +280,9 @@ void avf_stt_stream_free(avf_stt_stream_t * stream) {
 void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     if (!stream) return;
     stream->audio_window.clear();
+    if (stream->audio_window.capacity() > 480000) {
+        stream->audio_window.shrink_to_fit();
+    }
     stream->samples_since_last_step = 0;
     stream->prev_words.clear();
     stream->confirmed_text.clear();

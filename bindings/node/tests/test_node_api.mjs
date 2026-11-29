@@ -7,11 +7,14 @@ import {
   BalbalSTT,
   ModelRegistry,
   Resampler,
+  STT,
   VAD,
   VoiceSession,
   capabilities,
+  hardwareProfile,
   listAudioDevices,
   listDevices,
+  recommendModel,
 } from '../src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,10 +39,12 @@ async function main() {
   const pbAudio = listAudioDevices(false);
   console.log(`Node audio devices: capture=${capAudio.length} playback=${pbAudio.length}`);
 
-  // Auto model recommendation from shared manifests/models.catalog.json
+  // C-side hardware profile & auto model recommendation
+  const hw = hardwareProfile();
+  assert.ok(hw.ramMb > 0 && hw.cpuCores >= 1);
   const reg = new ModelRegistry();
   const sttSpec = reg.recommend('stt', 'auto');
-  const ttsSpec = reg.recommend('tts', 'auto');
+  const ttsSpec = recommendModel('tts', 'auto');
   console.log(`Node auto-selected models: stt=${sttSpec.filename}, tts=${ttsSpec.filename}`);
   assert.equal(sttSpec.name, 'large-v3-turbo');
   assert.equal(ttsSpec.quant, 'f16');
@@ -79,7 +84,8 @@ async function main() {
   }
   assert.equal(vad.detect(speech), true);
 
-  // BalbalSTT error handling check (does not require local GGUF model)
+  // Unified STT + BalbalSTT compatibility error handling checks
+  await assert.rejects(() => STT.create({ model: '/tmp/nonexistent_balbal_model.gguf' }));
   await assert.rejects(() => BalbalSTT.create({ model: '/tmp/nonexistent_balbal_model.gguf' }));
 
   // VoiceSession (headless capture + thread-safe callback)

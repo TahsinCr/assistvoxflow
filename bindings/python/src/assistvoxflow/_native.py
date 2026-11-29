@@ -86,6 +86,29 @@ class AvfCapabilities(Structure):
     ]
 
 
+class AvfHardwareProfile(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("best_device", c_int32),
+        ("vram_mb", c_uint32),
+        ("ram_mb", c_uint32),
+        ("cpu_cores", c_uint32),
+        ("vulkan_available", c_bool),
+        ("cuda_available", c_bool),
+        ("metal_available", c_bool),
+    ]
+
+
+class AvfModelSpec(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("kind", c_int32),
+        ("name", c_char * 64),
+        ("quant", c_char * 32),
+        ("filename", c_char * 128),
+    ]
+
+
 class AvfAudioBuffer(Structure):
     _fields_ = [
         ("samples", POINTER(c_float)),
@@ -138,6 +161,8 @@ class AvfSttConfig(Structure):
         ("initial_prompt", c_char_p),
         ("no_timestamps", c_bool),
         ("suppress_blank", c_bool),
+        ("blank_bias", c_float),
+        ("itn", c_bool),
     ]
 
 
@@ -282,6 +307,7 @@ class AvfSessionConfig(Structure):
         ("barge_in_strategy", c_int32),
         ("barge_in_min_speech_ms", c_int32),
         ("barge_in_vad_threshold", c_float),
+        ("on_vad_prob", c_void_p),
     ]
 
 
@@ -293,6 +319,7 @@ AUDIO_CAPTURE_CB = CFUNCTYPE(None, POINTER(c_float), c_size_t, c_int32, c_int32,
 SESSION_UTTERANCE_CB = CFUNCTYPE(None, POINTER(AvfSttResult), POINTER(c_float), c_size_t, c_void_p)
 SESSION_PARTIAL_CB = CFUNCTYPE(None, c_char_p, c_char_p, c_bool, c_void_p)
 SESSION_SPEECH_CB = CFUNCTYPE(None, c_bool, c_void_p)
+SESSION_VAD_CB = CFUNCTYPE(None, c_float, c_bool, c_void_p)
 SESSION_ERROR_CB = CFUNCTYPE(None, c_int32, c_char_p, c_void_p)
 
 
@@ -310,6 +337,10 @@ def _bind_all(lib: CDLL) -> CDLL:
 
     lib.avf_get_capabilities.argtypes = [POINTER(AvfCapabilities)]
     lib.avf_get_capabilities.restype = c_int32
+    lib.avf_get_hardware_profile.argtypes = [POINTER(AvfHardwareProfile)]
+    lib.avf_get_hardware_profile.restype = c_int32
+    lib.avf_recommend_model.argtypes = [c_int32, c_char_p, c_char_p, POINTER(AvfModelSpec)]
+    lib.avf_recommend_model.restype = c_int32
     lib.avf_list_devices.argtypes = [POINTER(AvfDeviceInfo), c_size_t, POINTER(c_size_t)]
     lib.avf_list_devices.restype = c_int32
     lib.avf_audio_buffer_free.argtypes = [POINTER(AvfAudioBuffer)]
@@ -322,6 +353,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_stt_free.argtypes = [c_void_p]
     lib.avf_stt_active_backend.argtypes = [c_void_p]
     lib.avf_stt_active_backend.restype = c_char_p
+    lib.avf_stt_engine_name.argtypes = [c_void_p]
+    lib.avf_stt_engine_name.restype = c_char_p
     lib.avf_stt_transcribe_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(AvfSttResult)]
     lib.avf_stt_transcribe_pcm.restype = c_int32
     lib.avf_stt_transcribe_file.argtypes = [c_void_p, c_char_p, c_void_p, c_void_p, POINTER(AvfSttResult)]
