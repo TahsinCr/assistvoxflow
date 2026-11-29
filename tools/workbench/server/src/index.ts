@@ -29,6 +29,7 @@ const worker = new Worker(path.join(__dirname, 'worker.js'), {
 let nextReqId = 1;
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 const wsClients = new Map<string, WebSocket>();
+let activeTtsWsId: string | null = null;
 const wsTtsStreams = new Map<
   string,
   {
@@ -606,11 +607,23 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       if (msg.cmd === 'stop') {
         st.stopped = true;
         st.queue = [];
-        await callWorker('tts_stream_cancel');
+        if (activeTtsWsId === wsId) {
+          activeTtsWsId = null;
+          await callWorker('tts_stream_cancel');
+        }
         sendJson(ws, { type: 'cancelled' });
         return;
       }
       if (msg.cmd === 'synthesize' || msg.cmd === 'speak') {
+        if (activeTtsWsId && activeTtsWsId !== wsId) {
+          const prevSt = wsTtsStreams.get(activeTtsWsId);
+          if (prevSt) {
+            prevSt.stopped = true;
+            prevSt.queue = [];
+          }
+          await callWorker('tts_stream_cancel');
+        }
+        activeTtsWsId = wsId;
         st.stopped = false;
         st.queue = [];
         st.startedAt = 0;
@@ -625,7 +638,9 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
           }
           if (!st.stopped) sendJson(ws, { type: 'done', ...stats });
         } catch (err: any) {
-          sendJson(ws, { type: 'error', detail: err.message });
+          if (!st.stopped) sendJson(ws, { type: 'error', detail: err.message });
+        } finally {
+          if (activeTtsWsId === wsId) activeTtsWsId = null;
         }
       }
     });
@@ -634,6 +649,9 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       if (st) {
         st.stopped = true;
         st.queue = [];
+      }
+      if (activeTtsWsId === wsId) {
+        activeTtsWsId = null;
         void callWorker('tts_stream_cancel');
       }
       wsTtsStreams.delete(wsId);

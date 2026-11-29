@@ -603,8 +603,8 @@ export default function App() {
     setTtsRes(null);
     setTtsChunksLog([]);
     addLog(`TTS Live Stream started (${ttsLang}, chunk=${ttsChunkTokens}, first=${ttsFirstChunkTokens}, pace=${ttsPaceMode}, buffer=${ttsLookaheadSec}s)...`);
-    const player = new LivePcmPlayer();
-    player.warmUp(44100);
+    const player = livePlayerRef.current ?? new LivePcmPlayer();
+    player.reset(44100);
     livePlayerRef.current = player;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws/tts-live`);
@@ -612,6 +612,19 @@ export default function App() {
 
     let lastMetaSr = 44100;
     ws.binaryType = 'arraybuffer';
+    ws.onerror = () => {
+      if (ttsWsRef.current === ws) {
+        addLog('TTS WebSocket connection error', 'err');
+        setTtsBusy(false);
+        ttsWsRef.current = null;
+      }
+    };
+    ws.onclose = () => {
+      if (ttsWsRef.current === ws) {
+        setTtsBusy(false);
+        ttsWsRef.current = null;
+      }
+    };
     ws.onopen = () => {
       ws.send(JSON.stringify({
         cmd: 'speak',
@@ -637,45 +650,50 @@ export default function App() {
       }));
     };
     ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'chunk_meta') {
-          lastMetaSr = msg.sample_rate;
-          setTtsChunksLog((prev) => [
-            ...prev,
-            {
-              index: msg.index,
-              elapsed_ms: msg.elapsed_ms,
-              audio_sec: msg.audio_sec ?? 0,
-              chunk_wall_ms: msg.chunk_wall_ms ?? msg.elapsed_ms,
-              chunk_rtf: msg.chunk_rtf ?? 0,
-              trimmed_ms: msg.trimmed_ms ?? 0,
-              buffered_ahead_sec: msg.buffered_ahead_sec ?? 0,
-              pace_mode: msg.pace_mode ?? ttsPaceMode,
-            },
-          ]);
-          addLog(`TTS chunk #${msg.index} at ${msg.elapsed_ms} ms (${msg.audio_sec ?? '?'}s, RTF=${msg.chunk_rtf ?? '?'})`);
-        } else if (msg.type === 'done') {
-          setTtsRes(msg);
-          const blob = player.getCombinedWavBlob();
-          if (blob) {
-            if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
-            setTtsAudioUrl(URL.createObjectURL(blob));
+      try {
+        if (typeof ev.data === 'string') {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'chunk_meta') {
+            lastMetaSr = msg.sample_rate;
+            setTtsChunksLog((prev) => [
+              ...prev,
+              {
+                index: msg.index,
+                elapsed_ms: msg.elapsed_ms,
+                audio_sec: msg.audio_sec ?? 0,
+                chunk_wall_ms: msg.chunk_wall_ms ?? msg.elapsed_ms,
+                chunk_rtf: msg.chunk_rtf ?? 0,
+                trimmed_ms: msg.trimmed_ms ?? 0,
+                buffered_ahead_sec: msg.buffered_ahead_sec ?? 0,
+                pace_mode: msg.pace_mode ?? ttsPaceMode,
+              },
+            ]);
+            addLog(`TTS chunk #${msg.index} at ${msg.elapsed_ms} ms (${msg.audio_sec ?? '?'}s, RTF=${msg.chunk_rtf ?? '?'})`);
+          } else if (msg.type === 'done') {
+            setTtsRes(msg);
+            const blob = player.getCombinedWavBlob();
+            if (blob) {
+              if (ttsAudioUrl) URL.revokeObjectURL(ttsAudioUrl);
+              setTtsAudioUrl(URL.createObjectURL(blob));
+            }
+            addLog(
+              `TTS Live Stream done (${msg.used_preloaded ? 'warm' : `cold +${msg.load_ms}ms`}): TTFA=${msg.ttfa_ms} ms | total=${msg.wall_ms} ms | RTF=${msg.rtf}`,
+              'ok',
+            );
+            setTtsBusy(false);
+            ws.close();
+          } else if (msg.type === 'error') {
+            addLog(`TTS stream error: ${msg.detail || msg.message || 'unknown'}`, 'err');
+            setTtsBusy(false);
+            ws.close();
           }
-          addLog(
-            `TTS Live Stream done (${msg.used_preloaded ? 'warm' : `cold +${msg.load_ms}ms`}): TTFA=${msg.ttfa_ms} ms | total=${msg.wall_ms} ms | RTF=${msg.rtf}`,
-            'ok',
-          );
-          setTtsBusy(false);
-          ws.close();
-        } else if (msg.type === 'error') {
-          addLog(`TTS stream error: ${msg.detail || msg.message || 'unknown'}`, 'err');
-          setTtsBusy(false);
-          ws.close();
+        } else {
+          const samples = pcm16ToFloat32(ev.data as ArrayBuffer);
+          player.enqueue(samples, lastMetaSr);
         }
-      } else {
-        const samples = pcm16ToFloat32(ev.data as ArrayBuffer);
-        player.enqueue(samples, lastMetaSr);
+      } catch (err: any) {
+        addLog(`TTS playback error: ${err?.message || String(err)}`, 'err');
+        setTtsBusy(false);
       }
     };
   };
@@ -1492,11 +1510,15 @@ export default function App() {
                       <button
                         className="btn danger"
                         onClick={() => {
-                          if (ttsWsRef.current?.readyState === WebSocket.OPEN) {
-                            ttsWsRef.current.send(JSON.stringify({ cmd: 'stop' }));
+                          const ws = ttsWsRef.current;
+                          ttsWsRef.current = null;
+                          if (ws) {
+                            if (ws.readyState === WebSocket.OPEN) {
+                              ws.send(JSON.stringify({ cmd: 'stop' }));
+                            }
+                            ws.close();
                           }
                           livePlayerRef.current?.stop();
-                          ttsWsRef.current?.close();
                           setTtsBusy(false);
                           addLog('TTS stream stopped & cancelled by user', 'warn');
                         }}
