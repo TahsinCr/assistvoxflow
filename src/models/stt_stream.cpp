@@ -100,17 +100,22 @@ struct avf_stt_stream {
     void * user_data = nullptr;
 
     std::vector<float> audio_window;
+    size_t audio_window_head = 0;
     size_t samples_since_last_step = 0;
     std::vector<std::string> prev_words;
     std::string confirmed_text;
     std::string last_partial;
     std::string locked_language;
 
+    const float * window_data() const { return audio_window.data() + audio_window_head; }
+    size_t window_size() const { return audio_window.size() - audio_window_head; }
+
     avf_status_t run_step(bool is_final) {
-        if (!stt || (!stt->ctx && !stt->balbal) || audio_window.empty()) return AVF_OK;
+        const size_t wsize = window_size();
+        if (!stt || (!stt->ctx && !stt->balbal) || wsize == 0) return AVF_OK;
         const bool is_balbal = stt->engine == avf_stt::Engine::Balbal;
         const size_t min_partial_samples = is_balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
-        if (!is_final && audio_window.size() < min_partial_samples) return AVF_OK;
+        if (!is_final && wsize < min_partial_samples) return AVF_OK;
 
         std::string hyp_text;
         std::string newly_committed;
@@ -118,7 +123,7 @@ struct avf_stt_stream {
 
         if (is_balbal) {
             avf_stt_result_t bres{};
-            const auto status = avf_balbal_transcribe(stt->balbal, audio_window.data(), audio_window.size(), &bres);
+            const auto status = avf_balbal_transcribe(stt->balbal, window_data(), wsize, &bres);
             if (status != AVF_OK) {
                 avf_stt_result_free(&bres);
                 return status;
@@ -144,8 +149,8 @@ struct avf_stt_stream {
             const bool is_cpu = stt->active_backend.empty() ||
                                 stt->active_backend.rfind("cpu", 0) == 0 ||
                                 stt->active_backend.rfind("CPU", 0) == 0;
-            if (is_cpu && !is_final && audio_window.size() < 16000 * 12) {
-                const int frames_20ms = static_cast<int>((audio_window.size() + 319) / 320);
+            if (is_cpu && !is_final && wsize < 16000 * 12) {
+                const int frames_20ms = static_cast<int>((wsize + 319) / 320);
                 const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
                 wparams.audio_ctx = std::min(1500, std::max(256, rounded));
             }
@@ -162,13 +167,13 @@ struct avf_stt_stream {
                 wparams.token_timestamps = true;
             }
 
-            const int rc = whisper_full(stt->ctx, wparams, audio_window.data(),
-                                        static_cast<int>(audio_window.size()));
+            const int rc = whisper_full(stt->ctx, wparams, window_data(),
+                                        static_cast<int>(wsize));
             if (rc != 0) {
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME,
                     "Streaming whisper_full failed with code " + std::to_string(rc));
             }
-            if (stt->language == "auto" && locked_language.empty() && audio_window.size() >= 24000) {
+            if (stt->language == "auto" && locked_language.empty() && wsize >= 24000) {
                 const int lang_id = whisper_full_lang_id(stt->ctx);
                 const char * lang_s = (lang_id >= 0) ? whisper_lang_str(lang_id) : nullptr;
                 if (lang_s && lang_s[0]) {
@@ -178,7 +183,7 @@ struct avf_stt_stream {
 
             const int n_seg = whisper_full_n_segments(stt->ctx);
             if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
-                const int64_t total_frames = static_cast<int64_t>((audio_window.size() * 100) / 16000);
+                const int64_t total_frames = static_cast<int64_t>((wsize * 100) / 16000);
                 const int64_t cutoff_frame = total_frames - align_att_tail_frames;
 
                 for (int s = 0; s < n_seg; ++s) {
@@ -208,12 +213,16 @@ struct avf_stt_stream {
         confirmed_text = std::move(newly_committed);
         last_partial = std::move(trailing_partial);
 
-        // Keep full utterance audio intact up to max_window_ms so we never slice mid-word
+        // Keep full utterance audio intact up to max_window_ms without O(n) memmove on every step
         const size_t max_samples = static_cast<size_t>(max_window_ms) * 16;
-        if (audio_window.size() > max_samples) {
-            const size_t excess = audio_window.size() - max_samples;
-            audio_window.erase(audio_window.begin(),
-                               audio_window.begin() + static_cast<std::ptrdiff_t>(excess));
+        if (window_size() > max_samples) {
+            audio_window_head = audio_window.size() - max_samples;
+            if (audio_window_head >= max_samples) {
+                std::memmove(audio_window.data(), audio_window.data() + audio_window_head,
+                             max_samples * sizeof(float));
+                audio_window.resize(max_samples);
+                audio_window_head = 0;
+            }
         }
 
         if (on_transcript) {
@@ -284,6 +293,7 @@ void avf_stt_stream_free(avf_stt_stream_t * stream) {
 void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     if (!stream) return;
     stream->audio_window.clear();
+    stream->audio_window_head = 0;
     if (stream->audio_window.capacity() > 480000) {
         stream->audio_window.shrink_to_fit();
     }
@@ -306,7 +316,7 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     }
     if (n_samples == 0) return AVF_OK;
 
-    if (n_samples > static_cast<size_t>((std::numeric_limits<int>::max)()) - stream->audio_window.size()) {
+    if (n_samples > static_cast<size_t>((std::numeric_limits<int>::max)()) - stream->window_size()) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream input exceeds sample count limit");
     }
     stream->audio_window.insert(stream->audio_window.end(),
@@ -315,7 +325,7 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
 
     const size_t step_samples = static_cast<size_t>(stream->step_ms) * 16;
     if (stream->samples_since_last_step >= step_samples &&
-        stream->audio_window.size() >= 1600) {
+        stream->window_size() >= 1600) {
         stream->samples_since_last_step = 0;
         return stream->run_step(false);
     }
