@@ -6,6 +6,8 @@
 // === Source: voice_controls.cpp (minimal Supertonic subset) ===
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -2332,6 +2334,53 @@ const EngineOptions & Engine::options() const {
     return pimpl_->opts;
 }
 
+void Engine::set_runtime_options(const std::string * voice,
+                                 const std::string * language,
+                                 int steps,
+                                 float speed,
+                                 int seed,
+                                 int stream_chunk_tokens,
+                                 int stream_first_chunk_tokens,
+                                 int stream_min_chunk_tokens,
+                                 int stream_chunk_tolerance_pct) {
+    if (voice != nullptr) {
+        const std::string prev_voice = pimpl_->opts.voice;
+        pimpl_->opts.voice = *voice;
+        if (!pimpl_->use_external_voice) {
+            try {
+                pimpl_->validate_baked_voice_name();
+            } catch (...) {
+                pimpl_->opts.voice = prev_voice;
+                throw;
+            }
+        }
+    }
+    if (language != nullptr) {
+        pimpl_->opts.language = language->empty() ? "en" : *language;
+    }
+    if (steps >= 0) {
+        pimpl_->opts.steps = steps;
+    }
+    if (speed >= 0.0f) {
+        pimpl_->opts.speed = speed;
+    }
+    if (seed != std::numeric_limits<int32_t>::min()) {
+        pimpl_->opts.seed = (seed != 0) ? seed : 42;
+    }
+    if (stream_chunk_tokens >= 0) {
+        pimpl_->opts.stream_chunk_tokens = stream_chunk_tokens;
+    }
+    if (stream_first_chunk_tokens >= 0) {
+        pimpl_->opts.stream_first_chunk_tokens = stream_first_chunk_tokens;
+    }
+    if (stream_min_chunk_tokens >= 0) {
+        pimpl_->opts.stream_min_chunk_tokens = (stream_min_chunk_tokens > 0) ? stream_min_chunk_tokens : 30;
+    }
+    if (stream_chunk_tolerance_pct >= 0) {
+        pimpl_->opts.stream_chunk_tolerance_pct = (stream_chunk_tolerance_pct > 0) ? stream_chunk_tolerance_pct : 20;
+    }
+}
+
 std::string Engine::backend_name() const {
     return pimpl_->backend_name();
 }
@@ -2448,6 +2497,32 @@ public:
         auto res = engine_->synthesize(text, cb);
         native_sr_ = res.sample_rate;
         return { std::move(res.pcm), res.sample_rate, res.duration_s };
+    }
+
+    void set_options(const avf_tts_runtime_options_t & opts) override {
+        if (!engine_) return;
+        std::string voice_str;
+        std::string lang_str;
+        const std::string * voice_ptr = nullptr;
+        const std::string * lang_ptr = nullptr;
+        if (opts.voice != nullptr) {
+            voice_str = opts.voice;
+            voice_ptr = &voice_str;
+        }
+        if (opts.language != nullptr) {
+            lang_str = opts.language;
+            lang_ptr = &lang_str;
+        }
+        engine_->set_runtime_options(
+            voice_ptr,
+            lang_ptr,
+            opts.steps,
+            opts.speed,
+            opts.seed,
+            opts.stream_chunk_tokens,
+            opts.stream_first_chunk_tokens,
+            opts.stream_min_chunk_tokens,
+            opts.stream_chunk_tolerance_pct);
     }
 
     void cancel() override {

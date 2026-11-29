@@ -634,6 +634,23 @@ const char * avf_balbal_active_backend(const avf_balbal_t * balbal) {
     return balbal ? balbal->active_backend.c_str() : "";
 }
 
+void avf_balbal_set_runtime_options(
+    avf_balbal_t * balbal,
+    float temperature,
+    float blank_bias,
+    int8_t itn) {
+    if (!balbal) return;
+    if (temperature >= 0.0f) {
+        balbal->temperature = (temperature > 0.0f) ? temperature : 1.0f;
+    }
+    if (!std::isnan(blank_bias)) {
+        balbal->blank_bias = blank_bias;
+    }
+    if (itn >= 0) {
+        balbal->itn = (itn != 0);
+    }
+}
+
 avf_status_t avf_balbal_transcribe(
     avf_balbal_t * balbal,
     const float * samples_16k_f32,

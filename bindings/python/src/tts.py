@@ -64,6 +64,47 @@ class TTS(NativeHandle):
         val = self._lib.avf_tts_active_backend(self._handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
+    def set_options(
+        self,
+        *,
+        voice: str | None = None,
+        language: str | None = None,
+        steps: int | None = None,
+        speed: float | None = None,
+        seed: int | None = None,
+        stream_chunk_tokens: int | None = None,
+        stream_first_chunk_tokens: int | None = None,
+        stream_min_chunk_tokens: int | None = None,
+        stream_chunk_tolerance_pct: int | None = None,
+    ) -> TTS:
+        """Update runtime-mutable synthesis and streaming options without reloading weights."""
+        opts = self._lib.avf_tts_runtime_options_default()
+        keep_refs: list[bytes] = []
+        if voice is not None:
+            b_voice = c_str(voice)
+            keep_refs.append(b_voice)
+            opts.voice = b_voice
+        if language is not None:
+            b_lang = c_str(language)
+            keep_refs.append(b_lang)
+            opts.language = b_lang
+        if steps is not None:
+            opts.steps = int(steps)
+        if speed is not None:
+            opts.speed = float(speed)
+        if seed is not None:
+            opts.seed = int(seed)
+        if stream_chunk_tokens is not None:
+            opts.stream_chunk_tokens = int(stream_chunk_tokens)
+        if stream_first_chunk_tokens is not None:
+            opts.stream_first_chunk_tokens = int(stream_first_chunk_tokens)
+        if stream_min_chunk_tokens is not None:
+            opts.stream_min_chunk_tokens = int(stream_min_chunk_tokens)
+        if stream_chunk_tolerance_pct is not None:
+            opts.stream_chunk_tolerance_pct = int(stream_chunk_tolerance_pct)
+        check(self._lib.avf_tts_set_options(self._handle, ctypes.byref(opts)))
+        return self
+
     def synthesize(self, text: str) -> AudioData:
         buf = AvfAudioBuffer()
         check(self._lib.avf_tts_synthesize(self._handle, text.encode("utf-8"), ctypes.byref(buf)))

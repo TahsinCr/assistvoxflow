@@ -4,6 +4,7 @@
 #include "models/stt_internal.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -168,6 +169,62 @@ const char * avf_stt_active_backend(const avf_stt_t * stt) {
 const char * avf_stt_engine_name(const avf_stt_t * stt) {
     if (!stt) return "";
     return stt->engine == avf_stt::Engine::Balbal ? "balbal" : "whisper";
+}
+
+avf_stt_runtime_options_t avf_stt_runtime_options_default(void) {
+    avf_stt_runtime_options_t opt{};
+    opt.struct_size = sizeof(avf_stt_runtime_options_t);
+    opt.language = nullptr;
+    opt.temperature = -1.0f;
+    opt.translate = -1;
+    opt.beam_size = -1;
+    opt.initial_prompt = nullptr;
+    opt.no_timestamps = -1;
+    opt.suppress_blank = -1;
+    opt.balbal_blank_bias = std::numeric_limits<float>::quiet_NaN();
+    opt.balbal_itn = -1;
+    return opt;
+}
+
+avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_t * options) {
+    if (!stt || !options || options->struct_size < sizeof(avf_stt_runtime_options_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or avf_stt_runtime_options_t");
+    }
+    if (options->language) {
+        stt->language = options->language[0] ? options->language : "auto";
+        if (stt->engine == avf_stt::Engine::Balbal && stt->language == "auto") {
+            stt->language = "tr";
+        }
+    }
+    if (options->temperature >= 0.0f) {
+        stt->temperature = (stt->engine == avf_stt::Engine::Balbal && options->temperature == 0.0f)
+            ? 1.0f
+            : options->temperature;
+    }
+    if (options->translate >= 0) {
+        stt->translate = (options->translate != 0);
+    }
+    if (options->beam_size >= 0) {
+        stt->beam_size = options->beam_size;
+    }
+    if (options->initial_prompt != nullptr) {
+        stt->initial_prompt = options->initial_prompt;
+    }
+    if (options->no_timestamps >= 0) {
+        stt->no_timestamps = (options->no_timestamps != 0);
+    }
+    if (options->suppress_blank >= 0) {
+        stt->suppress_blank = (options->suppress_blank != 0);
+    }
+    if (stt->engine == avf_stt::Engine::Balbal && stt->balbal) {
+        avf_balbal_set_runtime_options(
+            stt->balbal,
+            options->temperature,
+            options->balbal_blank_bias,
+            options->balbal_itn);
+    }
+    assistvoxflow::core::clear_last_error();
+    return AVF_OK;
 }
 
 avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,

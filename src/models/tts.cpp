@@ -7,6 +7,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -149,6 +150,37 @@ avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
 void avf_tts_cancel(avf_tts_t * tts) {
     if (tts && tts->engine) {
         tts->engine->cancel();
+    }
+}
+
+avf_tts_runtime_options_t avf_tts_runtime_options_default(void) {
+    avf_tts_runtime_options_t opt{};
+    opt.struct_size = sizeof(avf_tts_runtime_options_t);
+    opt.voice = nullptr;
+    opt.language = nullptr;
+    opt.steps = -1;
+    opt.speed = -1.0f;
+    opt.seed = std::numeric_limits<int32_t>::min();
+    opt.stream_chunk_tokens = -1;
+    opt.stream_first_chunk_tokens = -1;
+    opt.stream_min_chunk_tokens = -1;
+    opt.stream_chunk_tolerance_pct = -1;
+    return opt;
+}
+
+avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_t * options) {
+    if (!tts || !tts->engine || !options || options->struct_size < sizeof(avf_tts_runtime_options_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts or avf_tts_runtime_options_t");
+    }
+    try {
+        tts->engine->set_options(*options);
+        if (options->stream_chunk_tokens >= 0) {
+            tts->stream_chunk_tokens = options->stream_chunk_tokens;
+        }
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, e.what());
     }
 }
 

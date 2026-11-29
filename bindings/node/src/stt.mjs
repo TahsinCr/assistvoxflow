@@ -45,6 +45,11 @@ export class STT extends NativeHandle {
     return native.sttEngineName(this._h);
   }
 
+  setOptions(opts = {}) {
+    native.sttSetOptions(this._h, opts);
+    return this;
+  }
+
   transcribe(input) {
     if (typeof input === 'string') return native.sttTranscribeFile(this._h, input);
     return native.sttTranscribePcm(this._h, input);

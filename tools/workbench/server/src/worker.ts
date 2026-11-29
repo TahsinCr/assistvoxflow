@@ -5,7 +5,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
 
-function ttsConfigMatches(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
+function ttsWeightsMatch(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
   if (!cur) return false;
   const num = (v: any, d: number) => (v !== undefined && v !== null ? Number(v) : d);
   const str = (v: any, d: string) => (v !== undefined && v !== null ? String(v) : d);
@@ -13,17 +13,128 @@ function ttsConfigMatches(cur: Record<string, any> | undefined, req: Record<stri
     str(cur.model, 'auto') === str(req.model, 'auto') &&
     str(cur.backend, 'auto') === str(req.backend, 'auto') &&
     num(cur.device_index, -1) === num(req.device_index, -1) &&
-    num(cur.threads, 0) === num(req.threads, 0) &&
-    str(cur.language, 'tr') === str(req.language, 'tr') &&
-    str(cur.voice, '') === str(req.voice, '') &&
-    num(cur.steps, 0) === num(req.steps, 0) &&
-    num(cur.speed, 0) === num(req.speed, 0) &&
-    num(cur.seed, 42) === num(req.seed, 42) &&
-    num(cur.stream_chunk_tokens, 80) === num(req.stream_chunk_tokens, 80) &&
-    num(cur.stream_first_chunk_tokens, 45) === num(req.stream_first_chunk_tokens, 45) &&
-    num(cur.stream_min_chunk_tokens, 30) === num(req.stream_min_chunk_tokens, 30) &&
-    num(cur.stream_chunk_tolerance_pct, 20) === num(req.stream_chunk_tolerance_pct, 20)
+    num(cur.threads, 0) === num(req.threads, 0)
   );
+}
+
+function sttWeightsMatch(cur: Record<string, any> | undefined, req: Record<string, any>): boolean {
+  if (!cur) return false;
+  const num = (v: any, d: number) => (v !== undefined && v !== null ? Number(v) : d);
+  const str = (v: any, d: string) => (v !== undefined && v !== null ? String(v) : d);
+  const bool = (v: any, d: boolean) => (v !== undefined && v !== null ? Boolean(v) : d);
+  return (
+    str(cur.model, 'auto') === str(req.model, 'auto') &&
+    str(cur.backend, 'auto') === str(req.backend, 'auto') &&
+    num(cur.device_index, -1) === num(req.device_index, -1) &&
+    num(cur.threads, 0) === num(req.threads, 0) &&
+    bool(cur.flash_attn, true) === bool(req.flash_attn, true)
+  );
+}
+
+function applyTtsRuntimeOptions(entry: { inst: any; meta: Record<string, any> }, req: Record<string, any>): void {
+  const opts: Record<string, any> = {};
+  const nextCfg = { ...(entry.meta.load_cfg || {}) };
+  if (req.voice !== undefined) {
+    const v = req.voice ? String(req.voice).trim() : '';
+    opts.voice = v;
+    nextCfg.voice = v || null;
+  }
+  if (req.language !== undefined && req.language !== null) {
+    const lang = String(req.language || 'tr');
+    opts.language = lang;
+    nextCfg.language = lang;
+  }
+  if (req.steps !== undefined && req.steps !== null) {
+    opts.steps = Number(req.steps || 0);
+    nextCfg.steps = opts.steps;
+  }
+  if (req.speed !== undefined && req.speed !== null) {
+    opts.speed = Number(req.speed || 0);
+    nextCfg.speed = opts.speed;
+  }
+  if (req.seed !== undefined && req.seed !== null) {
+    opts.seed = Number(req.seed);
+    nextCfg.seed = opts.seed;
+  }
+  if (req.stream_chunk_tokens !== undefined && req.stream_chunk_tokens !== null) {
+    opts.streamChunkTokens = Number(req.stream_chunk_tokens);
+    nextCfg.stream_chunk_tokens = opts.streamChunkTokens;
+  }
+  if (req.stream_first_chunk_tokens !== undefined && req.stream_first_chunk_tokens !== null) {
+    opts.streamFirstChunkTokens = Number(req.stream_first_chunk_tokens);
+    nextCfg.stream_first_chunk_tokens = opts.streamFirstChunkTokens;
+  }
+  if (req.stream_min_chunk_tokens !== undefined && req.stream_min_chunk_tokens !== null) {
+    opts.streamMinChunkTokens = Number(req.stream_min_chunk_tokens);
+    nextCfg.stream_min_chunk_tokens = opts.streamMinChunkTokens;
+  }
+  if (req.stream_chunk_tolerance_pct !== undefined && req.stream_chunk_tolerance_pct !== null) {
+    opts.streamChunkTolerancePct = Number(req.stream_chunk_tolerance_pct);
+    nextCfg.stream_chunk_tolerance_pct = opts.streamChunkTolerancePct;
+  }
+  if (Object.keys(opts).length > 0) {
+    entry.inst.setOptions(opts);
+    entry.meta.load_cfg = nextCfg;
+  }
+}
+
+function applySttRuntimeOptions(
+  entry: { inst: any; isBalbal: boolean; meta: Record<string, any> },
+  req: Record<string, any>,
+): void {
+  const opts: Record<string, any> = {};
+  const nextCfg = { ...(entry.meta.load_cfg || {}) };
+  if (req.language !== undefined && req.language !== null) {
+    opts.language = String(req.language || 'auto');
+    nextCfg.language = opts.language;
+  }
+  if (entry.isBalbal) {
+    if (req.balbal_temperature !== undefined && req.balbal_temperature !== null) {
+      opts.temperature = Number(req.balbal_temperature);
+      nextCfg.balbal_temperature = opts.temperature;
+    }
+  } else if (req.temperature !== undefined && req.temperature !== null) {
+    opts.temperature = Number(req.temperature);
+    nextCfg.temperature = opts.temperature;
+  }
+  const whisper: Record<string, any> = {};
+  if (req.beam_size !== undefined && req.beam_size !== null) {
+    whisper.beamSize = Number(req.beam_size || 0);
+    nextCfg.beam_size = whisper.beamSize;
+  }
+  if (req.initial_prompt !== undefined) {
+    whisper.initialPrompt = req.initial_prompt ? String(req.initial_prompt) : '';
+    nextCfg.initial_prompt = whisper.initialPrompt || null;
+  }
+  if (req.translate !== undefined && req.translate !== null) {
+    whisper.translate = Boolean(req.translate);
+    nextCfg.translate = whisper.translate;
+  }
+  if (req.no_timestamps !== undefined && req.no_timestamps !== null) {
+    whisper.noTimestamps = Boolean(req.no_timestamps);
+    nextCfg.no_timestamps = whisper.noTimestamps;
+  }
+  if (req.suppress_blank !== undefined && req.suppress_blank !== null) {
+    whisper.suppressBlank = Boolean(req.suppress_blank);
+    nextCfg.suppress_blank = whisper.suppressBlank;
+  }
+  if (Object.keys(whisper).length > 0) opts.whisper = whisper;
+
+  const balbal: Record<string, any> = {};
+  if (req.balbal_blank_bias !== undefined && req.balbal_blank_bias !== null) {
+    balbal.blankBias = Number(req.balbal_blank_bias);
+    nextCfg.balbal_blank_bias = balbal.blankBias;
+  }
+  if (req.balbal_itn !== undefined && req.balbal_itn !== null) {
+    balbal.itn = Boolean(req.balbal_itn);
+    nextCfg.balbal_itn = balbal.itn;
+  }
+  if (Object.keys(balbal).length > 0) opts.balbal = balbal;
+
+  if (Object.keys(opts).length > 0) {
+    entry.inst.setOptions(opts);
+    entry.meta.load_cfg = nextCfg;
+  }
 }
 import {
   avf,
@@ -128,16 +239,20 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const text = String(p.text || '').trim();
       if (!text) throw new Error('Text must not be empty');
       const useLoaded = Boolean(p.use_loaded ?? true);
-      const canUseLoaded = useLoaded && resident.tts && ttsConfigMatches(resident.tts.meta.load_cfg, p);
-      let ttsInst = canUseLoaded ? resident.tts!.inst : null;
+      let ttsInst: any = null;
       let loadMs = 0;
       let isTemp = false;
-      if (!ttsInst && useLoaded && resident.tts) {
-        const tl0 = performance.now();
-        await loadKind('tts', p);
-        ttsInst = resident.tts!.inst;
-        loadMs = Math.round((performance.now() - tl0) * 100) / 100;
-      } else if (!ttsInst) {
+      if (useLoaded && resident.tts) {
+        if (ttsWeightsMatch(resident.tts.meta.load_cfg, p)) {
+          applyTtsRuntimeOptions(resident.tts, p);
+          ttsInst = resident.tts.inst;
+        } else {
+          const tl0 = performance.now();
+          await loadKind('tts', p);
+          ttsInst = resident.tts!.inst;
+          loadMs = Math.round((performance.now() - tl0) * 100) / 100;
+        }
+      } else {
         const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
         const tLd = performance.now();
@@ -213,11 +328,14 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'tts_stream_start': {
       const text = String(p.text || '').trim();
       if (!text) throw new Error('Text must not be empty');
-      const canUseLoaded = p.use_loaded !== false && resident.tts && ttsConfigMatches(resident.tts.meta.load_cfg, p);
-      let ttsInst = canUseLoaded ? resident.tts!.inst : null;
+      let ttsInst: any = null;
       let loadMs = 0;
-      const usedPreloaded = Boolean(ttsInst);
-      if (!ttsInst) {
+      let usedPreloaded = false;
+      if (p.use_loaded !== false && resident.tts && ttsWeightsMatch(resident.tts.meta.load_cfg, p)) {
+        applyTtsRuntimeOptions(resident.tts, p);
+        ttsInst = resident.tts.inst;
+        usedPreloaded = true;
+      } else {
         const tl0 = performance.now();
         const modelPath = await resolveModelPath('tts', String(p.model || 'auto'));
         if (!modelPath) throw new Error(`TTS model not found: ${p.model}`);
@@ -312,10 +430,25 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         }
 
         let sttEntry = p.use_loaded !== false ? resident.stt : null;
-        let sttInst = sttEntry?.inst;
-        let isBalbal = sttEntry?.isBalbal ?? false;
+        let sttInst: any = null;
+        let isBalbal = false;
         let loadMs = 0;
-        if (!sttInst) {
+        let usedPreloaded = false;
+        if (sttEntry) {
+          if (sttWeightsMatch(sttEntry.meta.load_cfg, p)) {
+            applySttRuntimeOptions(sttEntry, p);
+            sttInst = sttEntry.inst;
+            isBalbal = sttEntry.isBalbal;
+            usedPreloaded = true;
+          } else {
+            const tLd = performance.now();
+            await loadKind('stt', p);
+            sttEntry = resident.stt!;
+            sttInst = sttEntry.inst;
+            isBalbal = sttEntry.isBalbal;
+            loadMs = Math.round((performance.now() - tLd) * 100) / 100;
+          }
+        } else {
           const sp = await resolveModelPath('stt', String(p.model || 'auto'));
           if (!sp) throw new Error(`STT model not found: ${p.model}`);
           const tLd = performance.now();
@@ -345,11 +478,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         const t0 = performance.now();
         const res = sttInst.transcribe(pcm);
         const wallMs = performance.now() - t0;
-        if (sttEntry && !tempStt) recordUse('stt', wallMs);
+        if (usedPreloaded) recordUse('stt', wallMs);
 
         return {
           active_backend: sttInst.activeBackend,
-          used_preloaded: Boolean(sttEntry && !tempStt),
+          used_preloaded: usedPreloaded,
           load_ms: loadMs,
           orig_sample_rate: origSr,
           audio_sec: Math.round(audioSec * 1000) / 1000,

@@ -134,6 +134,34 @@ static char * opt_str(napi_env env, napi_value obj, const char * k) {
     return dup_js_str(env, v);
 }
 
+static char * opt_str_nullable(napi_env env, napi_value obj, const char * k, bool * out_present) {
+    *out_present = false;
+    bool has = false;
+    if (napi_has_named_property(env, obj, k, &has) != napi_ok || !has) return NULL;
+    napi_value v = NULL;
+    if (napi_get_named_property(env, obj, k, &v) != napi_ok) return NULL;
+    napi_valuetype vt = napi_undefined;
+    napi_typeof(env, v, &vt);
+    if (vt == napi_undefined) return NULL;
+    *out_present = true;
+    if (vt == napi_null) {
+        char * empty = (char *)malloc(1);
+        if (empty) empty[0] = '\0';
+        return empty;
+    }
+    char * s = dup_js_str(env, v);
+    if (!s) *out_present = false;
+    return s;
+}
+
+static int8_t opt_tribool(napi_env env, napi_value obj, const char * k) {
+    napi_value v = NULL;
+    if (!get_opt_prop(env, obj, k, &v)) return -1;
+    bool b = false;
+    if (napi_get_value_bool(env, v, &b) != napi_ok) return -1;
+    return b ? 1 : 0;
+}
+
 static napi_value audio_buf_to_js(napi_env env, avf_audio_buffer_t * buf) {
     napi_value obj = NULL;
     napi_create_object(env, &obj);
@@ -705,6 +733,73 @@ static napi_value js_stt_engine_name(napi_env env, napi_callback_info info) {
     return out;
 }
 
+static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_stt_t * h = (avf_stt_t *)unwrap_handle(env, argv[0]);
+    if (!h) return NULL;
+    avf_stt_runtime_options_t opts = avf_stt_runtime_options_default();
+    char * lang = NULL;
+    char * prompt = NULL;
+    if (argc >= 2) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, argv[1], &vt);
+        if (vt == napi_object) {
+            lang = opt_str(env, argv[1], "language");
+            if (lang) opts.language = lang;
+            opts.temperature = (float)opt_f64(env, argv[1], "temperature", opts.temperature);
+
+            napi_value w_obj = NULL;
+            if (get_opt_prop(env, argv[1], "whisper", &w_obj)) {
+                int8_t tr = opt_tribool(env, w_obj, "translate");
+                if (tr >= 0) opts.translate = tr;
+                opts.beam_size = opt_i32(env, w_obj, "beamSize", opts.beam_size);
+                bool has_wp = false;
+                char * wp = opt_str_nullable(env, w_obj, "initialPrompt", &has_wp);
+                if (has_wp && wp) { prompt = wp; opts.initial_prompt = prompt; }
+                else free(wp);
+                int8_t nt = opt_tribool(env, w_obj, "noTimestamps");
+                if (nt >= 0) opts.no_timestamps = nt;
+                int8_t sb = opt_tribool(env, w_obj, "suppressBlank");
+                if (sb >= 0) opts.suppress_blank = sb;
+            }
+            {
+                int8_t tr = opt_tribool(env, argv[1], "translate");
+                if (tr >= 0) opts.translate = tr;
+                opts.beam_size = opt_i32(env, argv[1], "beamSize", opts.beam_size);
+                bool has_tp = false;
+                char * tp = opt_str_nullable(env, argv[1], "initialPrompt", &has_tp);
+                if (has_tp && tp) { free(prompt); prompt = tp; opts.initial_prompt = prompt; }
+                else free(tp);
+                int8_t nt = opt_tribool(env, argv[1], "noTimestamps");
+                if (nt >= 0) opts.no_timestamps = nt;
+                int8_t sb = opt_tribool(env, argv[1], "suppressBlank");
+                if (sb >= 0) opts.suppress_blank = sb;
+            }
+
+            napi_value b_obj = NULL;
+            if (get_opt_prop(env, argv[1], "balbal", &b_obj)) {
+                opts.balbal_blank_bias = (float)opt_f64(env, b_obj, "blankBias", opts.balbal_blank_bias);
+                int8_t bi = opt_tribool(env, b_obj, "itn");
+                if (bi >= 0) opts.balbal_itn = bi;
+            }
+            opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "blankBias", opts.balbal_blank_bias);
+            opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "balbalBlankBias", opts.balbal_blank_bias);
+            {
+                int8_t bi = opt_tribool(env, argv[1], "itn");
+                if (bi >= 0) opts.balbal_itn = bi;
+                int8_t bbi = opt_tribool(env, argv[1], "balbalItn");
+                if (bbi >= 0) opts.balbal_itn = bbi;
+            }
+        }
+    }
+    avf_status_t st = avf_stt_set_options(h, &opts);
+    free(lang);
+    free(prompt);
+    if (!check_avf(env, st)) return NULL;
+    return NULL;
+}
+
 static napi_value js_balbal_create(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -765,6 +860,7 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     if (argc >= 1) {
         cfg.steps = opt_i32(env, argv[0], "steps", cfg.steps);
         cfg.speed = (float)opt_f64(env, argv[0], "speed", cfg.speed);
+        cfg.seed = opt_i32(env, argv[0], "seed", cfg.seed);
         cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
         cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
         cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
@@ -791,6 +887,39 @@ static napi_value js_tts_active_backend(napi_env env, napi_callback_info info) {
     const char * s = avf_tts_active_backend(h);
     napi_create_string_utf8(env, s ? s : "", NAPI_AUTO_LENGTH, &out);
     return out;
+}
+
+static napi_value js_tts_set_options(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
+    if (!h) return NULL;
+    avf_tts_runtime_options_t opts = avf_tts_runtime_options_default();
+    char * voice = NULL;
+    char * lang = NULL;
+    if (argc >= 2) {
+        napi_valuetype vt = napi_undefined;
+        napi_typeof(env, argv[1], &vt);
+        if (vt == napi_object) {
+            bool has_voice = false;
+            voice = opt_str_nullable(env, argv[1], "voice", &has_voice);
+            if (has_voice && voice) opts.voice = voice;
+            lang = opt_str(env, argv[1], "language");
+            if (lang) opts.language = lang;
+            opts.steps = opt_i32(env, argv[1], "steps", opts.steps);
+            opts.speed = (float)opt_f64(env, argv[1], "speed", opts.speed);
+            opts.seed = opt_i32(env, argv[1], "seed", opts.seed);
+            opts.stream_chunk_tokens = opt_i32(env, argv[1], "streamChunkTokens", opts.stream_chunk_tokens);
+            opts.stream_first_chunk_tokens = opt_i32(env, argv[1], "streamFirstChunkTokens", opts.stream_first_chunk_tokens);
+            opts.stream_min_chunk_tokens = opt_i32(env, argv[1], "streamMinChunkTokens", opts.stream_min_chunk_tokens);
+            opts.stream_chunk_tolerance_pct = opt_i32(env, argv[1], "streamChunkTolerancePct", opts.stream_chunk_tolerance_pct);
+        }
+    }
+    avf_status_t st = avf_tts_set_options(h, &opts);
+    free(voice);
+    free(lang);
+    if (!check_avf(env, st)) return NULL;
+    return NULL;
 }
 
 typedef struct {
@@ -1190,6 +1319,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "sttCreate", NULL, js_stt_create, NULL, NULL, NULL, napi_default, NULL },
         { "sttActiveBackend", NULL, js_stt_active_backend, NULL, NULL, NULL, napi_default, NULL },
         { "sttEngineName", NULL, js_stt_engine_name, NULL, NULL, NULL, napi_default, NULL },
+        { "sttSetOptions", NULL, js_stt_set_options, NULL, NULL, NULL, napi_default, NULL },
         { "sttTranscribePcm", NULL, js_stt_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "sttTranscribeFile", NULL, js_stt_transcribe_file, NULL, NULL, NULL, napi_default, NULL },
         { "sttFree", NULL, js_stt_free, NULL, NULL, NULL, napi_default, NULL },
@@ -1199,6 +1329,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "balbalFree", NULL, js_balbal_free, NULL, NULL, NULL, napi_default, NULL },
         { "ttsCreate", NULL, js_tts_create, NULL, NULL, NULL, napi_default, NULL },
         { "ttsActiveBackend", NULL, js_tts_active_backend, NULL, NULL, NULL, napi_default, NULL },
+        { "ttsSetOptions", NULL, js_tts_set_options, NULL, NULL, NULL, napi_default, NULL },
         { "ttsSynthesize", NULL, js_tts_synthesize, NULL, NULL, NULL, napi_default, NULL },
         { "ttsSynthesizeStream", NULL, js_tts_synthesize_stream, NULL, NULL, NULL, napi_default, NULL },
         { "ttsCancel", NULL, js_tts_cancel, NULL, NULL, NULL, napi_default, NULL },
