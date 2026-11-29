@@ -34,7 +34,7 @@ class TTS(NativeHandle):
         stream_chunk_tokens: int = 80,
         stream_first_chunk_tokens: int = 45,
         stream_min_chunk_tokens: int = 30,
-        stream_chunk_tolerance_pct: int = 20,
+        stream_chunk_tolerance_pct: int = 30,
         prewarm: bool = True,
         registry: ModelRegistry = DEFAULT_REGISTRY,
     ) -> None:

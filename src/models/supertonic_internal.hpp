@@ -352,7 +352,7 @@ struct EngineOptions {
     //                               Default 30.
     int stream_chunk_tokens        = 0;
     int stream_first_chunk_tokens  = 0;
-    int stream_chunk_tolerance_pct = 20;
+    int stream_chunk_tolerance_pct = 30;
     int stream_min_chunk_tokens    = 30;
 
     // follow-up — first-synth-latency pre-warming.
@@ -1659,7 +1659,7 @@ std::vector<std::string> split_for_streaming(
     const std::string & text,
     int target_tokens,
     int first_chunk_tokens = 0,
-    int tolerance_pct      = 20,
+    int tolerance_pct      = 30,
     int min_chunk_tokens   = 30);
 
 // Sentence-end predicate over a Unicode code point.  Public so the

@@ -8,6 +8,9 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <memory>
 #include <string>
 
@@ -35,7 +38,7 @@ avf_tts_config_t avf_tts_config_default(void) {
     cfg.prewarm = false;
     cfg.stream_first_chunk_tokens = 45;
     cfg.stream_min_chunk_tokens = 30;
-    cfg.stream_chunk_tolerance_pct = 20;
+    cfg.stream_chunk_tolerance_pct = 30;
     return cfg;
 }
 
@@ -77,7 +80,11 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
 }
 
 void avf_tts_free(avf_tts_t * tts) {
+    if (!tts) return;
     delete tts;
+#if defined(__linux__) && defined(__GLIBC__)
+    malloc_trim(0);
+#endif
 }
 
 const char * avf_tts_active_backend(const avf_tts_t * tts) {

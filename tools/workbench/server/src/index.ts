@@ -40,9 +40,11 @@ const wsTtsStreams = new Map<
   {
     pacing: 'just_in_time' | 'burst';
     safetyBufferMs: number;
+    tolerancePct: number;
     recentSynthMs: number[];
     startedAt: number;
     emittedAudioMs: number;
+    emittedChunks: number;
     queue: any[];
     pumping: boolean;
     stopped: boolean;
@@ -114,10 +116,10 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
         if (st.recentSynthMs.length > 5) st.recentSynthMs.shift();
       }
       const maxSynthMs = st.recentSynthMs.length > 0 ? Math.max(...st.recentSynthMs) : 0;
-      const adaptiveLeadMs = maxSynthMs + st.safetyBufferMs;
+      const adaptiveLeadMs = maxSynthMs * (1 + st.tolerancePct / 100) + st.safetyBufferMs;
 
       if (st.startedAt === 0) st.startedAt = performance.now();
-      if (st.pacing === 'just_in_time' && st.emittedAudioMs > 0) {
+      if (st.pacing === 'just_in_time' && st.emittedChunks >= 2 && st.emittedAudioMs > 0) {
         const playedMs = performance.now() - st.startedAt;
         const bufferedAheadMs = st.emittedAudioMs - playedMs;
         const waitMs = bufferedAheadMs - adaptiveLeadMs;
@@ -151,6 +153,7 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
       });
       if (ws.readyState === WebSocket.OPEN) ws.send(pcm16);
       st.emittedAudioMs += ev.audio_ms;
+      st.emittedChunks += 1;
     }
   } finally {
     st.pumping = false;
@@ -687,9 +690,11 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
     wsTtsStreams.set(wsId, {
       pacing: 'just_in_time',
       safetyBufferMs: 500,
+      tolerancePct: 30,
       recentSynthMs: [],
       startedAt: 0,
       emittedAudioMs: 0,
+      emittedChunks: 0,
       queue: [],
       pumping: false,
       stopped: false,
@@ -729,9 +734,11 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         st.cancelWait = null;
         st.startedAt = 0;
         st.emittedAudioMs = 0;
+        st.emittedChunks = 0;
         const pace = msg.pace_mode ?? msg.pacing;
         st.pacing = pace === 'burst' ? 'burst' : 'just_in_time';
         st.safetyBufferMs = Math.max(0, Number(msg.jit_lookahead_sec ?? 0.5)) * 1000;
+        st.tolerancePct = Math.max(0, Math.min(100, Number(msg.stream_chunk_tolerance_pct ?? 30)));
         try {
           const stats = await callWorker('tts_stream_start', { ...msg, wsId });
           while (st.pumping && !st.stopped) {

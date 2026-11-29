@@ -2373,7 +2373,7 @@ void Engine::set_runtime_options(const std::string * voice,
         pimpl_->opts.stream_min_chunk_tokens = (stream_min_chunk_tokens > 0) ? stream_min_chunk_tokens : 30;
     }
     if (stream_chunk_tolerance_pct >= 0) {
-        pimpl_->opts.stream_chunk_tolerance_pct = (stream_chunk_tolerance_pct > 0) ? stream_chunk_tolerance_pct : 20;
+        pimpl_->opts.stream_chunk_tolerance_pct = (stream_chunk_tolerance_pct > 0) ? stream_chunk_tolerance_pct : 30;
     }
 }
 
@@ -2461,7 +2461,7 @@ public:
         opts.stream_min_chunk_tokens =
             config.stream_min_chunk_tokens > 0 ? config.stream_min_chunk_tokens : 30;
         opts.stream_chunk_tolerance_pct =
-            config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 20;
+            config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 30;
         const std::string warm_text =
             (opts.language == "tr")
                 ? "Merhaba, bugün ses sentezi testi yapıyoruz. Akış önbelleğini ısıtıyoruz."
@@ -2477,6 +2477,13 @@ public:
         }
         // Probe native sample rate via a lightweight metadata check or default 44100;
         // Supertonic GGUF stores 44100 Hz (updated on first synthesis if different).
+    }
+
+    ~SupertonicTtsEngine() override {
+        if (engine_) {
+            engine_->release_thread_resources();
+        }
+        engine_.reset();
     }
 
     int32_t native_sample_rate() const override {

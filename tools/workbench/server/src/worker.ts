@@ -294,7 +294,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           streamChunkTokens: p.stream_chunk_tokens !== undefined ? Number(p.stream_chunk_tokens) : 80,
           streamFirstChunkTokens: p.stream_first_chunk_tokens !== undefined ? Number(p.stream_first_chunk_tokens) : 45,
           streamMinChunkTokens: p.stream_min_chunk_tokens !== undefined ? Number(p.stream_min_chunk_tokens) : 30,
-          streamChunkTolerancePct: p.stream_chunk_tolerance_pct !== undefined ? Number(p.stream_chunk_tolerance_pct) : 20,
+          streamChunkTolerancePct: p.stream_chunk_tolerance_pct !== undefined ? Number(p.stream_chunk_tolerance_pct) : 30,
           prewarm: Boolean(p.prewarm ?? true),
         });
         loadMs = Math.round((performance.now() - tLd) * 100) / 100;
