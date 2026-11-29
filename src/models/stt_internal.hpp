@@ -20,3 +20,14 @@ struct avf_stt {
     bool suppress_blank = true;
     std::string active_backend;
 };
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void avf_balbal_set_runtime_options(struct avf_balbal * balbal,
+                                    float temperature,
+                                    float blank_bias,
+                                    int8_t itn);
+#ifdef __cplusplus
+}
+#endif

@@ -12,6 +12,7 @@ from ctypes import (
     c_char,
     c_char_p,
     c_float,
+    c_int8,
     c_int32,
     c_int64,
     c_size_t,
@@ -178,6 +179,21 @@ class AvfSttConfig(Structure):
     ]
 
 
+class AvfSttRuntimeOptions(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("language", c_char_p),
+        ("temperature", c_float),
+        ("translate", c_int8),
+        ("beam_size", c_int32),
+        ("initial_prompt", c_char_p),
+        ("no_timestamps", c_int8),
+        ("suppress_blank", c_int8),
+        ("balbal_blank_bias", c_float),
+        ("balbal_itn", c_int8),
+    ]
+
+
 class AvfSttStreamConfig(Structure):
     _fields_ = [
         ("struct_size", c_uint32),
@@ -217,6 +233,21 @@ class AvfTtsConfig(Structure):
         ("threads", c_int32),
         ("stream_chunk_tokens", c_int32),
         ("prewarm", c_bool),
+        ("stream_first_chunk_tokens", c_int32),
+        ("stream_min_chunk_tokens", c_int32),
+        ("stream_chunk_tolerance_pct", c_int32),
+    ]
+
+
+class AvfTtsRuntimeOptions(Structure):
+    _fields_ = [
+        ("struct_size", c_uint32),
+        ("voice", c_char_p),
+        ("language", c_char_p),
+        ("steps", c_int32),
+        ("speed", c_float),
+        ("seed", c_int32),
+        ("stream_chunk_tokens", c_int32),
         ("stream_first_chunk_tokens", c_int32),
         ("stream_min_chunk_tokens", c_int32),
         ("stream_chunk_tolerance_pct", c_int32),
@@ -367,6 +398,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_stt_active_backend.restype = c_char_p
     lib.avf_stt_engine_name.argtypes = [c_void_p]
     lib.avf_stt_engine_name.restype = c_char_p
+    lib.avf_stt_runtime_options_default.restype = AvfSttRuntimeOptions
+    lib.avf_stt_set_options.argtypes = [c_void_p, POINTER(AvfSttRuntimeOptions)]
+    lib.avf_stt_set_options.restype = c_int32
     lib.avf_stt_transcribe_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(AvfSttResult)]
     lib.avf_stt_transcribe_pcm.restype = c_int32
     lib.avf_stt_transcribe_file.argtypes = [c_void_p, c_char_p, c_void_p, c_void_p, POINTER(AvfSttResult)]
@@ -406,6 +440,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_tts_synthesize_stream.argtypes = [c_void_p, c_char_p, TTS_CHUNK_CB, c_void_p]
     lib.avf_tts_synthesize_stream.restype = c_int32
     lib.avf_tts_cancel.argtypes = [c_void_p]
+    lib.avf_tts_runtime_options_default.restype = AvfTtsRuntimeOptions
+    lib.avf_tts_set_options.argtypes = [c_void_p, POINTER(AvfTtsRuntimeOptions)]
+    lib.avf_tts_set_options.restype = c_int32
 
     # VAD
     lib.avf_vad_config_default.restype = AvfVadConfig

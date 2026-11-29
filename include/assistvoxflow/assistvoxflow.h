@@ -86,6 +86,24 @@ AVF_API void avf_stt_free(avf_stt_t * stt);
 AVF_API const char * avf_stt_active_backend(const avf_stt_t * stt);
 AVF_API const char * avf_stt_engine_name(const avf_stt_t * stt); /* "whisper" or "balbal" */
 
+/* Runtime-mutable STT inference options (zero-reload).
+ * Sentinels mean "keep current": NULL (strings), -1 / <0 (bools / counts / temperature), NaN (balbal_blank_bias). */
+typedef struct avf_stt_runtime_options_t {
+    uint32_t struct_size;
+    const char * language;       /* NULL => keep current */
+    float temperature;           /* < 0.0f => keep current; 0.0f => engine default */
+    int8_t translate;            /* -1 => keep current, 0 => false, 1 => true */
+    int32_t beam_size;           /* < 0 => keep current; 0 => greedy */
+    const char * initial_prompt; /* NULL => keep current; "" => clear */
+    int8_t no_timestamps;        /* -1 => keep current, 0 => false, 1 => true */
+    int8_t suppress_blank;       /* -1 => keep current, 0 => false, 1 => true */
+    float balbal_blank_bias;     /* NaN => keep current */
+    int8_t balbal_itn;           /* -1 => keep current, 0 => false, 1 => true */
+} avf_stt_runtime_options_t;
+
+AVF_API avf_stt_runtime_options_t avf_stt_runtime_options_default(void);
+AVF_API avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_t * options);
+
 /* Input must be 16 kHz mono float32 PCM. */
 AVF_API avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
                                             const float * samples_16k_f32,
@@ -174,6 +192,24 @@ AVF_API avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
                                                void * user_data);
 
 AVF_API void avf_tts_cancel(avf_tts_t * tts);
+
+/* Runtime-mutable TTS synthesis & streaming options (zero-reload).
+ * Sentinels mean "keep current": NULL (strings), <0 (steps / speed / stream_*), INT32_MIN (seed). */
+typedef struct avf_tts_runtime_options_t {
+    uint32_t struct_size;
+    const char * voice;                 /* NULL => keep current; "" => GGUF default */
+    const char * language;              /* NULL => keep current */
+    int32_t steps;                      /* < 0 => keep current; 0 => GGUF default */
+    float speed;                        /* < 0.0f => keep current; 0.0f => GGUF default */
+    int32_t seed;                       /* INT32_MIN => keep current */
+    int32_t stream_chunk_tokens;        /* < 0 => keep current; 0 => single pass */
+    int32_t stream_first_chunk_tokens;  /* < 0 => keep current; 0 => same as stream_chunk_tokens */
+    int32_t stream_min_chunk_tokens;    /* < 0 => keep current; 0 => default floor (30) */
+    int32_t stream_chunk_tolerance_pct; /* < 0 => keep current; 0 => default tolerance (20) */
+} avf_tts_runtime_options_t;
+
+AVF_API avf_tts_runtime_options_t avf_tts_runtime_options_default(void);
+AVF_API avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_t * options);
 
 /* -------------------------------------------------------------------------- */
 /* Level 1: Independent Silero VAD                                            */

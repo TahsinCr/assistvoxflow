@@ -13,13 +13,14 @@ export class TTS extends NativeHandle {
     language = 'en',
     steps = 0,
     speed = 0.0,
+    seed = 42,
     backend = 'auto',
     deviceIndex = -1,
     threads = 0,
-    streamChunkTokens = 300,
-    streamFirstChunkTokens = 0,
-    streamMinChunkTokens = 0,
-    streamChunkTolerancePct = 0,
+    streamChunkTokens = 80,
+    streamFirstChunkTokens = 45,
+    streamMinChunkTokens = 30,
+    streamChunkTolerancePct = 20,
     prewarm = true,
     registry = defaultRegistry,
   } = {}) {
@@ -31,6 +32,7 @@ export class TTS extends NativeHandle {
         language,
         steps,
         speed,
+        seed,
         backend: parseBackend(backend),
         deviceIndex,
         threads,
@@ -45,6 +47,11 @@ export class TTS extends NativeHandle {
 
   get activeBackend() {
     return native.ttsActiveBackend(this._h);
+  }
+
+  setOptions(opts = {}) {
+    native.ttsSetOptions(this._h, opts);
+    return this;
   }
 
   synthesize(text) {

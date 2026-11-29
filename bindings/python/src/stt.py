@@ -73,6 +73,60 @@ class STT(NativeHandle):
         val = self._lib.avf_stt_engine_name(self._handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
+    def set_options(
+        self,
+        *,
+        language: str | None = None,
+        temperature: float | None = None,
+        translate: bool | None = None,
+        beam_size: int | None = None,
+        initial_prompt: str | None = None,
+        no_timestamps: bool | None = None,
+        suppress_blank: bool | None = None,
+        balbal_blank_bias: float | None = None,
+        balbal_itn: bool | None = None,
+        whisper: WhisperOptions | None = None,
+        balbal: BalbalOptions | None = None,
+    ) -> STT:
+        """Update runtime-mutable STT inference options in-place without reloading weights."""
+        opts = self._lib.avf_stt_runtime_options_default()
+        keep_refs: list[bytes] = []
+        if language is not None:
+            b_lang = c_str(language)
+            keep_refs.append(b_lang)
+            opts.language = b_lang
+        if temperature is not None:
+            opts.temperature = float(temperature)
+        if whisper is not None:
+            opts.translate = 1 if whisper.translate else 0
+            opts.beam_size = int(whisper.beam_size)
+            b_wp = c_str(whisper.initial_prompt or "")
+            keep_refs.append(b_wp)
+            opts.initial_prompt = b_wp
+            opts.no_timestamps = 1 if whisper.no_timestamps else 0
+            opts.suppress_blank = 1 if whisper.suppress_blank else 0
+        if balbal is not None:
+            opts.balbal_blank_bias = float(balbal.blank_bias)
+            opts.balbal_itn = 1 if balbal.itn else 0
+        if translate is not None:
+            opts.translate = 1 if translate else 0
+        if beam_size is not None:
+            opts.beam_size = int(beam_size)
+        if initial_prompt is not None:
+            b_ip = c_str(initial_prompt)
+            keep_refs.append(b_ip)
+            opts.initial_prompt = b_ip
+        if no_timestamps is not None:
+            opts.no_timestamps = 1 if no_timestamps else 0
+        if suppress_blank is not None:
+            opts.suppress_blank = 1 if suppress_blank else 0
+        if balbal_blank_bias is not None:
+            opts.balbal_blank_bias = float(balbal_blank_bias)
+        if balbal_itn is not None:
+            opts.balbal_itn = 1 if balbal_itn else 0
+        check(self._lib.avf_stt_set_options(self._handle, ctypes.byref(opts)))
+        return self
+
     def transcribe(
         self,
         audio: str | Path | Sequence[float] | object,

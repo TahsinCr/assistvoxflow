@@ -136,10 +136,39 @@ export interface BalbalOptions {
   itn?: boolean;
 }
 
+export interface SttRuntimeOptions {
+  language?: string;
+  temperature?: number;
+  translate?: boolean;
+  beamSize?: number;
+  initialPrompt?: string | null;
+  noTimestamps?: boolean;
+  suppressBlank?: boolean;
+  blankBias?: number;
+  balbalBlankBias?: number;
+  itn?: boolean;
+  balbalItn?: boolean;
+  whisper?: WhisperOptions;
+  balbal?: BalbalOptions;
+}
+
+export interface TtsRuntimeOptions {
+  voice?: string | null;
+  language?: string;
+  steps?: number;
+  speed?: number;
+  seed?: number;
+  streamChunkTokens?: number;
+  streamFirstChunkTokens?: number;
+  streamMinChunkTokens?: number;
+  streamChunkTolerancePct?: number;
+}
+
 export class STT {
   static create(opts?: { model?: string; quant?: string; language?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; whisper?: WhisperOptions; balbal?: BalbalOptions; registry?: ModelRegistry }): Promise<STT>;
   readonly activeBackend: string;
   readonly engineName: string;
+  setOptions(opts: SttRuntimeOptions): this;
   transcribe(input: string | Float32Array): SttResult;
   readonly closed: boolean;
   close(): void;
@@ -147,8 +176,9 @@ export class STT {
 }
 
 export class TTS {
-  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
+  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; seed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
   readonly activeBackend: string;
+  setOptions(opts: TtsRuntimeOptions): this;
   synthesize(text: string): AudioBuffer;
   synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void): void;
   cancel(): void;

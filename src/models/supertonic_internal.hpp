@@ -477,6 +477,18 @@ public:
     // A subsequent synthesize() starts a new request with cancellation cleared.
     void cancel();
 
+    // Mutate runtime synthesis & streaming options without reloading weights.
+    // Throws std::runtime_error if a newly specified baked voice name is unknown.
+    void set_runtime_options(const std::string * voice,
+                             const std::string * language,
+                             int steps,
+                             float speed,
+                             int seed,
+                             int stream_chunk_tokens,
+                             int stream_first_chunk_tokens,
+                             int stream_min_chunk_tokens,
+                             int stream_chunk_tolerance_pct);
+
     // Release inference caches on the calling thread while this engine is alive.
     // Call after its last synthesis on a worker, before that worker exits.
     void release_thread_resources() noexcept;
