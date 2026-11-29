@@ -2,21 +2,6 @@
 
 #include "models/supertonic_internal.hpp"
 
-// === Source: log.cpp ===
-#define TTS_CPP_BUILD
-
-extern "C" TTS_CPP_API void tts_cpp_log_set(ggml_log_callback cb, void * user_data) {
-    // Today this is just a thin forward over ggml_log_set: tts-cpp does
-    // not yet have an internal log_impl that fans out from chatterbox /
-    // supertonic source code through a separate sink, so there's nothing
-    // to keep in sync with ggml's own (cb, user_data) pair.  The forward
-    // is here so consumers can install one callback that catches both
-    // ggml-internal logs and any future tts-cpp-internal log_impl
-    // emissions through the same entry point.  Add a parakeet-style
-    // log_impl when the first such site lands.
-    ggml_log_set(cb, user_data);
-}
-
 // === Source: backend_selection.cpp ===
 
 #include "ggml-backend.h"
@@ -3733,36 +3718,6 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                         model.source_tensors[aliases[i]] = it->second;
                     }
                 }
-            }
-        }
-
-        // backward compatibility for GGUFs produced by the
-        // pre-v3 converter, which ship *no* alias arrays.  The v3 runtime
-        // binds the vocoder embed/head conv weights and the speech-prompted
-        // text-encoder projections by stable canonical names; on an older
-        // GGUF those canonical keys are absent and only the legacy
-        // Supertonic-1/2 ONNX auto-ids exist.  Map each canonical name to
-        // its v2 primary so existing GGUFs keep loading without a
-        // re-conversion.  This is a no-op for v3 / freshly re-converted v2
-        // models, where the converter already registered the canonical key
-        // in the alias pass above (the `find(canonical)` guard skips them).
-        {
-            static const std::pair<const char *, const char *> kLegacyV2Aliases[] = {
-                { "vocoder:node:/decoder/embed/net/Conv#1",                                             "vocoder:onnx::Conv_1440" },
-                { "vocoder:node:/decoder/embed/net/Conv#2",                                             "vocoder:onnx::Conv_1441" },
-                { "vocoder:node:/decoder/head/act/PRelu#1",                                             "vocoder:onnx::PRelu_1505" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention1.W_query.linear.weight", "text_encoder:onnx::MatMul_3678" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention1.W_value.linear.weight", "text_encoder:onnx::MatMul_3680" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention1.out_fc.linear.weight",  "text_encoder:onnx::MatMul_3681" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention2.W_query.linear.weight", "text_encoder:onnx::MatMul_3682" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention2.W_value.linear.weight", "text_encoder:onnx::MatMul_3684" },
-                { "text_encoder:tts.ttl.speech_prompted_text_encoder.attention2.out_fc.linear.weight",  "text_encoder:onnx::MatMul_3685" },
-            };
-            for (const auto & [canonical, legacy] : kLegacyV2Aliases) {
-                if (model.source_tensors.find(canonical) != model.source_tensors.end()) continue;
-                auto it = model.source_tensors.find(legacy);
-                if (it == model.source_tensors.end() || !it->second) continue;
-                model.source_tensors[canonical] = it->second;
             }
         }
 

@@ -136,15 +136,6 @@ export class STT {
   close(): void;
 }
 
-/** @deprecated Prefer unified STT.create(). */
-export class BalbalSTT {
-  static create(opts?: { model?: string; quant?: string; backend?: BackendMode; deviceIndex?: number; threads?: number; temperature?: number; blankBias?: number; itn?: boolean; registry?: ModelRegistry }): Promise<BalbalSTT>;
-  readonly activeBackend: string;
-  readonly engineName: string;
-  transcribe(input: string | Float32Array): SttResult;
-  close(): void;
-}
-
 export class TTS {
   static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
   readonly activeBackend: string;

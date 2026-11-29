@@ -550,34 +550,6 @@ class STT:
         return _stt_from_c(res)
 
 
-class BalbalSTT(STT):
-    """Deprecated compatibility alias; prefer unified STT()."""
-
-    def __init__(
-        self,
-        model: str | Path = "balbal-v2-manas",
-        quant: str = "q8_0",
-        backend: str = "auto",
-        device_index: int = -1,
-        threads: int = 0,
-        temperature: float = 1.0,
-        blank_bias: float = 0.0,
-        itn: bool = True,
-        registry: ModelRegistry = _DEFAULT_REGISTRY,
-    ) -> None:
-        super().__init__(
-            model=model,
-            quant=quant,
-            language="tr",
-            backend=backend,
-            device_index=device_index,
-            threads=threads,
-            temperature=temperature,
-            balbal=BalbalOptions(blank_bias=blank_bias, itn=itn),
-            registry=registry,
-        )
-
-
 class TTS:
     def __init__(
         self,

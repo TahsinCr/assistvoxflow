@@ -57,40 +57,6 @@
 #    define TTS_CPP_API
 #  endif
 #endif
-// --- log.h ---
-
-// Install a ggml_log_callback for libtts-cpp; nullptr restores stderr.
-//
-// Forwards to ggml_log_set so ggml and tts-cpp share one sink.  Today
-// the call is a thin pass-through: tts-cpp doesn't yet have an internal
-// log_impl that fans out from chatterbox / supertonic source code, so
-// the only consumer of the (cb, user_data) pair is ggml itself.  When
-// such an internal site lands we'll mirror parakeet-cpp's
-// std::atomic<std::shared_ptr<sink>> pattern; until then, the
-// thread-safety guarantee is whatever ggml_log_set provides on the
-// host's ggml build (upstream stores the cb and user_data in two
-// separate static globals, so concurrent installers can transiently
-// observe a (new_cb, old_user_data) mismatch - host code that calls
-// tts_cpp_log_set from multiple threads should serialise externally).
-//
-// Default behaviour, when this function is NEVER called: ggml uses its
-// own default sink (writes to stderr unconditionally), and any
-// chatterbox/supertonic-internal log sites that fan out through ggml
-// inherit that default.  Hosts that want gated / structured logging
-// (telemetry pipelines, Bare addons, ...) install their own callback
-// here.
-
-#include "ggml.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-TTS_CPP_API void tts_cpp_log_set(ggml_log_callback cb, void * user_data);
-
-#ifdef __cplusplus
-}
-#endif
 // --- backend.h ---
 
 namespace tts_cpp {
@@ -102,73 +68,13 @@ enum class BackendDevice : int {
 };
 
 }
-// --- voice_controls.h ---
-
-// Canonical cross-engine conditioning vocabulary. One vocabulary is defined
-// here; each engine declares the subset it supports and rejects the rest.
-
-
+// --- voice_controls.h (minimal Supertonic subset) ---
 #include <string>
-#include <vector>
-
-namespace tts_cpp {
-namespace controls {
-
-// Identifies an engine for a capability query, so a host can enumerate what
-// is settable before loading a model. Append new engines at the end.
-enum class EngineId : int {
-    Parler = 0,
-    CosyVoice,
-    Supertonic,
-    Chatterbox,
-    Audio8,
-};
-
-// Stable lowercase wire name: parler | cosyvoice | supertonic | chatterbox |
-// audio8.
-TTS_CPP_API const char * engine_name(EngineId engine);
-
-// Every EngineId in declaration order, so a binding can walk the capability
-// matrix without hard-coding the enum on its own side.
-TTS_CPP_API const std::vector<EngineId> & all_engines();
-
-// Case-insensitive inverse of engine_name(). Throws std::invalid_argument
-// listing the known names.
-TTS_CPP_API EngineId engine_from_name(const std::string & name);
-
-// The canonical emotion vocabulary, in model-card order. "anger" is the
-// canonical spelling; "angry" is not a member and is not accepted as an alias.
-TTS_CPP_API const std::vector<std::string> & all_emotions();
-
-// The subset `engine` supports, ordered as in all_emotions(). Empty means the
-// engine has no emotion control at all.
-TTS_CPP_API const std::vector<std::string> & supported_emotions(EngineId engine);
-
-// Case-insensitive; returns the canonical spelling. Throws
-// std::invalid_argument naming the engine and listing its supported set.
-TTS_CPP_API std::string canon_emotion(EngineId engine, const std::string & value);
-
-TTS_CPP_API bool is_supported_emotion(EngineId engine, const std::string & value);
-
-// The canonical speaking-rate steps. Enum steps only; an engine that also has
-// a continuous rate multiplier keeps that as a separate, exact knob.
-TTS_CPP_API const std::vector<std::string> & all_paces();
-
-TTS_CPP_API const std::vector<std::string> & supported_paces(EngineId engine);
-
-TTS_CPP_API std::string canon_pace(EngineId engine, const std::string & value);
-
-TTS_CPP_API bool is_supported_pace(EngineId engine, const std::string & value);
-
-// Rate multiplier for a canonical pace step, relative to an engine's own
-// default rate. "moderate" is exactly 1.0f, so it is a no-op by construction
-// and a checkpoint keeps its own idea of a natural rate. Throws on a
-// non-canonical step.
-TTS_CPP_API float pace_rate_factor(const std::string & canonical_pace);
-
-} // namespace controls
-} // namespace tts_cpp
-
+namespace tts_cpp::controls {
+enum class EngineId : int { Supertonic = 2 };
+std::string canon_pace(EngineId engine, const std::string & value);
+float pace_rate_factor(const std::string & canonical_pace);
+} // namespace tts_cpp::controls
 
 #include <cstddef>
 #include <functional>
@@ -2520,33 +2426,6 @@ bool load_supertonic_gguf_metadata_only(const std::string & path,
 // env-disabled one-graph fallbacks are not modelled -- each measure refuses
 // them with a "not modelled" error (the fitter maps that to
 // compute-path-not-supported; see fit.h).
-bool supertonic_fit_measure_text_encoder(const supertonic_model & m, int L,
-                                         uint64_t & bytes, std::string * error);
-bool supertonic_fit_measure_duration(const supertonic_model & m, int L,
-                                     uint64_t & bytes, std::string * error);
-bool supertonic_fit_measure_vector(const supertonic_model & m, int L, int text_len,
-                                   int total_steps, uint64_t & bytes, std::string * error);
-// The vocoder dual-paths through the [backend, CPU-last] scheduler when the
-// backend cannot run some op; its CPU portion lands in host_bytes.
-bool supertonic_fit_measure_vocoder(const supertonic_model & m, int latent_len,
-                                    uint64_t & device_bytes, uint64_t & host_bytes,
-                                    std::string * error);
-
-// Real-allocation parity probes (test support): the same builders at the same
-// shapes, but reserved + allocated for real; the reported bytes anchor the
-// size-only measures above byte for byte.  Only for tests on REAL models --
-// these allocate the full arena set.  A probe reports 0 for a graph the
-// direct path cannot allocate (scheduler-dispatched); the test skips those.
-bool supertonic_fit_parity_probe_text_encoder(const supertonic_model & m, int L,
-                                              uint64_t & bytes, std::string * error);
-bool supertonic_fit_parity_probe_duration(const supertonic_model & m, int L,
-                                          uint64_t & bytes, std::string * error);
-bool supertonic_fit_parity_probe_vector(const supertonic_model & m, int L, int text_len,
-                                        int total_steps, uint64_t & bytes,
-                                        std::string * error);
-bool supertonic_fit_parity_probe_vocoder(const supertonic_model & m, int latent_len,
-                                         uint64_t & bytes, std::string * error);
-
 // Per-TU thread-local cache release helpers — called from
 // `free_supertonic_model` BEFORE `ggml_backend_free`, so the
 // gallocators inside each per-stage thread_local graph cache
@@ -2710,18 +2589,6 @@ int supertonic_tensor_weight_bits(const ggml_tensor * t);
 const ggml_tensor * supertonic_first_low_bit_vocoder_weight(
     const supertonic_vocoder_weights & v,
     const std::unordered_set<std::string> & low_bit_source_tensors);
-
-bool supertonic_vocoder_trace_scalar(const supertonic_model & model,
-                                     const float * latent,
-                                     int latent_len,
-                                     std::vector<supertonic_trace_tensor> & trace_out,
-                                     std::string * error = nullptr);
-
-bool supertonic_vocoder_trace_ggml(const supertonic_model & model,
-                                   const float * latent,
-                                   int latent_len,
-                                   std::vector<supertonic_trace_tensor> & trace_out,
-                                   std::string * error = nullptr);
 
 bool supertonic_duration_forward_cpu(const supertonic_model & model,
                                      const int64_t * text_ids,
