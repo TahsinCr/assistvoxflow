@@ -79,7 +79,12 @@ if (AVF_ENABLE_STT)
     )
 endif()
 if (AVF_ENABLE_TTS)
-    list(APPEND AVF_CORE_SOURCES src/models/supertonic.cpp src/models/tts.cpp)
+    list(APPEND AVF_CORE_SOURCES
+        src/models/supertonic_gguf.cpp
+        src/models/supertonic_nets.cpp
+        src/models/supertonic.cpp
+        src/models/tts.cpp
+    )
 endif()
 if (AVF_ENABLE_VAD)
     list(APPEND AVF_CORE_SOURCES src/models/vad.cpp)

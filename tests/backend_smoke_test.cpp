@@ -3,7 +3,7 @@
 #include <vector>
 #include <ggml-backend.h>
 #include <whisper.h>
-#include "models/supertonic.hpp"
+#include "assistvoxflow/assistvoxflow.h"
 
 int main() {
     ggml_backend_load_all();
@@ -49,18 +49,23 @@ int main() {
 
     const char * model_env = std::getenv("AVF_TEST_SUPERTONIC_GGUF");
     if (model_env && model_env[0] != '\0') {
-        tts_cpp::supertonic::EngineOptions opts;
-        opts.model_gguf_path = model_env;
-        opts.language = "tr";
-        opts.voice = "F1";
-        opts.steps = 5;
-        opts.n_gpu_layers = 0;
-        opts.backend = "cpu";
-        tts_cpp::supertonic::Engine engine(opts);
-        auto res = engine.synthesize("Merhaba, AssistVoxFlow temel testi.");
+        avf_tts_config_t cfg = avf_tts_config_default();
+        cfg.model_path = model_env;
+        cfg.language = "tr";
+        cfg.voice = "F1";
+        cfg.steps = 5;
+        cfg.backend = AVF_BACKEND_CPU;
+        avf_tts_t * tts = nullptr;
+        if (avf_tts_create(&cfg, &tts) != AVF_OK || !tts) return 2;
+        avf_audio_buffer_t res{};
+        if (avf_tts_synthesize(tts, "Merhaba, AssistVoxFlow temel testi.", &res) != AVF_OK || res.n_samples == 0) {
+            avf_tts_free(tts);
+            return 2;
+        }
         std::printf("Supertonic CPU synth OK: %.2fs @ %d Hz (%zu samples)\n",
-                    res.duration_s, res.sample_rate, res.pcm.size());
-        if (res.pcm.empty()) return 2;
+                    res.duration_s, res.sample_rate, res.n_samples);
+        avf_audio_buffer_free(&res);
+        avf_tts_free(tts);
     }
     return 0;
 }
