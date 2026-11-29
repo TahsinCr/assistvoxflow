@@ -1,0 +1,141 @@
+"""Text-to-Speech synthesis and real-time chunked streaming (Supertonic 3 GGML)."""
+
+from __future__ import annotations
+
+import ctypes
+import queue
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+from ._marshal import NativeHandle, c_str, from_c_float_pointer, parse_backend
+from ._native import TTS_CHUNK_CB, AvfAudioBuffer, check, get_lib
+from .models import DEFAULT_REGISTRY, ModelRegistry
+from .types import AudioData, audio_from_c
+
+
+class TTS(NativeHandle):
+    """Text-to-Speech synthesis engine with streaming generator support."""
+
+    _free_fn_name = "avf_tts_free"
+
+    def __init__(
+        self,
+        model: str | Path = "auto",
+        quant: str = "auto",
+        voice: str | None = None,
+        language: str = "en",
+        steps: int = 0,
+        speed: float = 0.0,
+        seed: int = 42,
+        backend: str | int = "auto",
+        device_index: int = -1,
+        threads: int = 0,
+        stream_chunk_tokens: int = 80,
+        stream_first_chunk_tokens: int = 45,
+        stream_min_chunk_tokens: int = 30,
+        stream_chunk_tolerance_pct: int = 20,
+        prewarm: bool = True,
+        registry: ModelRegistry = DEFAULT_REGISTRY,
+    ) -> None:
+        lib = get_lib()
+        path = registry.resolve("tts", model, quant=quant)
+        cfg = lib.avf_tts_config_default()
+        cfg.model_path = c_str(str(path))
+        cfg.voice = c_str(voice)
+        cfg.language = c_str(language)
+        cfg.steps = steps
+        cfg.speed = speed
+        cfg.seed = seed
+        cfg.backend = parse_backend(backend)
+        cfg.device_index = device_index
+        cfg.threads = threads
+        cfg.stream_chunk_tokens = stream_chunk_tokens
+        cfg.stream_first_chunk_tokens = stream_first_chunk_tokens
+        cfg.stream_min_chunk_tokens = stream_min_chunk_tokens
+        cfg.stream_chunk_tolerance_pct = stream_chunk_tolerance_pct
+        cfg.prewarm = prewarm
+        handle = ctypes.c_void_p()
+        check(lib.avf_tts_create(ctypes.byref(cfg), ctypes.byref(handle)))
+        super().__init__(lib, handle)
+
+    @property
+    def active_backend(self) -> str:
+        val = self._lib.avf_tts_active_backend(self._handle)
+        return val.decode("utf-8", errors="replace") if val else ""
+
+    def synthesize(self, text: str) -> AudioData:
+        buf = AvfAudioBuffer()
+        check(self._lib.avf_tts_synthesize(self._handle, text.encode("utf-8"), ctypes.byref(buf)))
+        return audio_from_c(buf)
+
+    def stream(self, text: str, max_queued_chunks: int = 1) -> Iterator[AudioData]:
+        """Yield synthesized audio chunks in real time with backpressure."""
+        q: queue.Queue[AudioData | BaseException | None] = queue.Queue(maxsize=max(0, max_queued_chunks))
+        stop_flag = threading.Event()
+
+        @TTS_CHUNK_CB
+        def _cb(ptr, n, sr, _idx, _last, _ud):
+            if stop_flag.is_set():
+                return
+            item = AudioData(
+                samples=from_c_float_pointer(ptr, int(n)),
+                sample_rate=int(sr),
+                channels=1,
+                duration_s=float(n) / float(sr) if sr > 0 else 0.0,
+            )
+            while not stop_flag.is_set():
+                try:
+                    q.put(item, timeout=0.05)
+                    break
+                except queue.Full:
+                    continue
+
+        def _worker() -> None:
+            try:
+                check(self._lib.avf_tts_synthesize_stream(self._handle, text.encode("utf-8"), _cb, None))
+            except BaseException as exc:
+                while not stop_flag.is_set():
+                    try:
+                        q.put(exc, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+            finally:
+                while True:
+                    try:
+                        q.put(None, timeout=0.05)
+                        break
+                    except queue.Full:
+                        if stop_flag.is_set():
+                            try:
+                                q.get_nowait()
+                            except queue.Empty:
+                                pass
+                        continue
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        try:
+            while True:
+                item = q.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            stop_flag.set()
+            if th.is_alive():
+                self.cancel()
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+                th.join(timeout=2.0)
+
+    def cancel(self) -> None:
+        self._lib.avf_tts_cancel(self._handle)
+
+    __call__ = synthesize

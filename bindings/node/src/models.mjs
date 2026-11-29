@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { native } from './_addon.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function loadCatalog() {
@@ -22,7 +24,7 @@ function loadCatalog() {
 export const DEFAULT_CATALOG = Object.freeze(loadCatalog());
 
 export class ModelRegistry {
-  constructor(native, cacheDir = null) {
+  constructor(cacheDir = null) {
     this._native = native;
     const localDataModels = path.join(process.cwd(), 'data', 'models');
     const defaultDir = process.env.ASSISTVOXFLOW_CACHE ??
@@ -126,3 +128,5 @@ export class ModelRegistry {
     return dest;
   }
 }
+
+export const defaultRegistry = new ModelRegistry();

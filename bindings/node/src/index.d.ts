@@ -91,27 +91,35 @@ export class ModelRegistry {
 export class Resampler {
   constructor(opts?: { inSampleRate?: number; outSampleRate?: number; inChannels?: number; outChannels?: number; quality?: 'linear' | 'sinc' });
   process(samples: Float32Array): Float32Array;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export class AudioProcessor {
   constructor(opts?: { sampleRate?: number; channels?: number; aec3?: boolean; agc2?: boolean; highPassFilter?: boolean; streamDelayMs?: number });
   analyzeRender(render10ms: Float32Array): void;
   processCapture(capture10ms: Float32Array): Float32Array;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export class Denoiser {
   static create(opts?: { model?: string; threads?: number; registry?: ModelRegistry }): Promise<Denoiser>;
   processPcm(samples16k: Float32Array): Float32Array;
   denoiseOffline(samples16k: Float32Array): Float32Array;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export class VAD {
   static create(opts?: { model?: string; threshold?: number; threads?: number; registry?: ModelRegistry }): Promise<VAD>;
   detect(samples16k: Float32Array): boolean;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export interface WhisperOptions {
@@ -133,7 +141,9 @@ export class STT {
   readonly activeBackend: string;
   readonly engineName: string;
   transcribe(input: string | Float32Array): SttResult;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export class TTS {
@@ -142,7 +152,9 @@ export class TTS {
   synthesize(text: string): AudioBuffer;
   synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void): void;
   cancel(): void;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }
 
 export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';
@@ -190,5 +202,7 @@ export class VoiceSession {
   pushCapturePcm(samples16k: Float32Array): void;
   speak(text: string): void;
   interrupt(): void;
+  readonly closed: boolean;
   close(): void;
+  [Symbol.dispose](): void;
 }

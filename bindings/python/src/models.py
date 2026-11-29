@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from ._compat import DEVICE_TYPE_NAMES
+from ._marshal import DEVICE_TYPE_NAMES
 from ._native import AvfHardwareProfile, AvfModelSpec, check, get_lib
 
 
@@ -27,7 +27,7 @@ class ModelSpec:
 def _load_default_catalog() -> tuple[ModelSpec, ...]:
     here = Path(__file__).resolve()
     candidates = [
-        here.parents[4] / "manifests" / "models.catalog.json",
+        here.parents[3] / "manifests" / "models.catalog.json",
         here.parent / "models.catalog.json",
     ]
     raw_text: str | None = None
@@ -167,3 +167,6 @@ class ModelRegistry:
                 raise RuntimeError(f"SHA-256 mismatch for {spec.filename}: got {h}, expected {spec.sha256}")
         tmp.replace(dest)
         return dest
+
+
+DEFAULT_REGISTRY = ModelRegistry()

@@ -13,5 +13,8 @@ dependencies = [
     "numpy>=1.24",
 ]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["assistvoxflow"]
+
+[tool.setuptools.package-dir]
+assistvoxflow = "src"

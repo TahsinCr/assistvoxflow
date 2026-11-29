@@ -1,0 +1,258 @@
+"""Turnkey full-duplex voice assistant session."""
+
+from __future__ import annotations
+
+import ctypes
+import queue
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+
+from ._marshal import (
+    BARGE_IN_STRATEGY_MAP,
+    DENOISE_MODE_MAP,
+    STT_STREAM_MODE_MAP,
+    NativeHandle,
+    c_str,
+    parse_backend,
+    to_c_float_array,
+)
+from ._native import (
+    SESSION_ERROR_CB,
+    SESSION_PARTIAL_CB,
+    SESSION_SPEECH_CB,
+    SESSION_UTTERANCE_CB,
+    SESSION_VAD_CB,
+    check,
+    get_lib,
+)
+from .models import DEFAULT_REGISTRY, ModelRegistry
+from .stt import apply_stt_sub_options
+from .types import BalbalOptions, SttResult, SttSegment, WhisperOptions
+
+
+class VoiceSession(NativeHandle):
+    """Turnkey duplex voice assistant session (with zero-config auto defaults)."""
+
+    _free_fn_name = "avf_session_free"
+
+    def __init__(
+        self,
+        stt_model: str | Path | None = "auto",
+        tts_model: str | Path | None = "auto",
+        vad_model: str | Path | None = "auto",
+        denoiser_model: str | Path | None = None,
+        language: str = "auto",
+        backend: str | int = "auto",
+        stt_backend: str | int | None = None,
+        tts_backend: str | int | None = None,
+        device_index: int = -1,
+        stt_device_index: int | None = None,
+        tts_device_index: int | None = None,
+        stt_threads: int = 0,
+        stt_temperature: float = 0.0,
+        whisper: WhisperOptions | None = None,
+        balbal: BalbalOptions | None = None,
+        vad_threshold: float = 0.5,
+        stt_stream_mode: str = "none",
+        step_ms: int = 0,
+        max_window_ms: int = 15000,
+        align_att_tail_frames: int = 20,
+        denoise_mode: str = "off",
+        high_pass_filter: bool | None = None,
+        aec3: bool = True,
+        agc2: bool = True,
+        audio_io: bool = True,
+        barge_in: bool = True,
+        barge_in_strategy: str = "immediate",
+        barge_in_min_speech_ms: int = 180,
+        barge_in_vad_threshold: float = 0.75,
+        end_silence_ms: int = 450,
+        pre_roll_ms: int = 200,
+        max_utterance_ms: int = 15000,
+        configure: Callable[[object], None] | None = None,
+        registry: ModelRegistry = DEFAULT_REGISTRY,
+    ) -> None:
+        lib = get_lib()
+        cfg = lib.avf_session_config_default()
+
+        if stt_model is not None:
+            sp = Path(stt_model)
+            resolved_stt = sp if sp.is_file() else registry.resolve("stt", stt_model)
+            cfg.stt.model_path = c_str(str(resolved_stt))
+            cfg.stt.language = c_str(language)
+            cfg.stt.backend = parse_backend(stt_backend if stt_backend is not None else backend)
+            cfg.stt.device_index = stt_device_index if stt_device_index is not None else device_index
+            cfg.stt.threads = stt_threads
+            cfg.stt.temperature = stt_temperature
+            apply_stt_sub_options(cfg.stt, whisper, balbal)
+            cfg.enable_stt = True
+        else:
+            cfg.enable_stt = False
+
+        if tts_model is not None:
+            tp = Path(tts_model)
+            resolved_tts = tp if tp.is_file() else registry.resolve("tts", tts_model)
+            cfg.tts.model_path = c_str(str(resolved_tts))
+            cfg.tts.backend = parse_backend(tts_backend if tts_backend is not None else backend)
+            cfg.tts.device_index = tts_device_index if tts_device_index is not None else device_index
+            if language and language != "auto":
+                cfg.tts.language = c_str(language)
+            cfg.enable_tts = True
+        else:
+            cfg.enable_tts = False
+
+        if vad_model is not None:
+            vp = Path(vad_model)
+            resolved_vad = vp if vp.is_file() else registry.resolve("vad", vad_model)
+            cfg.vad.model_path = c_str(str(resolved_vad))
+            cfg.vad.threshold = vad_threshold
+            cfg.enable_vad = True
+        else:
+            cfg.enable_vad = False
+
+        if denoiser_model is not None:
+            dp = Path(denoiser_model)
+            resolved_den = dp if dp.is_file() else registry.resolve("denoiser", denoiser_model)
+            cfg.denoiser.model_path = c_str(str(resolved_den))
+            cfg.enable_denoiser = True
+        else:
+            cfg.enable_denoiser = False
+
+        eff_hpf = (aec3 or agc2) if high_pass_filter is None else bool(high_pass_filter)
+        cfg.audio_proc.enable_high_pass_filter = eff_hpf
+        cfg.audio_proc.enable_aec3 = aec3
+        cfg.audio_proc.enable_agc2 = agc2
+        cfg.enable_audio_proc = eff_hpf or aec3 or agc2
+        cfg.enable_audio_io = audio_io
+        cfg.enable_barge_in = barge_in
+        cfg.barge_in_strategy = BARGE_IN_STRATEGY_MAP.get(barge_in_strategy.lower(), 0)
+        cfg.barge_in_min_speech_ms = barge_in_min_speech_ms
+        cfg.barge_in_vad_threshold = barge_in_vad_threshold
+        cfg.stt_stream_mode = STT_STREAM_MODE_MAP.get(stt_stream_mode.lower(), 0)
+        cfg.stt_stream.step_ms = step_ms
+        cfg.stt_stream.max_window_ms = max_window_ms
+        cfg.stt_stream.align_att_tail_frames = align_att_tail_frames
+        cfg.denoise_mode = DENOISE_MODE_MAP.get(denoise_mode.lower(), 0)
+        cfg.end_silence_ms = end_silence_ms
+        cfg.pre_roll_ms = pre_roll_ms
+        cfg.max_utterance_ms = max_utterance_ms
+        if configure is not None:
+            configure(cfg)
+
+        self._utterances: queue.Queue[SttResult | None] = queue.Queue()
+        self._speech_cb: Callable[[bool], None] | None = None
+        self._partial_cb: Callable[[str, bool], None] | None = None
+        self._utterance_cb: Callable[[SttResult], None] | None = None
+        self._vad_cb: Callable[[float, bool], None] | None = None
+
+        @SESSION_UTTERANCE_CB
+        def _on_utt(res_ptr, _pcm, _n, _ud):
+            if res_ptr:
+                r = res_ptr.contents
+                segs = [
+                    SttSegment(
+                        t0_ms=int(r.segments[i].t0_ms),
+                        t1_ms=int(r.segments[i].t1_ms),
+                        text=r.segments[i].text.decode("utf-8", errors="replace") if r.segments[i].text else "",
+                    )
+                    for i in range(r.n_segments)
+                ]
+                res = SttResult(
+                    text=r.text.decode("utf-8", errors="replace") if r.text else "",
+                    language=r.language.decode("utf-8", errors="replace"),
+                    segments=segs,
+                )
+                self._utterances.put(res)
+                if self._utterance_cb:
+                    self._utterance_cb(res)
+
+        @SESSION_PARTIAL_CB
+        def _on_partial(confirmed_ptr, partial_ptr, is_final, _ud):
+            if self._partial_cb:
+                conf = confirmed_ptr.decode("utf-8", errors="replace") if confirmed_ptr else ""
+                part = partial_ptr.decode("utf-8", errors="replace") if partial_ptr else ""
+                joined = f"{conf} {part}".strip() if (conf and part) else (conf or part)
+                self._partial_cb(joined, bool(is_final))
+
+        @SESSION_SPEECH_CB
+        def _on_speech(speaking, _ud):
+            if self._speech_cb:
+                self._speech_cb(bool(speaking))
+
+        @SESSION_VAD_CB
+        def _on_vad(prob, speaking, _ud):
+            if self._vad_cb:
+                self._vad_cb(float(prob), bool(speaking))
+
+        @SESSION_ERROR_CB
+        def _on_err(_st, _msg, _ud):
+            pass
+
+        self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_vad, _on_err)
+        cfg.on_utterance = ctypes.cast(_on_utt, ctypes.c_void_p)
+        cfg.on_partial_transcript = ctypes.cast(_on_partial, ctypes.c_void_p)
+        cfg.on_speech_state = ctypes.cast(_on_speech, ctypes.c_void_p)
+        cfg.on_vad_prob = ctypes.cast(_on_vad, ctypes.c_void_p)
+        cfg.on_error = ctypes.cast(_on_err, ctypes.c_void_p)
+
+        handle = ctypes.c_void_p()
+        check(lib.avf_session_create(ctypes.byref(cfg), ctypes.byref(handle)))
+        super().__init__(lib, handle)
+
+    def close(self) -> None:
+        if not self.closed:
+            self.stop()
+            super().close()
+
+    def __enter__(self) -> VoiceSession:
+        self.start()
+        return self
+
+    def on_speech_state(self, callback: Callable[[bool], None] | None) -> None:
+        self._speech_cb = callback
+
+    def on_partial_transcript(self, callback: Callable[[str, bool], None] | None) -> None:
+        self._partial_cb = callback
+
+    def on_utterance(self, callback: Callable[[SttResult], None] | None) -> None:
+        self._utterance_cb = callback
+
+    def on_vad_prob(self, callback: Callable[[float, bool], None] | None) -> None:
+        self._vad_cb = callback
+
+    def start(self) -> None:
+        check(self._lib.avf_session_start(self._handle))
+
+    def stop(self) -> None:
+        if not self.closed:
+            check(self._lib.avf_session_stop(self._handle))
+            self._utterances.put(None)
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self._lib.avf_session_is_running(self._handle))
+
+    def speak(self, text: str) -> None:
+        check(self._lib.avf_session_speak_text(self._handle, text.encode("utf-8")))
+
+    def interrupt(self) -> None:
+        self._lib.avf_session_interrupt(self._handle)
+
+    def push_capture_pcm(self, samples_16k: Sequence[float] | object) -> None:
+        ptr, n, _keep = to_c_float_array(samples_16k)
+        check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
+
+    @property
+    def last_vad_prob(self) -> float:
+        if not self.closed:
+            return float(self._lib.avf_session_last_vad_prob(self._handle))
+        return 0.0
+
+    def listen(self) -> Iterator[SttResult]:
+        while self.is_running:
+            item = self._utterances.get()
+            if item is None:
+                break
+            yield item
+
+    __iter__ = listen
