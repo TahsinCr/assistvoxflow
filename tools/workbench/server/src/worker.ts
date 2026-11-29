@@ -361,8 +361,7 @@ function applyAudioPipeline(
   }
 
   if (opts.useDenoiser && opts.denoiseInst) {
-    // Denoise in 256-sample STFT-aligned chunks via processPcm or offline
-    const out = opts.denoiseInst.processPcm(pcm);
+    const out = opts.denoiseInst.denoiseOffline(pcm);
     pcm = new Float32Array(out);
     applied.push('gtcrn');
   }
@@ -663,7 +662,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         denInst = await avf.Denoiser.create({ model: dp });
       }
       const t0 = performance.now();
-      const out = new Float32Array(denInst.processPcm(pcmIn));
+      const out = new Float32Array(denInst.denoiseOffline(pcmIn));
       const wallMs = performance.now() - t0;
       if (preloaded) recordUse('denoiser', wallMs);
       const audioSec = pcmIn.length / 16000;

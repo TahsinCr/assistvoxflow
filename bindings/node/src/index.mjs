@@ -123,6 +123,9 @@ export class Denoiser {
   processPcm(samples16k) {
     return native.denoiserProcessPcm(this._h, samples16k);
   }
+  denoiseOffline(samples16k) {
+    return native.denoiserDenoiseOffline(this._h, samples16k);
+  }
 }
 
 export class VAD {

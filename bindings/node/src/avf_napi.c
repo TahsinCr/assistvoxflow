@@ -473,6 +473,21 @@ static napi_value js_denoiser_process_pcm(napi_env env, napi_callback_info info)
     return res;
 }
 
+static napi_value js_denoiser_denoise_offline(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    avf_denoiser_t * h = (avf_denoiser_t *)unwrap_ptr(env, argv[0]);
+    if (!h) return NULL;
+    const float * ptr = NULL; size_t n = 0;
+    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    if (n == 0) return make_float32_copy(env, NULL, 0);
+    avf_audio_buffer_t buf = {0};
+    if (!check_avf(env, avf_denoiser_denoise_offline(h, ptr, n, &buf))) return NULL;
+    napi_value out = make_float32_copy(env, buf.samples, buf.n_samples);
+    avf_audio_buffer_free(&buf);
+    return out;
+}
+
 static napi_value js_vad_create(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -947,6 +962,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "audioProcProcessCapture", NULL, js_audio_proc_process_capture, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserCreate", NULL, js_denoiser_create, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserProcessPcm", NULL, js_denoiser_process_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "denoiserDenoiseOffline", NULL, js_denoiser_denoise_offline, NULL, NULL, NULL, napi_default, NULL },
         { "vadCreate", NULL, js_vad_create, NULL, NULL, NULL, napi_default, NULL },
         { "vadDetect", NULL, js_vad_detect, NULL, NULL, NULL, napi_default, NULL },
         { "sttCreate", NULL, js_stt_create, NULL, NULL, NULL, napi_default, NULL },
