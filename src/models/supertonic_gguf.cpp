@@ -2102,6 +2102,74 @@ bool is_supertonic_alive(uint64_t generation_id) {
     return supertonic_alive_ids().find(generation_id) != supertonic_alive_ids().end();
 }
 
+namespace {
+
+struct SupertonicTlSlot {
+    std::recursive_mutex mtx;
+    std::vector<std::function<void()>> thunks;
+};
+
+std::mutex & tl_registry_mu() {
+    static auto * m = new std::mutex();
+    return *m;
+}
+
+std::vector<SupertonicTlSlot *> & tl_registry_slots() {
+    static auto * v = new std::vector<SupertonicTlSlot *>();
+    return *v;
+}
+
+struct SupertonicTlSlotHolder {
+    SupertonicTlSlot slot;
+    SupertonicTlSlotHolder() {
+        std::lock_guard<std::mutex> lk(tl_registry_mu());
+        tl_registry_slots().push_back(&slot);
+    }
+    ~SupertonicTlSlotHolder() {
+        std::lock_guard<std::mutex> reg_lk(tl_registry_mu());
+        auto & vec = tl_registry_slots();
+        vec.erase(std::remove(vec.begin(), vec.end(), &slot), vec.end());
+        std::lock_guard<std::recursive_mutex> slot_lk(slot.mtx);
+        slot.thunks.clear();
+    }
+};
+
+SupertonicTlSlot & current_tl_slot() {
+    thread_local SupertonicTlSlotHolder holder;
+    return holder.slot;
+}
+
+} // namespace
+
+void register_supertonic_tl_thunk(std::function<void()> fn) {
+    auto & s = current_tl_slot();
+    std::lock_guard<std::recursive_mutex> lk(s.mtx);
+    s.thunks.push_back(std::move(fn));
+}
+
+void release_all_supertonic_thread_local_caches() {
+    std::lock_guard<std::mutex> reg_lk(tl_registry_mu());
+    for (SupertonicTlSlot * s : tl_registry_slots()) {
+        std::lock_guard<std::recursive_mutex> slot_lk(s->mtx);
+        for (auto & fn : s->thunks) {
+            if (fn) fn();
+        }
+    }
+}
+
+SupertonicSynthSlotLock::SupertonicSynthSlotLock() {
+    auto & s = current_tl_slot();
+    s.mtx.lock();
+    slot_ = &s;
+}
+
+SupertonicSynthSlotLock::~SupertonicSynthSlotLock() {
+    if (slot_) {
+        static_cast<SupertonicTlSlot *>(slot_)->mtx.unlock();
+        slot_ = nullptr;
+    }
+}
+
 // public forwarder for the F16-K/V flash-attn probe.
 // Lets engine.cpp / supertonic_bench.cpp gate the auto-policy on
 // the resolved backend's actual capability instead of the
@@ -4155,10 +4223,7 @@ void free_supertonic_model(supertonic_model & model) {
     // to the lazy-on-next-miss path (unchanged from prior behaviour;
     // matches the documented one-Engine-per-thread contract).
     if (model.backend) {
-        release_vector_estimator_thread_local_caches();
-        release_text_encoder_thread_local_caches();
-        release_vocoder_thread_local_caches();
-        release_duration_thread_local_caches();
+        release_all_supertonic_thread_local_caches();
     }
     // Unregister BEFORE freeing the backend so any concurrent / subsequent
     // free_*_cache() call on a stale thread_local cache (e.g. on another

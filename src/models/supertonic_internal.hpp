@@ -2464,6 +2464,18 @@ bool load_supertonic_gguf_metadata_only(const std::string & path,
 // fully covered.  See `register_supertonic_alive` for the
 // per-engine generation_id machinery the dead-backend skip
 // hangs off of.
+void register_supertonic_tl_thunk(std::function<void()> fn);
+void release_all_supertonic_thread_local_caches();
+
+struct SupertonicSynthSlotLock {
+    SupertonicSynthSlotLock();
+    ~SupertonicSynthSlotLock();
+    SupertonicSynthSlotLock(const SupertonicSynthSlotLock &) = delete;
+    SupertonicSynthSlotLock & operator=(const SupertonicSynthSlotLock &) = delete;
+private:
+    void * slot_ = nullptr;
+};
+
 void release_vector_estimator_thread_local_caches();
 void release_text_encoder_thread_local_caches();
 void release_vocoder_thread_local_caches();

@@ -2036,6 +2036,7 @@ struct Engine::Impl {
     // the model isn't told "this is a complete sentence" when it isn't.
     SynthesisResult run_single_chunk(const std::string & text, int seed,
                                      bool is_continuation = false) {
+        detail::SupertonicSynthSlotLock synth_slot_lock;
         const int   steps = opts.steps > 0 ? opts.steps : model.hparams.default_steps;
         const float speed =
             detail::apply_pace_factor(opts.speed, pace_factor, model.hparams.default_speed);
@@ -2458,10 +2459,7 @@ void Engine::cancel() {
 }
 
 void Engine::release_thread_resources() noexcept {
-    detail::release_vector_estimator_thread_local_caches();
-    detail::release_text_encoder_thread_local_caches();
-    detail::release_vocoder_thread_local_caches();
-    detail::release_duration_thread_local_caches();
+    detail::release_all_supertonic_thread_local_caches();
 }
 
 // follow-up — explicit first-synth pre-warm.
