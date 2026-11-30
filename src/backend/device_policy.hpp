@@ -15,7 +15,8 @@ struct ResolvedDevice {
 };
 
 void ensure_ggml_loaded();
-std::vector<avf_device_info_t> enumerate_devices();
+size_t device_count();
+std::vector<avf_device_info_t> enumerate_devices(bool include_memory = true);
 
 avf_status_t resolve_device(avf_backend_mode_t mode,
                             int32_t requested_device_index,

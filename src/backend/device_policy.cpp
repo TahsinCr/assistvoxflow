@@ -71,9 +71,13 @@ void ensure_ggml_loaded() {
     });
 }
 
-std::vector<avf_device_info_t> enumerate_devices() {
+size_t device_count() {
     ensure_ggml_loaded();
-    const size_t n = ggml_backend_dev_count();
+    return ggml_backend_dev_count();
+}
+
+std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
+    const size_t n = device_count();
     std::vector<avf_device_info_t> out;
     out.reserve(n);
 
@@ -104,10 +108,12 @@ std::vector<avf_device_info_t> enumerate_devices() {
             info.vulkan_index = vk_idx++;
         }
 
-        size_t free_b = 0, total_b = 0;
-        ggml_backend_dev_memory(dev, &free_b, &total_b);
-        info.free_memory_bytes = static_cast<uint64_t>(free_b);
-        info.total_memory_bytes = static_cast<uint64_t>(total_b);
+        if (include_memory) {
+            size_t free_b = 0, total_b = 0;
+            ggml_backend_dev_memory(dev, &free_b, &total_b);
+            info.free_memory_bytes = static_cast<uint64_t>(free_b);
+            info.total_memory_bytes = static_cast<uint64_t>(total_b);
+        }
         out.push_back(info);
     }
     return out;
@@ -126,7 +132,7 @@ avf_status_t resolve_device(avf_backend_mode_t mode,
         return AVF_OK;
     }
 
-    const auto devs = enumerate_devices();
+    const auto devs = enumerate_devices(false);
     if (devs.empty()) {
         return core::fail(AVF_ERR_RUNTIME, "No GGML backend devices available");
     }

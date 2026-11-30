@@ -98,7 +98,6 @@ avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_capabilities_t pointer or struct_size");
     }
     assistvoxflow::core::clear_last_error();
-    const auto devs = assistvoxflow::backend::enumerate_devices();
 
     out_caps->abi_version = AVF_ABI_VERSION;
 #ifdef AVF_HAS_STT
@@ -151,7 +150,7 @@ avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) {
 #else
     out_caps->metal_enabled = false;
 #endif
-    out_caps->device_count = static_cast<uint32_t>(devs.size());
+    out_caps->device_count = static_cast<uint32_t>(assistvoxflow::backend::device_count());
     return AVF_OK;
 }
 
@@ -221,101 +220,93 @@ avf_status_t avf_recommend_model(avf_model_kind_t kind,
         return avf_get_hardware_profile(&hw);
     };
 
+    std::string model = req_model;
+    std::string quant = auto_quant ? "" : req_quant;
+    std::string filename;
+
     if (kind == AVF_MODEL_STT) {
-        if (!auto_model) {
-            if (req_model == "balbal-v2-manas") {
-                const char * q = (!auto_quant && req_quant == "f16") ? "f16" : "q8_0";
-                const char * fn = (!auto_quant && req_quant == "f16") ? "balbal-v2-manas-f16.gguf" : "balbal-v2-manas-q8_0.gguf";
-                fill_spec(*out_spec, kind, "balbal-v2-manas", q, fn);
-                return AVF_OK;
+        if (auto_model) {
+            avf_hardware_profile_t hw{};
+            const avf_status_t st = probe_hw(hw);
+            if (st != AVF_OK) return st;
+
+            const bool discrete = hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU;
+            if (discrete && (hw.vram_mb == 0 || hw.vram_mb >= 4096)) {
+                model = "large-v3-turbo";
+            } else if (hw.ram_mb >= 4096) {
+                model = discrete || hw.best_device == AVF_DEVICE_IGPU ? "small" : "base";
+            } else {
+                model = "tiny";
             }
-            if (req_model == "balbal-v2") {
-                fill_spec(*out_spec, kind, "balbal-v2", "q8_0", "balbal-v2-q8_0.gguf");
-                return AVF_OK;
-            }
-            if (req_model == "large-v3-turbo") {
-                fill_spec(*out_spec, kind, "large-v3-turbo", "q5_0", "ggml-large-v3-turbo-q5_0.bin");
-                return AVF_OK;
-            }
-            if (req_model == "small") {
-                fill_spec(*out_spec, kind, "small", "q5_1", "ggml-small-q5_1.bin");
-                return AVF_OK;
-            }
-            if (req_model == "base") {
-                fill_spec(*out_spec, kind, "base", "q5_1", "ggml-base-q5_1.bin");
-                return AVF_OK;
-            }
-            if (req_model == "tiny") {
-                fill_spec(*out_spec, kind, "tiny", "f16", "ggml-tiny.bin");
-                return AVF_OK;
-            }
-            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                             std::string("Unknown STT model: ") + preferred_model);
         }
 
-        avf_hardware_profile_t hw{};
-        const avf_status_t st = probe_hw(hw);
-        if (st != AVF_OK) return st;
-
-        if ((hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
-            (hw.vram_mb == 0 || hw.vram_mb >= 4096)) {
-            fill_spec(*out_spec, kind, "large-v3-turbo", "q5_0", "ggml-large-v3-turbo-q5_0.bin");
-        } else if ((hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_IGPU || hw.best_device == AVF_DEVICE_NPU) &&
-                   hw.ram_mb >= 4096) {
-            fill_spec(*out_spec, kind, "small", "q5_1", "ggml-small-q5_1.bin");
-        } else if (hw.ram_mb >= 4096) {
-            fill_spec(*out_spec, kind, "base", "q5_1", "ggml-base-q5_1.bin");
+        if (model == "balbal-v2" || model == "balbal-v2-manas" || model == "whisper-small-tr") {
+            if (auto_quant) quant = "q8_0";
+            if (quant == "q8_0" || quant == "f16" || quant == "f32") {
+                if (model == "whisper-small-tr") {
+                    filename = "ggml-" + model + (quant == "f32" ? "" : "-" + quant) + ".bin";
+                } else {
+                    filename = model + "-" + quant + ".gguf";
+                }
+            }
         } else {
-            fill_spec(*out_spec, kind, "tiny", "f16", "ggml-tiny.bin");
-        }
-        return AVF_OK;
-    }
+            const char * q5 = nullptr;
+            if (model == "tiny" || model == "tiny.en" || model == "base" ||
+                model == "base.en" || model == "small" || model == "small.en") {
+                q5 = "q5_1";
+            } else if (model == "medium" || model == "medium.en" ||
+                       model == "large-v3" || model == "large-v3-turbo") {
+                q5 = "q5_0";
+            }
+            if (!q5) return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Unknown STT model: " + model);
 
-    if (kind == AVF_MODEL_TTS) {
-        if (!auto_model && req_model != "supertonic-3") {
-            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                             std::string("Unknown TTS model: ") + preferred_model);
+            if (auto_quant) quant = model == "tiny" ? "f16" : q5;
+            if (quant == "f16") {
+                filename = "ggml-" + model + ".bin";
+            } else if (quant == q5 || (quant == "q8_0" && model != "large-v3")) {
+                filename = "ggml-" + model + "-" + quant + ".bin";
+            }
         }
-        bool prefer_f16 = false;
+    } else if (kind == AVF_MODEL_TTS) {
+        if (auto_model) model = "supertonic-3";
+        if (model != "supertonic-3") {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Unknown TTS model: " + model);
+        }
         if (auto_quant) {
             avf_hardware_profile_t hw{};
             const avf_status_t st = probe_hw(hw);
             if (st != AVF_OK) return st;
-            prefer_f16 = (hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
-                         (hw.vram_mb == 0 || hw.vram_mb >= 2048);
+            const bool prefer_f16 = (hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
+                                    (hw.vram_mb == 0 || hw.vram_mb >= 2048);
+            quant = prefer_f16 ? "f16" : "q8_0";
         }
-        const char * q = !auto_quant ? req_quant.c_str() : (prefer_f16 ? "f16" : "q8_0");
-        if (std::string(q) == "f16") {
-            fill_spec(*out_spec, kind, "supertonic-3", "f16", "supertonic-3-f16.gguf");
-            return AVF_OK;
+        if (quant == "q8_0" || quant == "f16" || quant == "f32") {
+            filename = model + "-" + quant + ".gguf";
         }
-        if (std::string(q) == "q8_0") {
-            fill_spec(*out_spec, kind, "supertonic-3", "q8_0", "supertonic-3-q8_0.gguf");
-            return AVF_OK;
+    } else if (kind == AVF_MODEL_VAD) {
+        if (auto_model) model = "silero-v6.2.0";
+        if (model != "silero-v6.2.0") {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Unknown VAD model: " + model);
         }
-        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                         std::string("Unsupported TTS quant: ") + q);
+        if (auto_quant) quant = "f32";
+        if (quant == "f32") filename = "ggml-silero-v6.2.0.bin";
+    } else if (kind == AVF_MODEL_DENOISER) {
+        if (auto_model) model = "gtcrn-streaming";
+        if (model != "gtcrn-streaming" && model != "gtcrn-dns3" && model != "gtcrn-vctk") {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Unknown denoiser model: " + model);
+        }
+        if (auto_quant) quant = "f32";
+        if (quant == "f32") filename = "gtcrn_" + model.substr(6) + ".safetensors";
+    } else {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Unknown avf_model_kind_t");
     }
 
-    if (kind == AVF_MODEL_VAD) {
-        if (!auto_model && req_model != "silero-v6.2.0") {
-            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                             std::string("Unknown VAD model: ") + preferred_model);
-        }
-        fill_spec(*out_spec, kind, "silero-v6.2.0", "f32", "ggml-silero-v6.2.0.bin");
-        return AVF_OK;
+    if (filename.empty()) {
+        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Unsupported quant for " + model + ": " + quant);
     }
-
-    if (kind == AVF_MODEL_DENOISER) {
-        if (!auto_model && req_model != "gtcrn-streaming") {
-            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
-                                             std::string("Unknown denoiser model: ") + preferred_model);
-        }
-        fill_spec(*out_spec, kind, "gtcrn-streaming", "f32", "gtcrn_streaming.safetensors");
-        return AVF_OK;
-    }
-
-    return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Unknown avf_model_kind_t");
+    assistvoxflow::core::clear_last_error();
+    fill_spec(*out_spec, kind, model.c_str(), quant.c_str(), filename.c_str());
+    return AVF_OK;
 }
 
 avf_status_t avf_list_devices(avf_device_info_t * out_devices,
@@ -325,12 +316,14 @@ avf_status_t avf_list_devices(avf_device_info_t * out_devices,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "out_count must not be NULL");
     }
     assistvoxflow::core::clear_last_error();
+    if (!out_devices || max_devices == 0) {
+        *out_count = assistvoxflow::backend::device_count();
+        return AVF_OK;
+    }
     const auto devs = assistvoxflow::backend::enumerate_devices();
     *out_count = devs.size();
-    if (out_devices && max_devices > 0) {
-        const size_t n = devs.size() < max_devices ? devs.size() : max_devices;
-        std::memcpy(out_devices, devs.data(), n * sizeof(avf_device_info_t));
-    }
+    const size_t n = devs.size() < max_devices ? devs.size() : max_devices;
+    if (n > 0) std::memcpy(out_devices, devs.data(), n * sizeof(avf_device_info_t));
     return AVF_OK;
 }
 

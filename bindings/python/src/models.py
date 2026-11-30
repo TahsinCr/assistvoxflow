@@ -114,16 +114,13 @@ class ModelRegistry:
                         return c
                 return ModelSpec(kind=kind, name=nm, quant=qt, filename=fn, url="")
 
-        if model != "auto":
-            by_name = [m for m in candidates if m.name == model]
-            if not by_name:
-                raise ValueError(f"Unknown {kind} model '{model}'. Available: {[m.name for m in candidates]}")
-            if quant != "auto":
-                by_quant = [m for m in by_name if m.quant == quant]
-                if not by_quant:
-                    raise ValueError(f"Quant '{quant}' not found for {model}. Available: {[m.quant for m in by_name]}")
-                return by_quant[0]
-            return by_name[0]
+        if model_key not in ("", "auto"):
+            for candidate in candidates:
+                if candidate.name.lower() == model_key:
+                    return candidate
+            raise ValueError(f"Unknown {kind} model '{model}'. Available: {[m.name for m in candidates]}")
+        if quant_key not in ("", "auto"):
+            raise ValueError(f"Quant '{quant}' is unavailable for the automatically selected {kind} model")
         return candidates[0]
 
     def resolve(

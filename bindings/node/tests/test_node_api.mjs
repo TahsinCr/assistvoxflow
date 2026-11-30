@@ -48,6 +48,9 @@ async function main() {
   assert.ok(reg.listModels('tts').some((model) => model.filename === ttsSpec.filename));
   assert.equal(reg.recommend('stt', 'balbal-v2', 'f32').filename, 'balbal-v2-f32.gguf');
 
+  assert.equal(reg.recommend('stt', 'auto', 'f16').quant, 'f16');
+  assert.throws(() => reg.recommend('vad', 'auto', 'f16'), /quant/i);
+
   // Resampler (zero-copy Float32Array)
   const r = new Resampler({ inSampleRate: 48000, outSampleRate: 16000 });
   const in48k = new Float32Array(4800);
