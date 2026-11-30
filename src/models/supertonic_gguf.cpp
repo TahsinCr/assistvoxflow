@@ -3695,12 +3695,49 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                     jobs.push_back({cur, src, foff, nbytes_src, need_f16_mat, need_conv});
                 }
 
+                void * vk_base = nullptr;
+                size_t vk_buf_bytes = 0;
+                bool can_bulk_vk = !all_cpu_direct && model.backend_is_vk && model.buffer_w != nullptr;
+                if (can_bulk_vk) {
+                    vk_base = ggml_backend_buffer_get_base(model.buffer_w);
+                    vk_buf_bytes = ggml_backend_buffer_get_size(model.buffer_w);
+                    if (vk_buf_bytes == 0) {
+                        can_bulk_vk = false;
+                    } else {
+                        for (const auto & j : jobs) {
+                            const size_t dst_b = ggml_nbytes(j.cur);
+                            if (dst_b == 0) continue;
+                            if (j.cur->buffer != model.buffer_w) {
+                                can_bulk_vk = false;
+                                break;
+                            }
+                            const uintptr_t p_cur = reinterpret_cast<uintptr_t>(j.cur->data);
+                            const uintptr_t p_base = reinterpret_cast<uintptr_t>(vk_base);
+                            if (p_cur < p_base || (p_cur - p_base) + dst_b > vk_buf_bytes) {
+                                can_bulk_vk = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                std::vector<uint8_t> vk_stage;
+                if (can_bulk_vk) {
+                    vk_stage.assign(vk_buf_bytes, 0);
+                }
+
                 auto upload_one = [&](const UploadJob & j,
                                       std::vector<float> & src_f32,
                                       std::vector<uint16_t> & f16_buf,
                                       std::vector<uint8_t> & converted,
                                       bool direct_memcpy) {
                     const uint8_t * src_ptr = gguf_map.data() + j.foff;
+                    uint8_t * stage_dst = nullptr;
+                    if (can_bulk_vk && ggml_nbytes(j.cur) > 0) {
+                        const size_t off = static_cast<size_t>(
+                            reinterpret_cast<uintptr_t>(j.cur->data) - reinterpret_cast<uintptr_t>(vk_base));
+                        stage_dst = vk_stage.data() + off;
+                    }
                     if (j.need_f16_mat) {
                         if (should_expand_supertonic_tensor(j.src->type)) {
                             src_f32 = expand_supertonic_tensor_to_f32(j.src, src_ptr);
@@ -3710,7 +3747,11 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                             std::memcpy(src_f32.data(), src_ptr, (size_t) n * sizeof(float));
                         }
                         const size_t dst_bytes = src_f32.size() * sizeof(uint16_t);
-                        if (direct_memcpy && j.cur->data != nullptr) {
+                        if (stage_dst != nullptr) {
+                            ggml_fp32_to_fp16_row(src_f32.data(),
+                                                   reinterpret_cast<ggml_fp16_t *>(stage_dst),
+                                                   (int64_t) src_f32.size());
+                        } else if (direct_memcpy && j.cur->data != nullptr) {
                             ggml_fp32_to_fp16_row(src_f32.data(),
                                                    reinterpret_cast<ggml_fp16_t *>(j.cur->data),
                                                    (int64_t) src_f32.size());
@@ -3723,13 +3764,17 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                         }
                     } else if (j.need_conv) {
                         convert_supertonic_tensor_data(j.src, src_ptr, j.cur->type, converted);
-                        if (direct_memcpy && j.cur->data != nullptr && !converted.empty()) {
+                        if (stage_dst != nullptr && !converted.empty()) {
+                            std::memcpy(stage_dst, converted.data(), converted.size());
+                        } else if (direct_memcpy && j.cur->data != nullptr && !converted.empty()) {
                             std::memcpy(j.cur->data, converted.data(), converted.size());
                         } else if (!converted.empty()) {
                             ggml_backend_tensor_set(j.cur, converted.data(), 0, converted.size());
                         }
                     } else if (j.nbytes_src > 0) {
-                        if (direct_memcpy && j.cur->data != nullptr) {
+                        if (stage_dst != nullptr) {
+                            std::memcpy(stage_dst, src_ptr, j.nbytes_src);
+                        } else if (direct_memcpy && j.cur->data != nullptr) {
                             std::memcpy(j.cur->data, src_ptr, j.nbytes_src);
                         } else {
                             ggml_backend_tensor_set(j.cur, src_ptr, 0, j.nbytes_src);
@@ -3737,7 +3782,7 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                     }
                 };
 
-                const size_t n_threads = all_cpu_direct
+                const size_t n_threads = (all_cpu_direct || can_bulk_vk)
                     ? std::min<size_t>(4, std::max<size_t>(1, std::thread::hardware_concurrency() / 2))
                     : 1;
                 if (n_threads > 1 && jobs.size() > 8) {
@@ -3755,7 +3800,7 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                                 for (;;) {
                                     const size_t idx = next_idx.fetch_add(1, std::memory_order_relaxed);
                                     if (idx >= jobs.size()) break;
-                                    upload_one(jobs[idx], src_f32, f16_buf, converted, true);
+                                    upload_one(jobs[idx], src_f32, f16_buf, converted, all_cpu_direct);
                                 }
                             } catch (...) {
                                 std::lock_guard<std::mutex> lk(err_mu);
@@ -3772,6 +3817,22 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                     for (const auto & j : jobs) {
                         upload_one(j, src_f32, f16_buf, converted, all_cpu_direct);
                     }
+                }
+                if (can_bulk_vk && !vk_stage.empty()) {
+                    ggml_tensor bulk_span{};
+                    bulk_span.type = GGML_TYPE_I8;
+                    bulk_span.ne[0] = static_cast<int64_t>(vk_buf_bytes);
+                    bulk_span.ne[1] = 1;
+                    bulk_span.ne[2] = 1;
+                    bulk_span.ne[3] = 1;
+                    bulk_span.nb[0] = 1;
+                    bulk_span.nb[1] = vk_buf_bytes;
+                    bulk_span.nb[2] = vk_buf_bytes;
+                    bulk_span.nb[3] = vk_buf_bytes;
+                    bulk_span.buffer = model.buffer_w;
+                    bulk_span.data = vk_base;
+                    ggml_backend_tensor_set(&bulk_span, vk_stage.data(), 0, vk_buf_bytes);
+                    std::vector<uint8_t>().swap(vk_stage);
                 }
                 gguf_map.close();
             } else {
