@@ -29,6 +29,9 @@
 
 namespace {
 
+constexpr int32_t kFrontendFftSize = 512;
+constexpr int32_t kFrontendBins = kFrontendFftSize / 2 + 1;
+
 char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
     if (p) std::memcpy(p, s.c_str(), s.size() + 1);
@@ -148,6 +151,8 @@ struct avf_balbal {
     size_t pkm_values_row_bytes = 0;
     std::vector<float> basis_host; // [514, 512]
     std::vector<float> fb_host;    // [80, 257]
+    struct MelBand { int32_t begin; int32_t end; };
+    std::vector<MelBand> mel_bands;
     std::vector<float> inv_temp_host; // [pkm_heads]
     static constexpr int64_t kMaxPosCache = 1024;
     std::vector<float> sin_pos_cache; // [(2*kMaxPosCache - 1) * d_model]
@@ -209,6 +214,17 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     b.hp.pkm_value_dim = get_u32("balbal.pkm_value_dim", 192);
     b.hp.pkm_top_k = get_u32("balbal.pkm_top_k", 32);
     b.hp.pkm_context_frames = get_u32("balbal.pkm_context_frames", 3);
+
+    const auto * basis = ggml_get_tensor(meta_ctx, "frontend.basis");
+    const auto * fb = ggml_get_tensor(meta_ctx, "frontend.fb");
+    if (b.hp.n_mels <= 0 || !basis || !fb ||
+        basis->type != GGML_TYPE_F32 || basis->ne[0] != kFrontendFftSize ||
+        ggml_nelements(basis) < kFrontendFftSize ||
+        fb->type != GGML_TYPE_F32 || fb->ne[0] != kFrontendBins ||
+        ggml_nelements(fb) != static_cast<int64_t>(b.hp.n_mels) * kFrontendBins) {
+        ggml_free(meta_ctx);
+        return false;
+    }
 
     const int64_t tok_idx = gguf_find_key(b.gguf_ctx, "balbal.tokens");
     if (tok_idx >= 0) {
@@ -385,6 +401,16 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         }
     }
 
+    b.mel_bands.reserve(static_cast<size_t>(b.hp.n_mels));
+    for (int32_t m = 0; m < b.hp.n_mels; ++m) {
+        const float * row = b.fb_host.data() + static_cast<size_t>(m) * kFrontendBins;
+        int32_t begin = 0;
+        int32_t end = kFrontendBins;
+        while (begin < end && row[begin] == 0.0f) ++begin;
+        while (end > begin && row[end - 1] == 0.0f) --end;
+        b.mel_bands.push_back({begin, end});
+    }
+
     if (has_mmap) {
         if (b.pkm_values_ptr != nullptr && pkm_nb > 0) {
             b.pkm_mmap_off = pkm_off;
@@ -422,8 +448,8 @@ void compute_balbal_mel(
     int64_t & out_frames) {
     // frontend.basis is [514, 1, 512] -> 514 rows (257 cos + 257 sin) of length 512
     // Center pad with 256 zeros on each side, hop = 160, win = 512
-    const int64_t pad = 256;
-    const int64_t win = 512;
+    const int64_t pad = kFrontendFftSize / 2;
+    const int64_t win = kFrontendFftSize;
     const int64_t hop = 160;
     const int64_t padded_len = static_cast<int64_t>(n_samples) + 2 * pad;
     out_frames = (padded_len >= win) ? (1 + (padded_len - win) / hop) : 0;
@@ -440,16 +466,16 @@ void compute_balbal_mel(
         preemph[i] = pcm[i] - 0.97f * pcm[i - 1];
     }
 
-    const int32_t n_fft_bins = 257;
+    constexpr int32_t n_fft_bins = kFrontendBins;
     const int32_t n_mels = b.hp.n_mels; // 80
     // Store in [n_mels, out_frames] (ne[0]=n_mels, ne[1]=out_frames) matching PyTorch [B, 1, T, 80]
     out_mel.assign(static_cast<size_t>(n_mels * out_frames), 0.0f);
 
-    std::vector<float> pow_spec(n_fft_bins);
+    std::array<float, n_fft_bins> pow_spec;
     const float log_guard = std::ldexp(1.0f, -24);
 
     // 512-point portable Radix-2 Cooley-Tukey FFT using Hann window from frontend.basis[0..511]
-    constexpr int32_t N = 512;
+    constexpr int32_t N = kFrontendFftSize;
     static const struct FftTables {
         std::array<uint16_t, N> bitrev{};
         std::array<float, N / 2> tw_re{};
@@ -500,13 +526,17 @@ void compute_balbal_mel(
                 }
             }
         }
+        bool finite_power = true;
         for (int32_t k = 0; k < n_fft_bins; ++k) {
             pow_spec[k] = re_buf[k] * re_buf[k] + im_buf[k] * im_buf[k];
+            finite_power &= std::isfinite(pow_spec[k]);
         }
         for (int32_t m = 0; m < n_mels; ++m) {
             const float * fb_row = b.fb_host.data() + static_cast<size_t>(m) * n_fft_bins;
+            // Keep dense arithmetic for nonfinite power, where zero weights still affect the result.
+            const auto band = finite_power ? b.mel_bands[m] : avf_balbal::MelBand{0, n_fft_bins};
             float s = 0.0f;
-            for (int32_t k = 0; k < n_fft_bins; ++k) {
+            for (int32_t k = band.begin; k < band.end; ++k) {
                 s += pow_spec[k] * fb_row[k];
             }
             out_mel[static_cast<size_t>(t) * n_mels + m] = std::log(s + log_guard);
