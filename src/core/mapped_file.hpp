@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <utility>
 
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -68,7 +70,8 @@ public:
         }
         if (hfile_ == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER li{};
-        if (!GetFileSizeEx(hfile_, &li) || li.QuadPart <= 0) {
+        if (!GetFileSizeEx(hfile_, &li) || li.QuadPart <= 0 ||
+            static_cast<uint64_t>(li.QuadPart) > std::numeric_limits<size_t>::max()) {
             close();
             return false;
         }
@@ -85,10 +88,11 @@ public:
         }
         return true;
 #else
-        fd_ = ::open(path, O_RDONLY);
+        fd_ = ::open(path, O_RDONLY | O_CLOEXEC);
         if (fd_ < 0) return false;
         struct stat st{};
-        if (::fstat(fd_, &st) != 0 || st.st_size <= 0) {
+        if (::fstat(fd_, &st) != 0 || st.st_size <= 0 ||
+            static_cast<uintmax_t>(st.st_size) > std::numeric_limits<size_t>::max()) {
             close();
             return false;
         }
@@ -127,7 +131,8 @@ public:
 #ifndef _WIN32
         if (!data_ || size_ == 0 || offset >= size_) return;
         const size_t ps = page_size();
-        const size_t raw_len = (len == 0 || offset + len > size_) ? (size_ - offset) : len;
+        const size_t available = size_ - offset;
+        const size_t raw_len = (len == 0 || len > available) ? available : len;
         const size_t aligned_off = (offset / ps) * ps;
         const size_t aligned_len = (offset + raw_len) - aligned_off;
         if (aligned_len > 0) {
@@ -143,8 +148,10 @@ public:
 #ifndef _WIN32
         if (!data_ || size_ == 0 || len == 0 || offset >= size_) return;
         const size_t ps = page_size();
-        const size_t end = (offset + len > size_) ? size_ : (offset + len);
-        const size_t start_page = ((offset + ps - 1) / ps) * ps;
+        const size_t end = (len > size_ - offset) ? size_ : (offset + len);
+        const size_t padding = (ps - offset % ps) % ps;
+        if (padding >= end - offset) return;
+        const size_t start_page = offset + padding;
         const size_t end_page = (end / ps) * ps;
         if (end_page > start_page) {
             ::madvise(const_cast<uint8_t *>(data_) + start_page, end_page - start_page, MADV_DONTNEED);
