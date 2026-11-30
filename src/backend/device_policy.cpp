@@ -116,6 +116,16 @@ std::vector<avf_device_info_t> enumerate_devices() {
 avf_status_t resolve_device(avf_backend_mode_t mode,
                             int32_t requested_device_index,
                             ResolvedDevice & out) {
+    // Fast-path explicit CPU mode without loading or enumerating GPU drivers (Vulkan/Mesa/CUDA/OpenCL).
+    if (mode == AVF_BACKEND_CPU && requested_device_index < 0) {
+        out.ggml_index = 0;
+        out.vulkan_index = -1;
+        out.use_gpu = false;
+        out.backend_label = "cpu";
+        out.qvac_backend = "cpu";
+        return AVF_OK;
+    }
+
     const auto devs = enumerate_devices();
     if (devs.empty()) {
         return core::fail(AVF_ERR_RUNTIME, "No GGML backend devices available");

@@ -5,6 +5,7 @@
 // === Source: backend_selection.cpp ===
 
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "gguf.h"
 
 #include <algorithm>
@@ -315,6 +316,18 @@ ggml_backend_t init_requested_backend(const std::string & requested,
                                       bool verbose,
                                       const char * log_prefix) {
     if (!log_prefix) log_prefix = "tts-cpp";
+    if (requested.size() == 3 &&
+        std::tolower(static_cast<unsigned char>(requested[0])) == 'c' &&
+        std::tolower(static_cast<unsigned char>(requested[1])) == 'p' &&
+        std::tolower(static_cast<unsigned char>(requested[2])) == 'u') {
+        ggml_backend_t cpu = ggml_backend_cpu_init();
+        if (cpu) {
+            if (verbose) {
+                fprintf(stderr, "%s: using requested backend cpu (direct)\n", log_prefix);
+            }
+            return cpu;
+        }
+    }
     ensure_backends_loaded();
     ggml_backend_dev_t dev = find_requested_device(requested);
     if (!dev) {
@@ -926,6 +939,9 @@ ggml_backend_t init_gpu_backend(int n_gpu_layers,
 }
 
 ggml_backend_t init_cpu_backend() {
+    if (ggml_backend_t cpu = ggml_backend_cpu_init()) {
+        return cpu;
+    }
     ensure_backends_loaded();
     return ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
 }
