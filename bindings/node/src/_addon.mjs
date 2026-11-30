@@ -39,7 +39,7 @@ export const BACKEND = Object.freeze({
 export function parseBackend(b = 'auto') {
   if (typeof b === 'number') return b;
   const k = String(b).trim().toLowerCase();
-  if (!(k in BACKEND)) throw new Error(`Unsupported backend: ${b}`);
+  if (!Object.hasOwn(BACKEND, k)) throw new Error(`Unsupported backend: ${b}`);
   return BACKEND[k];
 }
 

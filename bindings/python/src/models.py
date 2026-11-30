@@ -3,13 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import urllib.request
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from ._marshal import DEVICE_TYPE_NAMES
-from ._native import AvfHardwareProfile, AvfModelSpec, check, get_lib
+from ._native import AvfModelSpec, get_lib
 
 
 @dataclass(frozen=True)
@@ -58,23 +58,6 @@ def _load_default_catalog() -> tuple[ModelSpec, ...]:
 DEFAULT_CATALOG: tuple[ModelSpec, ...] = _load_default_catalog()
 
 
-def _hardware_profile() -> dict[str, int | str | bool]:
-    import ctypes
-    lib = get_lib()
-    prof = AvfHardwareProfile()
-    prof.struct_size = ctypes.sizeof(AvfHardwareProfile)
-    check(lib.avf_get_hardware_profile(ctypes.byref(prof)))
-    return {
-        "best_device": DEVICE_TYPE_NAMES.get(prof.best_device, "cpu"),
-        "vram_mb": int(prof.vram_mb),
-        "ram_mb": int(prof.ram_mb),
-        "cpu_cores": int(prof.cpu_cores),
-        "vulkan_available": bool(prof.vulkan_available),
-        "cuda_available": bool(prof.cuda_available),
-        "metal_available": bool(prof.metal_available),
-    }
-
-
 class ModelRegistry:
     """Hardware-aware model selector, downloader, and local cache manager."""
 
@@ -101,6 +84,14 @@ class ModelRegistry:
         candidates = [m for m in self._catalog if m.kind == kind]
         if not candidates:
             raise ValueError(f"Unknown model kind: {kind}")
+
+        model_key, quant_key = model.lower(), quant.lower()
+        explicit_pair = model_key not in ("", "auto") and quant_key not in ("", "auto")
+        if explicit_pair:
+            for candidate in candidates:
+                if candidate.name.lower() == model_key and candidate.quant.lower() == quant_key:
+                    return candidate
+            raise ValueError(f"Unknown quant '{quant}' for {kind} model '{model}'")
 
         kind_map = {"stt": 0, "tts": 1, "vad": 2, "denoiser": 3}
         if kind in kind_map:
@@ -158,14 +149,23 @@ class ModelRegistry:
             raise FileNotFoundError(f"Model {spec.filename} not found in {dest} and download=False")
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(dest.suffix + ".tmp")
-        urllib.request.urlretrieve(spec.url, tmp)
-        if spec.sha256:
-            h = hashlib.sha256(tmp.read_bytes()).hexdigest()
-            if h.lower() != spec.sha256.lower():
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".tmp", delete=False) as out:
+                tmp = Path(out.name)
+            urllib.request.urlretrieve(spec.url, tmp)
+            if spec.sha256:
+                digest = hashlib.sha256()
+                with tmp.open("rb") as downloaded:
+                    for chunk in iter(lambda: downloaded.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                actual = digest.hexdigest()
+                if actual.lower() != spec.sha256.lower():
+                    raise RuntimeError(f"SHA-256 mismatch for {spec.filename}: got {actual}, expected {spec.sha256}")
+            tmp.replace(dest)
+        finally:
+            if tmp is not None:
                 tmp.unlink(missing_ok=True)
-                raise RuntimeError(f"SHA-256 mismatch for {spec.filename}: got {h}, expected {spec.sha256}")
-        tmp.replace(dest)
         return dest
 
 

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 import { native } from './_addon.mjs';
@@ -37,36 +40,17 @@ export class ModelRegistry {
     return kind ? this._catalog.filter((m) => m.kind === kind) : [...this._catalog];
   }
 
-  _hardwareProfile() {
-    if (typeof this._native.hardwareProfile === 'function') {
-      return this._native.hardwareProfile();
-    }
-    const devs = this._native.listDevices();
-    let bestType = 'cpu';
-    let bestVramMb = 0;
-    for (const d of devs) {
-      const vramMb = Math.floor((d.totalMemoryBytes || 0) / (1024 * 1024));
-      if ((d.type === 'gpu' || d.type === 'npu') && bestType !== 'gpu' && bestType !== 'npu') {
-        bestType = d.type;
-        bestVramMb = vramMb;
-      } else if (d.type === 'igpu' && bestType === 'cpu') {
-        bestType = d.type;
-        bestVramMb = vramMb;
-      } else if (d.type === bestType && vramMb > bestVramMb) {
-        bestVramMb = vramMb;
-      }
-    }
-    return {
-      bestDevice: bestType,
-      vramMb: bestVramMb,
-      ramMb: Math.floor(os.totalmem() / (1024 * 1024)),
-      cpuCores: os.cpus().length || 4,
-    };
-  }
-
   recommend(kind, model = 'auto', quant = 'auto') {
     const candidates = this._catalog.filter((m) => m.kind === kind);
     if (candidates.length === 0) throw new Error(`Unknown model kind: ${kind}`);
+
+    const modelKey = String(model || 'auto').toLowerCase();
+    const quantKey = String(quant || 'auto').toLowerCase();
+    if (modelKey !== 'auto' && quantKey !== 'auto') {
+      const spec = candidates.find((m) => m.name.toLowerCase() === modelKey && m.quant.toLowerCase() === quantKey);
+      if (!spec) throw new Error(`Unknown quant '${quant}' for ${kind} model '${model}'`);
+      return spec;
+    }
 
     const kindMap = { stt: 0, tts: 1, vad: 2, denoiser: 3 };
     if (typeof this._native.recommendModel === 'function' && kind in kindMap) {
@@ -107,23 +91,33 @@ export class ModelRegistry {
       throw new Error(`Model ${spec.filename} not found at ${dest} and download=false`);
     }
 
-    mkdirSync(path.dirname(dest), { recursive: true });
-    const tmp = `${dest}.tmp`;
-    const res = await fetch(spec.url);
-    if (!res.ok) throw new Error(`Failed to download ${spec.url}: HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (spec.sha256) {
-      const digest = createHash('sha256').update(buf).digest('hex');
-      if (digest.toLowerCase() !== spec.sha256.toLowerCase()) {
-        throw new Error(`SHA-256 mismatch for ${spec.filename}: ${digest}`);
-      }
-    }
-    writeFileSync(tmp, buf);
+    const dir = path.dirname(dest);
+    await mkdir(dir, { recursive: true });
+    const tempDir = await mkdtemp(path.join(dir, '.download-'));
+    const tmp = path.join(tempDir, 'model');
     try {
-      renameSync(tmp, dest);
-    } catch (err) {
-      if (existsSync(tmp)) unlinkSync(tmp);
-      throw err;
+      const res = await fetch(spec.url);
+      if (!res.ok || !res.body) {
+        await res.body?.cancel();
+        throw new Error(`Failed to download ${spec.url}: HTTP ${res.status}`);
+      }
+      const hash = spec.sha256 ? createHash('sha256') : null;
+      const verify = new Transform({
+        transform(chunk, _encoding, callback) {
+          hash?.update(chunk);
+          callback(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(res.body), verify, createWriteStream(tmp));
+      if (hash) {
+        const digest = hash.digest('hex');
+        if (digest !== spec.sha256.toLowerCase()) {
+          throw new Error(`SHA-256 mismatch for ${spec.filename}: ${digest}`);
+        }
+      }
+      await rename(tmp, dest);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
     }
     return dest;
   }
