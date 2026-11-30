@@ -70,6 +70,7 @@ export default function App() {
   const [sttUseVad, setSttUseVad] = useState(false);
   const [sttDenoise, setSttDenoise] = useState(false);
   const [sttStreamMode, setSttStreamMode] = useState('auto');
+  const [sttAutoStream, setSttAutoStream] = useState(true);
   const [stepMs, setStepMs] = useState(0);
   const [maxWindowMs, setMaxWindowMs] = useState(15000);
   const [alignAttTail, setAlignAttTail] = useState(0);
@@ -77,7 +78,12 @@ export default function App() {
   const [balbalItn, setBalbalItn] = useState(true);
   const [balbalTemp, setBalbalTemp] = useState(1.0);
   const [balbalBlankBias, setBalbalBlankBias] = useState(0.0);
-  const isBalbalStt = sttModel.toLowerCase().includes('balbal');
+  const [balbalAdaptiveFinal, setBalbalAdaptiveFinal] = useState(false);
+  const effectiveSttModel =
+    sttModel === 'auto'
+      ? info?.loaded_models?.stt?.filename || info?.resolved_defaults?.stt_model || ''
+      : sttModel;
+  const isBalbalStt = effectiveSttModel.toLowerCase().includes('balbal');
 
   // STT state
   const [sttMode, setSttMode] = useState<'normal' | 'live_mic' | 'live_file'>('normal');
@@ -106,7 +112,7 @@ export default function App() {
   const [ttsMaxChunkTokens, setTtsMaxChunkTokens] = useState(240);
   const [ttsAdaptiveChunk, setTtsAdaptiveChunk] = useState(true);
   const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
-  const [ttsTailTrimDb, setTtsTailTrimDb] = useState(-42);
+  const [ttsTailTrimDb, setTtsTailTrimDb] = useState(0);
   const [ttsLookaheadSec, setTtsLookaheadSec] = useState(0.5);
   const [ttsPrewarm, setTtsPrewarm] = useState(true);
   const [ttsMode, setTtsMode] = useState<'normal' | 'live_stream'>('live_stream');
@@ -151,7 +157,7 @@ export default function App() {
   const [minSpeechMs, setMinSpeechMs] = useState(250);
   const [minSilenceMs, setMinSilenceMs] = useState(100);
   const [speechPadMs, setSpeechPadMs] = useState(30);
-  const [endSilenceMs, setEndSilenceMs] = useState(800);
+  const [endSilenceMs, setEndSilenceMs] = useState(450);
   const [preRollMs, setPreRollMs] = useState(350);
   const [denoiseMode, setDenoiseMode] = useState('full');
   const [aec3, setAec3] = useState(true);
@@ -264,12 +270,14 @@ export default function App() {
           if (typeof cfg.sttUseVad === 'boolean') setSttUseVad(cfg.sttUseVad);
           if (typeof cfg.sttDenoise === 'boolean') setSttDenoise(cfg.sttDenoise);
           if (cfg.sttStreamMode) setSttStreamMode(cfg.sttStreamMode);
+          if (typeof cfg.sttAutoStream === 'boolean') setSttAutoStream(cfg.sttAutoStream);
           if (typeof cfg.stepMs === 'number') setStepMs(cfg.stepMs);
           if (typeof cfg.maxWindowMs === 'number') setMaxWindowMs(cfg.maxWindowMs);
           if (typeof cfg.alignAttTail === 'number') setAlignAttTail(cfg.alignAttTail);
           if (typeof cfg.balbalItn === 'boolean') setBalbalItn(cfg.balbalItn);
           if (typeof cfg.balbalTemp === 'number') setBalbalTemp(cfg.balbalTemp);
           if (typeof cfg.balbalBlankBias === 'number') setBalbalBlankBias(cfg.balbalBlankBias);
+          if (typeof cfg.balbalAdaptiveFinal === 'boolean') setBalbalAdaptiveFinal(cfg.balbalAdaptiveFinal);
           if (cfg.sttMode) setSttMode(cfg.sttMode);
           if (cfg.ttsModel) setTtsModel(cfg.ttsModel);
           if (cfg.ttsText !== undefined) setTtsText(cfg.ttsText);
@@ -330,8 +338,8 @@ export default function App() {
       tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
       backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
       sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
-      sttUseVad, sttDenoise, sttStreamMode, stepMs, maxWindowMs, alignAttTail,
-      balbalItn, balbalTemp, balbalBlankBias, sttMode,
+      sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, alignAttTail,
+      balbalItn, balbalTemp, balbalBlankBias, balbalAdaptiveFinal, sttMode,
       ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
       ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
       ttsMaxChunkTokens, ttsAdaptiveChunk,
@@ -352,8 +360,8 @@ export default function App() {
     tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
     backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
     sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
-    sttUseVad, sttDenoise, sttStreamMode, stepMs, maxWindowMs, alignAttTail,
-    balbalItn, balbalTemp, balbalBlankBias, sttMode,
+    sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, alignAttTail,
+    balbalItn, balbalTemp, balbalBlankBias, balbalAdaptiveFinal, sttMode,
     ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
     ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
     ttsPaceMode, ttsTailTrimDb, ttsLookaheadSec, ttsPrewarm, ttsMode,
@@ -412,6 +420,40 @@ export default function App() {
     }
   };
 
+  const effectiveSttStreamPayload = () =>
+    sttAutoStream
+      ? {
+          stt_stream_mode: 'auto',
+          step_ms: 0,
+          max_window_ms: 15000,
+          align_att_tail_frames: 0,
+        }
+      : {
+          stt_stream_mode: isBalbalStt && sttStreamMode === 'align_att' ? 'local_agreement' : sttStreamMode,
+          step_ms: stepMs,
+          max_window_ms: maxWindowMs,
+          align_att_tail_frames: alignAttTail,
+        };
+
+  const effectiveTtsChunkPayload = () =>
+    ttsAdaptiveChunk
+      ? {
+          stream_chunk_tokens: 80,
+          stream_first_chunk_tokens: 40,
+          stream_min_chunk_tokens: 25,
+          stream_chunk_tolerance_pct: 30,
+          stream_max_chunk_tokens: 240,
+          stream_adaptive: true,
+        }
+      : {
+          stream_chunk_tokens: ttsChunkTokens,
+          stream_first_chunk_tokens: ttsFirstChunkTokens,
+          stream_min_chunk_tokens: ttsMinChunkTokens,
+          stream_chunk_tolerance_pct: ttsTolerancePct,
+          stream_max_chunk_tokens: ttsMaxChunkTokens,
+          stream_adaptive: false,
+        };
+
   // --- Model Load / Unload / Download / Delete ---
   const loadModel = async (kind: 'stt' | 'tts' | 'vad' | 'denoiser', overrideFilename?: string) => {
     setModelBusy(kind);
@@ -438,12 +480,7 @@ export default function App() {
           steps: ttsSteps,
           speed: ttsSpeed,
           seed: ttsSeed,
-          stream_chunk_tokens: ttsChunkTokens,
-          stream_first_chunk_tokens: ttsFirstChunkTokens,
-          stream_min_chunk_tokens: ttsMinChunkTokens,
-          stream_chunk_tolerance_pct: ttsTolerancePct,
-          stream_max_chunk_tokens: ttsMaxChunkTokens,
-          stream_adaptive: ttsAdaptiveChunk,
+          ...effectiveTtsChunkPayload(),
           prewarm: ttsPrewarm,
         });
       } else if (kind === 'vad') {
@@ -593,10 +630,8 @@ export default function App() {
             language,
             backend,
             device_index: deviceIndex,
-            stt_stream_mode: sttStreamMode,
-            step_ms: stepMs,
-            max_window_ms: maxWindowMs,
-            align_att_tail_frames: alignAttTail,
+            ...effectiveSttStreamPayload(),
+            adaptive_final_refinement: balbalAdaptiveFinal,
             denoise_mode: sttDenoise ? 'stt_only' : 'off',
             aec3: false,
             agc2,
@@ -713,12 +748,7 @@ export default function App() {
             steps: ttsSteps,
             speed: ttsSpeed,
             seed: ttsSeed,
-            stream_chunk_tokens: ttsChunkTokens,
-            stream_first_chunk_tokens: ttsFirstChunkTokens,
-            stream_min_chunk_tokens: ttsMinChunkTokens,
-            stream_chunk_tolerance_pct: ttsTolerancePct,
-            stream_max_chunk_tokens: ttsMaxChunkTokens,
-            stream_adaptive: ttsAdaptiveChunk,
+            ...effectiveTtsChunkPayload(),
             prewarm: ttsPrewarm,
             backend,
             device_index: deviceIndex,
@@ -782,12 +812,7 @@ export default function App() {
         steps: ttsSteps,
         speed: ttsSpeed,
         seed: ttsSeed,
-        stream_chunk_tokens: ttsChunkTokens,
-        stream_first_chunk_tokens: ttsFirstChunkTokens,
-        stream_min_chunk_tokens: ttsMinChunkTokens,
-        stream_chunk_tolerance_pct: ttsTolerancePct,
-        stream_max_chunk_tokens: ttsMaxChunkTokens,
-        stream_adaptive: ttsAdaptiveChunk,
+        ...effectiveTtsChunkPayload(),
         pace_mode: ttsPaceMode,
         trim_tail_db: ttsTailTrimDb,
         trim_keep_ms: 40,
@@ -956,8 +981,8 @@ export default function App() {
       fd.append('reference_text', labRefText);
       fd.append('language', language);
       fd.append('backend', backend);
-      fd.append('stt_stream_mode', sttStreamMode);
-      fd.append('step_ms', String(stepMs));
+      fd.append('stt_stream_mode', effectiveSttStreamPayload().stt_stream_mode);
+      fd.append('step_ms', String(effectiveSttStreamPayload().step_ms));
       fd.append('end_silence_ms', String(endSilenceMs));
       fd.append('pre_roll_ms', String(preRollMs));
       fd.append('vad_threshold', String(vadThreshold));
@@ -1006,10 +1031,8 @@ export default function App() {
           language,
           backend,
           device_index: deviceIndex,
-          stt_stream_mode: sttStreamMode,
-          step_ms: stepMs,
-          max_window_ms: maxWindowMs,
-          align_att_tail_frames: alignAttTail,
+          ...effectiveSttStreamPayload(),
+          adaptive_final_refinement: balbalAdaptiveFinal,
           denoise_mode: denoiseMode,
           aec3,
           agc2,
@@ -1033,12 +1056,7 @@ export default function App() {
           tts_voice: ttsVoice,
           tts_language: ttsLang,
           tts_seed: ttsSeed,
-          stream_chunk_tokens: ttsChunkTokens,
-          stream_first_chunk_tokens: ttsFirstChunkTokens,
-          stream_min_chunk_tokens: ttsMinChunkTokens,
-          stream_chunk_tolerance_pct: ttsTolerancePct,
-          stream_max_chunk_tokens: ttsMaxChunkTokens,
-          stream_adaptive: ttsAdaptiveChunk,
+          ...effectiveTtsChunkPayload(),
           prewarm: ttsPrewarm,
           beam_size: beamSize,
           temperature,
@@ -1309,91 +1327,124 @@ export default function App() {
               </div>
 
               {(tab === 'stt' || tab === 'duplex') && (
-                <div className="section">
-                  <div className="section-hdr">
-                    <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />{isBalbalStt ? 'Balbal GGML Tuning' : 'Whisper STT Tuning'}</span>
-                  </div>
-                  <div className="field">
-                    <label>Model</label>
-                    <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
-                      <option value="auto">
-                        {info?.resolved_defaults?.stt_model ? `auto (${info.resolved_defaults.stt_model})` : 'auto (policy)'}
-                      </option>
-                      {info?.models.stt.map((m) => (
-                        <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
-                      ))}
-                    </select>
+                <>
+                  <div className="section">
+                    <div className="section-hdr">
+                      <span><Sliders size={11} style={{ verticalAlign: -2, marginRight: 4 }} />STT Quality · {isBalbalStt ? 'Balbal' : 'Whisper'}</span>
+                    </div>
+                    <div className="field">
+                      <label>Model</label>
+                      <select value={sttModel} onChange={(e) => setSttModel(e.target.value)}>
+                        <option value="auto">
+                          {info?.resolved_defaults?.stt_model ? `auto (${info.resolved_defaults.stt_model})` : 'auto (policy)'}
+                        </option>
+                        {info?.models.stt.map((m) => (
+                          <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {isBalbalStt ? (
+                      <>
+                        <div className="row-2">
+                          <div className="field">
+                            <label>Temperature <span className="val">{balbalTemp.toFixed(2)}</span></label>
+                            <input type="range" min={0.5} max={2.0} step={0.05} value={balbalTemp} onChange={(e) => setBalbalTemp(Number(e.target.value))} />
+                          </div>
+                          <div className="field">
+                            <label>Blank Bias <span className="val">{balbalBlankBias.toFixed(2)}</span></label>
+                            <input type="range" min={-2.0} max={2.0} step={0.1} value={balbalBlankBias} onChange={(e) => setBalbalBlankBias(Number(e.target.value))} />
+                          </div>
+                        </div>
+                        <div className="check-row"><span>ITN Digits (sayı → rakam)</span><input type="checkbox" checked={balbalItn} onChange={(e) => setBalbalItn(e.target.checked)} /></div>
+                        <div className="check-row"><span>Adaptive Final Refinement</span><input type="checkbox" checked={balbalAdaptiveFinal} onChange={(e) => setBalbalAdaptiveFinal(e.target.checked)} /></div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="row-2">
+                          <div className="field">
+                            <label>Beam Size (0=greedy, max 8)</label>
+                            <input type="number" min={0} max={8} value={beamSize} onChange={(e) => setBeamSize(Math.min(8, Math.max(0, Number(e.target.value))))} />
+                          </div>
+                          <div className="field">
+                            <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
+                            <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label>Initial Prompt</label>
+                          <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
+                        </div>
+                        <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
+                        <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
+                        <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
+                        <div className="check-row"><span>No Timestamps</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
+                      </>
+                    )}
                   </div>
 
-                  {isBalbalStt ? (
-                    <>
-                      <div className="row-2">
-                        <div className="field">
-                          <label>Temperature <span className="val">{balbalTemp.toFixed(2)}</span></label>
-                          <input type="range" min={0.5} max={2.0} step={0.05} value={balbalTemp} onChange={(e) => setBalbalTemp(Number(e.target.value))} />
-                        </div>
-                        <div className="field">
-                          <label>Blank Bias <span className="val">{balbalBlankBias.toFixed(2)}</span></label>
-                          <input type="range" min={-2.0} max={2.0} step={0.1} value={balbalBlankBias} onChange={(e) => setBalbalBlankBias(Number(e.target.value))} />
-                        </div>
+                  <div className="section">
+                    <div className="section-hdr section-hdr-row">
+                      <span><Zap size={11} style={{ verticalAlign: -2, marginRight: 4 }} />STT Stream &amp; Chunking</span>
+                      <label className="toggle-switch" title="Auto adaptive streaming by backend & model">
+                        <input type="checkbox" checked={sttAutoStream} onChange={(e) => setSttAutoStream(e.target.checked)} />
+                        <span className="toggle-slider" />
+                        <span className="toggle-text">Auto</span>
+                      </label>
+                    </div>
+                    {sttAutoStream && (
+                      <div className="hint-banner">
+                        Auto streaming active — stream mode, step interval, and window tune automatically.
                       </div>
-                      <div className="field">
-                        <label>Live Step ms (0=1200ms)</label>
-                        <input type="number" min={0} step={100} value={stepMs} onChange={(e) => setStepMs(Number(e.target.value))} />
-                      </div>
-                      <div className="check-row"><span>ITN Digits (sayı → rakam)</span><input type="checkbox" checked={balbalItn} onChange={(e) => setBalbalItn(e.target.checked)} /></div>
-                    </>
-                  ) : (
-                    <>
+                    )}
+                    <div className={sttAutoStream ? 'field-group-disabled' : undefined}>
                       <div className="row-2">
                         <div className="field">
                           <label>Stream Mode</label>
-                          <select value={sttStreamMode} onChange={(e) => setSttStreamMode(e.target.value)}>
-                            {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att']).map((m) => (
-                              <option key={m} value={m}>
-                                {m === 'auto' && info?.resolved_defaults?.stt_stream_mode
-                                  ? `auto (${info.resolved_defaults.stt_stream_mode})`
-                                  : m}
-                              </option>
-                            ))}
+                          <select
+                            value={isBalbalStt && sttStreamMode === 'align_att' ? 'local_agreement' : sttStreamMode}
+                            disabled={sttAutoStream}
+                            onChange={(e) => setSttStreamMode(e.target.value)}
+                          >
+                            {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att'])
+                              .filter((m) => !(isBalbalStt && m === 'align_att'))
+                              .map((m) => (
+                                <option key={m} value={m}>
+                                  {m === 'auto' && info?.resolved_defaults?.stt_stream_mode
+                                    ? `auto (${info.resolved_defaults.stt_stream_mode})`
+                                    : m}
+                                </option>
+                              ))}
                           </select>
                         </div>
                         <div className="field">
-                          <label>Beam Size (0=greedy, max 8)</label>
-                          <input type="number" min={0} max={8} value={beamSize} onChange={(e) => setBeamSize(Math.min(8, Math.max(0, Number(e.target.value))))} />
+                          <label>Step Interval ms (0=auto)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={100}
+                            value={stepMs}
+                            disabled={sttAutoStream}
+                            title={isBalbalStt ? '0=auto (1200ms)' : '0=auto (GPU 450ms / iGPU 1000ms / CPU 1400ms)'}
+                            onChange={(e) => setStepMs(Number(e.target.value))}
+                          />
                         </div>
                       </div>
                       <div className="row-2">
                         <div className="field">
-                          <label>Temperature <span className="val">{temperature.toFixed(2)}</span></label>
-                          <input type="range" min={0} max={1} step={0.05} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} />
+                          <label>Max Window (ms)</label>
+                          <input type="number" min={3000} max={30000} step={1000} value={maxWindowMs} disabled={sttAutoStream} onChange={(e) => setMaxWindowMs(Number(e.target.value))} />
                         </div>
-                        <div className="field">
-                          <label>Stream Step ms (0=auto)</label>
-                          <input type="number" min={0} step={100} value={stepMs} title="0=auto (GPU 450ms / iGPU 1000ms / CPU 1400ms)" onChange={(e) => setStepMs(Number(e.target.value))} />
-                        </div>
+                        {!isBalbalStt && (
+                          <div className="field">
+                            <label>AlignAtt Tail (0=auto)</label>
+                            <input type="number" min={0} max={100} value={alignAttTail} disabled={sttAutoStream} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                          </div>
+                        )}
                       </div>
-                      <div className="field">
-                        <label>Initial Prompt</label>
-                        <input type="text" placeholder="Optional vocab hint..." value={initialPrompt} onChange={(e) => setInitialPrompt(e.target.value)} />
-                      </div>
-                      <div className="row-2">
-                        <div className="field">
-                          <label>Stream Window (ms)</label>
-                          <input type="number" min={3000} max={30000} step={1000} value={maxWindowMs} onChange={(e) => setMaxWindowMs(Number(e.target.value))} />
-                        </div>
-                        <div className="field">
-                          <label>AlignAtt Tail (0=auto)</label>
-                          <input type="number" min={0} max={100} value={alignAttTail} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
-                        </div>
-                      </div>
-                      <div className="check-row"><span>Flash Attention</span><input type="checkbox" checked={flashAttn} onChange={(e) => setFlashAttn(e.target.checked)} /></div>
-                      <div className="check-row"><span>Suppress Blank</span><input type="checkbox" checked={suppressBlank} onChange={(e) => setSuppressBlank(e.target.checked)} /></div>
-                      <div className="check-row"><span>Translate to EN</span><input type="checkbox" checked={translate} onChange={(e) => setTranslate(e.target.checked)} /></div>
-                      <div className="check-row"><span>No Timestamps</span><input type="checkbox" checked={noTimestamps} onChange={(e) => setNoTimestamps(e.target.checked)} /></div>
-                    </>
-                  )}
-                </div>
+                    </div>
+                  </div>
+                </>
               )}
 
               {(tab === 'tts' || tab === 'duplex') && (

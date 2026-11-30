@@ -50,6 +50,42 @@ struct avf_denoiser {
         in_fifo.clear();
         in_fifo_head = 0;
     }
+
+    void process_hop(
+        engine::audio::GTCRNStreamingSession & sess,
+        const float * hop,
+        std::array<float, kGtcrnHop> & prev_hop,
+        std::array<float, kGtcrnHop> & overlap,
+        float * out_hop) {
+        static const engine::audio::TensorShape shape{kGtcrnFft};
+        static const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
+        static const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
+
+        for (size_t i = 0; i < kGtcrnHop; ++i) {
+            windowed[i] = prev_hop[i] * window[i];
+            windowed[kGtcrnHop + i] = hop[i] * window[kGtcrnHop + i];
+        }
+        std::copy_n(hop, kGtcrnHop, prev_hop.begin());
+
+        fft_plan.forward(shape, in_strides, c_strides, 0,
+                         windowed.data(), fft_out.data(), 1.0F, 1);
+        // std::complex<float> arrays expose adjacent real and imaginary floats.
+        sess.process_stft_frame(
+            reinterpret_cast<const float *>(fft_out.data()),
+            reinterpret_cast<float *>(ifft_in.data()));
+        fft_plan.inverse(shape, c_strides, in_strides, 0,
+                         ifft_in.data(), ifft_out.data(),
+                         1.0F / static_cast<float>(kGtcrnFft), 1);
+
+        if (out_hop) {
+            for (size_t i = 0; i < kGtcrnHop; ++i) {
+                out_hop[i] = overlap[i] + ifft_out[i] * window[i];
+            }
+        }
+        for (size_t i = 0; i < kGtcrnHop; ++i) {
+            overlap[i] = ifft_out[kGtcrnHop + i] * window[kGtcrnHop + i];
+        }
+    }
 };
 
 extern "C" {
@@ -135,39 +171,17 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
             denoiser->in_fifo.insert(denoiser->in_fifo.end(), in_16k_f32, in_16k_f32 + n_samples);
         }
 
-        static const engine::audio::TensorShape shape{kGtcrnFft};
-        static const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
-        static const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
-
         size_t consumed = denoiser->in_fifo_head;
         size_t written = 0;
         while (denoiser->in_fifo.size() - consumed >= kGtcrnHop &&
                out_capacity - written >= kGtcrnHop) {
-            const float * hop = denoiser->in_fifo.data() + consumed;
-            for (size_t i = 0; i < kGtcrnHop; ++i) {
-                denoiser->windowed[i] = denoiser->previous_hop[i] * denoiser->window[i];
-                denoiser->windowed[kGtcrnHop + i] = hop[i] * denoiser->window[kGtcrnHop + i];
-            }
-            std::copy_n(hop, kGtcrnHop, denoiser->previous_hop.begin());
+            denoiser->process_hop(
+                *denoiser->session,
+                denoiser->in_fifo.data() + consumed,
+                denoiser->previous_hop,
+                denoiser->overlap_buf,
+                out_16k_f32 + written);
             consumed += kGtcrnHop;
-
-            denoiser->fft_plan.forward(shape, in_strides, c_strides, 0,
-                                       denoiser->windowed.data(), denoiser->fft_out.data(), 1.0F, 1);
-            // std::complex<float> arrays expose adjacent real and imaginary floats.
-            denoiser->session->process_stft_frame(
-                reinterpret_cast<const float *>(denoiser->fft_out.data()),
-                reinterpret_cast<float *>(denoiser->ifft_in.data()));
-            denoiser->fft_plan.inverse(shape, c_strides, in_strides, 0,
-                                       denoiser->ifft_in.data(), denoiser->ifft_out.data(),
-                                       1.0F / static_cast<float>(kGtcrnFft), 1);
-
-            for (size_t i = 0; i < kGtcrnHop; ++i) {
-                out_16k_f32[written + i] =
-                    denoiser->overlap_buf[i] + denoiser->ifft_out[i] * denoiser->window[i];
-            }
-            for (size_t i = 0; i < kGtcrnHop; ++i) {
-                denoiser->overlap_buf[i] = denoiser->ifft_out[kGtcrnHop + i] * denoiser->window[kGtcrnHop + i];
-            }
             written += kGtcrnHop;
         }
 
@@ -198,20 +212,43 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
     try {
-        std::vector<float> in_vec(samples_16k_f32, samples_16k_f32 + n_samples);
-        auto res = denoiser->model.denoise_mono_16k(in_vec);
-        const size_t bytes = res.samples.size() * sizeof(float);
-        float * buf = bytes > 0 ? static_cast<float *>(std::malloc(bytes)) : nullptr;
-        if (bytes > 0 && !buf) {
+        auto sess = denoiser->model.create_streaming_session();
+        std::array<float, kGtcrnHop> prev_hop{};
+        std::array<float, kGtcrnHop> overlap{};
+        std::array<float, kGtcrnHop> scratch_hop{};
+        std::array<float, kGtcrnHop> out_hop{};
+
+        float * buf = static_cast<float *>(std::malloc(n_samples * sizeof(float)));
+        if (!buf) {
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating denoised PCM");
         }
-        if (bytes > 0) std::memcpy(buf, res.samples.data(), bytes);
+
+        // Prime first hop (STFT window aligns output frame 1 with input sample 0)
+        const size_t first_n = std::min(kGtcrnHop, n_samples);
+        scratch_hop.fill(0.0F);
+        std::copy_n(samples_16k_f32, first_n, scratch_hop.data());
+        denoiser->process_hop(*sess, scratch_hop.data(), prev_hop, overlap, nullptr);
+
+        size_t pos = first_n;
+        size_t out_pos = 0;
+        while (out_pos < n_samples) {
+            scratch_hop.fill(0.0F);
+            if (pos < n_samples) {
+                const size_t take = std::min(kGtcrnHop, n_samples - pos);
+                std::copy_n(samples_16k_f32 + pos, take, scratch_hop.data());
+                pos += take;
+            }
+            denoiser->process_hop(*sess, scratch_hop.data(), prev_hop, overlap, out_hop.data());
+            const size_t emit = std::min(kGtcrnHop, n_samples - out_pos);
+            std::copy_n(out_hop.data(), emit, buf + out_pos);
+            out_pos += emit;
+        }
 
         out_audio->samples = buf;
-        out_audio->n_samples = res.samples.size();
-        out_audio->sample_rate = res.sample_rate;
+        out_audio->n_samples = n_samples;
+        out_audio->sample_rate = 16000;
         out_audio->channels = 1;
-        out_audio->duration_s = static_cast<float>(res.samples.size()) / static_cast<float>(res.sample_rate);
+        out_audio->duration_s = static_cast<float>(n_samples) / 16000.0f;
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const std::exception & e) {

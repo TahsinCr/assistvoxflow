@@ -49,15 +49,23 @@ if (TARGET ggml-vulkan)
 endif()
 
 # ----------------------------------------------------------------------------
-# 2. QVAC Whisper + Silero VAD (uses the single shared ggml target)
+# 2. Internal Whisper + Silero VAD (pure GGML, uses the single shared ggml target)
 # ----------------------------------------------------------------------------
 if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
-    set(WHISPER_USE_SYSTEM_GGML ON  CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_IS_DEV    OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_EXAMPLES  OFF CACHE BOOL "" FORCE)
-    set(WHISPER_BUILD_PARAKEET  OFF CACHE BOOL "" FORCE)
-    add_subdirectory(third_party/whisper.cpp EXCLUDE_FROM_ALL)
+    add_library(whisper STATIC
+        src/models/whisper/whisper.cpp
+        src/models/whisper/whisper.h
+        src/models/whisper/whisper_arch.h
+        src/models/whisper/whisper_fit_memory.h
+        src/models/whisper/whisper_logits_slice.h
+    )
+    target_include_directories(whisper PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/models/whisper")
+    target_compile_definitions(whisper PRIVATE WHISPER_VERSION="1.9.4")
+    if (CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+        target_compile_definitions(whisper PRIVATE WHISPER_BIG_ENDIAN)
+    endif()
+    find_package(Threads REQUIRED)
+    target_link_libraries(whisper PUBLIC ggml Threads::Threads)
 endif()
 
 # ----------------------------------------------------------------------------
@@ -75,14 +83,16 @@ if (AVF_ENABLE_STT)
     list(APPEND AVF_CORE_SOURCES
         src/models/stt.cpp
         src/models/stt_stream.cpp
-        src/models/balbal.cpp
+        src/models/balbal/balbal_gguf.cpp
+        src/models/balbal/balbal_mel.cpp
+        src/models/balbal/balbal.cpp
     )
 endif()
 if (AVF_ENABLE_TTS)
     list(APPEND AVF_CORE_SOURCES
-        src/models/supertonic_gguf.cpp
-        src/models/supertonic_nets.cpp
-        src/models/supertonic.cpp
+        src/models/supertonic/supertonic_gguf.cpp
+        src/models/supertonic/supertonic_nets.cpp
+        src/models/supertonic/supertonic.cpp
         src/models/tts.cpp
     )
 endif()
@@ -91,16 +101,15 @@ if (AVF_ENABLE_VAD)
 endif()
 if (AVF_ENABLE_GTCRN)
     list(APPEND AVF_CORE_SOURCES
-        third_party/gtcrn/src/framework/audio/utilities/gtcrn.cpp
-        third_party/gtcrn/src/framework/audio/dsp.cpp
-        third_party/gtcrn/src/framework/audio/fft.cpp
-        third_party/gtcrn/src/framework/modules/activation_modules.cpp
-        third_party/gtcrn/src/framework/modules/conv_modules.cpp
-        third_party/gtcrn/src/framework/modules/linear_module.cpp
-        third_party/gtcrn/src/framework/modules/norm_modules.cpp
-        third_party/gtcrn/src/framework/modules/primitive_modules.cpp
-        third_party/gtcrn/src/framework/modules/structural_modules.cpp
-        src/models/gtcrn_shim.cpp
+        src/models/gtcrn/framework/audio/utilities/gtcrn.cpp
+        src/models/gtcrn/framework/audio/fft.cpp
+        src/models/gtcrn/framework/modules/activation_modules.cpp
+        src/models/gtcrn/framework/modules/conv_modules.cpp
+        src/models/gtcrn/framework/modules/linear_module.cpp
+        src/models/gtcrn/framework/modules/norm_modules.cpp
+        src/models/gtcrn/framework/modules/primitive_modules.cpp
+        src/models/gtcrn/framework/modules/structural_modules.cpp
+        src/models/gtcrn/gtcrn_shim.cpp
         src/models/denoiser.cpp
     )
 endif()
@@ -140,16 +149,7 @@ if (AVF_ENABLE_VAD)
 endif()
 if (AVF_ENABLE_GTCRN)
     target_include_directories(assistvoxflow PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gtcrn/include"
-    )
-    set_source_files_properties(
-        third_party/gtcrn/src/framework/modules/activation_modules.cpp
-        third_party/gtcrn/src/framework/modules/conv_modules.cpp
-        third_party/gtcrn/src/framework/modules/linear_module.cpp
-        third_party/gtcrn/src/framework/modules/norm_modules.cpp
-        third_party/gtcrn/src/framework/modules/primitive_modules.cpp
-        third_party/gtcrn/src/framework/modules/structural_modules.cpp
-        PROPERTIES COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/third_party/gtcrn/include/avf_ggml_compat.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/models/gtcrn/include"
     )
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_GTCRN)
 endif()
@@ -189,23 +189,27 @@ if (AVF_ENABLE_TESTS)
     target_include_directories(avf_backend_smoke_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper)
     target_compile_definitions(avf_backend_smoke_test PRIVATE
-        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
+        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
     )
     add_test(NAME avf_backend_smoke_test COMMAND avf_backend_smoke_test)
 
     add_executable(avf_c_api_test tests/c_api_test.cpp)
     target_link_libraries(avf_c_api_test PRIVATE assistvoxflow)
     target_compile_definitions(avf_c_api_test PRIVATE
-        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
+        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
     )
     add_test(NAME avf_c_api_test COMMAND avf_c_api_test)
 
     add_executable(avf_session_test tests/session_test.cpp)
     target_link_libraries(avf_session_test PRIVATE assistvoxflow)
     target_compile_definitions(avf_session_test PRIVATE
-        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin"
+        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
     )
     add_test(NAME avf_session_test COMMAND avf_session_test)
+
+    add_executable(avf_mini_json_test tests/mini_json_test.cpp)
+    target_include_directories(avf_mini_json_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME avf_mini_json_test COMMAND avf_mini_json_test)
 
     if (AVF_ENABLE_STT)
         add_executable(avf_balbal_stt_test tests/balbal_stt_test.cpp)
@@ -215,11 +219,32 @@ if (AVF_ENABLE_TESTS)
             AVF_BALBAL_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
         )
         add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
+
+        add_executable(avf_whisper_stt_test tests/whisper_stt_test.cpp)
+        target_link_libraries(avf_whisper_stt_test PRIVATE assistvoxflow whisper)
+        target_compile_definitions(avf_whisper_stt_test PRIVATE
+            AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
+            AVF_WHISPER_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/ggml-tiny.bin"
+            AVF_WHISPER_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
+        )
+        add_test(NAME avf_whisper_stt_test COMMAND avf_whisper_stt_test)
+    endif()
+
+    if (AVF_ENABLE_TTS)
+        add_executable(avf_supertonic_tts_test tests/supertonic_tts_test.cpp)
+        target_link_libraries(avf_supertonic_tts_test PRIVATE assistvoxflow)
+        target_compile_definitions(avf_supertonic_tts_test PRIVATE
+            AVF_SUPERTONIC_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/supertonic-3-q8_0.gguf"
+        )
+        add_test(NAME avf_supertonic_tts_test COMMAND avf_supertonic_tts_test)
     endif()
 
     if (AVF_ENABLE_GTCRN)
         add_executable(avf_gtcrn_denoiser_test tests/gtcrn_denoiser_test.cpp)
         target_link_libraries(avf_gtcrn_denoiser_test PRIVATE assistvoxflow)
+        target_compile_definitions(avf_gtcrn_denoiser_test PRIVATE
+            AVF_GTCRN_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/gtcrn_dns3.safetensors"
+        )
         add_test(NAME avf_gtcrn_denoiser_test COMMAND avf_gtcrn_denoiser_test)
     endif()
 

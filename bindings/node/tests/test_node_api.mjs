@@ -68,7 +68,7 @@ async function main() {
   assert.equal(cleaned.length, 160);
 
   // Silero VAD
-  const sileroPath = path.join(ROOT, 'third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin');
+  const sileroPath = path.join(ROOT, 'tests/fixtures/for-tests-silero-v6.2.0-ggml.bin');
   const vad = await VAD.create({ model: sileroPath, threshold: 0.1 });
   const speech = new Float32Array(3072);
   for (let i = 0; i < 3072; i++) {

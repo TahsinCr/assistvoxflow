@@ -23,3 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `tools/check_updates.py`, `tools/sync_upstream.py`, and `tools/validation_run_all.sh` for manifest-driven upstream update checking, staged syncing, and full C/C++/Python/Node.js regression validation.
 - Add shared `data/models/` downloader (`tools/models/download.py` + `convert-supertonic2-to-gguf.py`), real-model Python/Node.js/CLI E2E benchmark suite (`tools/run_e2e.py`, `tools/run_e2e.mjs`, `tools/run_cli_e2e.sh`), `VoiceSession.on_partial_transcript` / `on_utterance` Python callbacks, `avf_stt_stream` immediate audio-window trimming fix, and archived hardware benchmark reports under `benchmarks/reports/`.
 - Add configurable barge-in strategies (`AVF_BARGE_IN_IMMEDIATE`, `AVF_BARGE_IN_SUSTAINED`, `AVF_BARGE_IN_HIGH_THRESHOLD`, `AVF_BARGE_IN_STT_CONFIRMED`) across the C99/C++ session runtime and Python bindings, and add the dark engineering Workbench UI (`tools/workbench/server.py` + `tools/workbench/web/` + `make workbench`).
+- Add zero-dependency `mini_json` (`src/core/mini_json.hpp`) with unit tests (`tests/mini_json_test.cpp`) replacing `nlohmann/json`.
+- Add dedicated model CTest suites (`tests/whisper_stt_test.cpp`, `tests/supertonic_tts_test.cpp`) and shared test fixtures under `tests/fixtures/`.
+- Add Workbench server worker host abstraction (`tools/workbench/server/src/workerHost.ts`) and expose full STT streaming/model controls (Balbal ITN, temperature, blank bias, AlignAtt tail, adaptive refinement) in Workbench.
+
+### Changed
+
+- Reorganize `src/models/` into clean per-model modules (`balbal/`, `whisper/`, `supertonic/`, `gtcrn/`), migrating pruned `whisper.cpp` and `gtcrn` sources directly under `src/models/` on the shared `QVAC GGML` engine.
+- Improve Supertonic TTS streaming quality and naturalness: conjunction-aware chunk breaks (`scan_for_conjunction`), punctuation-aware pause preservation (300 ms sentence end, 160 ms clause, ~28 ms crossfade on mid-sentence splits), mild one-way cushion for short continuation stubs, and stateful studio EQ (`+0.9 dB @ 220 Hz`, `+1.4 dB @ 3.2 kHz`, `-0.8 dB @ 6.8 kHz`).
+- Optimize Balbal mel-filter edge skipping, denoiser streaming FFT buffer reuse, Workbench WAV chunk encoding, and browser capture resampler phase continuity.
+
+### Fixed
+
+- Start `stt_worker` asynchronously in `avf_session_start` (`src/pipeline/session.cpp`) even when `enable_audio_io` is false, preventing synchronous Whisper inference from blocking WebSocket capture frames, freezing VAD at 100%, and stalling live transcription.
+- Disable destructive `-42 dB` `trimChunkTail` override on streaming TTS chunks in Workbench (`tools/workbench/server/src/worker.ts` and `tools/workbench/web/src/App.tsx`) so C++ punctuation pauses are preserved.
+- Preserve resampling and live STT stream boundaries across session resets and benchmark language selection.
+
+### Removed
+
+- Remove `third_party/nlohmann/json.hpp`, `third_party/whisper.cpp/`, and `third_party/gtcrn/` after migrating and pruning required runtime sources into `src/`; update `NOTICE` and `README.md` accordingly.

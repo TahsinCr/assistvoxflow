@@ -787,7 +787,7 @@ avf_status_t avf_session_start(avf_session_t * session) {
     }
 
     session->running.store(true, std::memory_order_release);
-    if (session->audio_stream && (session->stt || session->stt_stream)) {
+    if (session->stt || session->stt_stream) {
         {
             std::lock_guard<std::mutex> lk(session->stt_mu);
             session->stt_worker_stop = false;

@@ -19,12 +19,12 @@ AssistVoxFlow is a lightweight, cross-platform, hardware-accelerated native C/C+
 | Layer | Component | Source |
 |---|---|---|
 | **Neural Inference** | Single `QVAC GGML v0.27.0` (`Vulkan` + `NoBLAS` CPU) | `third_party/qvac-ggml` |
-| **Speech-to-Text (Whisper)** | Whisper (`v1.9.4` + QVAC mobile/GPU patches) | `third_party/whisper.cpp`, `src/models/avf_stt.cpp` |
-| **Speech-to-Text (Balbal)** | Balbal-v2 / Balbal-v2-manas (Conformer-CTC + 3-pass Loop Refiner + PKM) | `src/models/avf_balbal.cpp` |
-| **Streaming STT** | `Adaptive AlignAtt` (GPU/NPU) & `LocalAgreement-2` (iGPU/CPU) | `src/models/avf_stt_stream.cpp` |
-| **Text-to-Speech** | Supertonic 3 (`stream_chunk_tokens=300` adaptive chunking) | `third_party/qvac-speech` |
-| **Voice Activity Detection** | Silero VAD (`whisper_vad_*` GGML) | `third_party/whisper.cpp` |
-| **Neural Denoiser** | GTCRN (`512-FFT / 256-hop` streaming + `OFF/VAD_ONLY/STT_ONLY/FULL`) | `third_party/gtcrn` |
+| **Speech-to-Text (Whisper)** | Whisper (`v1.9.4` + QVAC mobile/GPU patches, pure GGML) | `src/models/whisper`, `src/models/stt.cpp` |
+| **Speech-to-Text (Balbal)** | Balbal-v2 / Balbal-v2-manas (Conformer-CTC + 3-pass Loop Refiner + PKM) | `src/models/balbal.cpp` |
+| **Streaming STT** | `Adaptive AlignAtt` (GPU/NPU) & `LocalAgreement-2` (iGPU/CPU) | `src/models/stt_stream.cpp` |
+| **Text-to-Speech** | Supertonic 3 (`stream_chunk_tokens=300` adaptive chunking) | `src/models/supertonic*.cpp` |
+| **Voice Activity Detection** | Silero VAD (`whisper_vad_*` GGML) | `src/models/whisper`, `src/models/vad.cpp` |
+| **Neural Denoiser** | GTCRN (`512-FFT / 256-hop` streaming + `OFF/VAD_ONLY/STT_ONLY/FULL`) | `src/models/gtcrn` |
 | **Acoustic Echo & Gain** | WebRTC `AEC3` + `AGC2` + High-Pass Filter (`v2.1`) | `third_party/webrtc-ap` |
 | **Audio Engine** | Miniaudio (`v0.11.24`, lock-free SPSC ring buffer, resampler, WAV/FLAC/MP3) | `third_party/miniaudio` |
 | **Public APIs** | C99 ABI (`avf_*`), C++17 RAII (`assistvoxflow.hpp`), Native CLI, Python 3.10+, Node.js / TS (`N-API`) | `include/`, `src/cli/`, `bindings/` |

@@ -1,9 +1,16 @@
-import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort, Transferable, workerData } from 'node:worker_threads';
 
 const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
+
+function sendToParent(msg: any, transfer?: Transferable[]): void {
+  if (transfer && transfer.length > 0) {
+    parentPort?.postMessage(msg, transfer);
+  } else {
+    parentPort?.postMessage(msg);
+  }
+}
 
 async function resolvedModelMatches(
   entry: { filename: string },
@@ -171,6 +178,7 @@ function applySttRuntimeOptions(
 import {
   avf,
   closeInst,
+  countLoadedModels,
   getResidentStatus,
   isBalbalFile,
   loadKind,
@@ -180,6 +188,7 @@ import {
   resident,
   resolveModelPath,
   ROOT,
+  unloadAllKinds,
   unloadKind,
 } from './workerState.js';
 import { applyAudioPipeline, dbfs, trimChunkTail, werCer } from './workerAudio.js';
@@ -259,8 +268,13 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       return await loadKind(p.kind, p.cfg || {});
 
     case 'unload_model':
-      unloadKind(p.kind);
-      return { unloaded: p.kind };
+      if (p.kind === 'all') unloadAllKinds();
+      else unloadKind(p.kind);
+      return {
+        unloaded: p.kind,
+        remaining_models: countLoadedModels(),
+        active_duplex: Boolean(activeDuplex),
+      };
 
     case 'reload_model': {
       const cur = resident[p.kind as ModelKind];
@@ -379,7 +393,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         ttsInst = resident.tts!.inst;
         loadMs = Math.round((performance.now() - tl0) * 10) / 10;
       }
-      const trimDb = p.trim_tail_db !== undefined ? Number(p.trim_tail_db) : (p.trim_silence_db !== undefined ? Number(p.trim_silence_db) : -42);
+      const trimDb = p.trim_tail_db !== undefined ? Number(p.trim_tail_db) : (p.trim_silence_db !== undefined ? Number(p.trim_silence_db) : 0);
       const t0 = performance.now();
       let lastChunkAt = t0;
       let firstMs: number | null = null;
@@ -396,24 +410,31 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         const chunkWallMs = Math.round((now - lastChunkAt) * 10) / 10;
         lastChunkAt = now;
         sr = rate;
-        const [trimmed, trimmedMs] = trimChunkTail(rawChunk, rate, trimDb, 40);
+        // supertonic.cpp already trims excess vocoder silence while preserving
+        // punctuation pauses (560 ms sentence / 300 ms clause). Do not chop
+        // streaming chunk tails down to 40 ms here even if legacy config sends -42.
+        const trimmed = rawChunk;
+        const trimmedMs = 0;
         totalSamples += trimmed.length;
         count += 1;
         const audioMs = Math.round((trimmed.length / Math.max(1, rate)) * 10000) / 10;
         const chunkRtf = Math.round(((chunkWallMs / 1000) / Math.max(audioMs / 1000, 1e-6)) * 10000) / 10000;
-        parentPort?.postMessage({
-          event: 'tts_chunk',
-          wsId: p.wsId,
-          chunk_index: idx,
-          is_last: isLast,
-          sample_rate: rate,
-          samples: trimmed,
-          audio_ms: audioMs,
-          trimmed_ms: trimmedMs,
-          chunk_wall_ms: chunkWallMs,
-          chunk_rtf: chunkRtf,
-          elapsed_ms: Math.round((now - t0) * 10) / 10,
-        }, [trimmed.buffer as ArrayBuffer]);
+        sendToParent(
+          {
+            event: 'tts_chunk',
+            wsId: p.wsId,
+            chunk_index: idx,
+            is_last: isLast,
+            sample_rate: rate,
+            samples: trimmed,
+            audio_ms: audioMs,
+            trimmed_ms: trimmedMs,
+            chunk_wall_ms: chunkWallMs,
+            chunk_rtf: chunkRtf,
+            elapsed_ms: Math.round((now - t0) * 10) / 10,
+          },
+          trimmed.buffer instanceof ArrayBuffer ? [trimmed.buffer] : undefined,
+        );
       });
       const wallMs = performance.now() - t0;
       recordUse('tts', wallMs);
@@ -884,6 +905,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         stepMs: Number(cfg.step_ms || 0),
         maxWindowMs: Number(cfg.max_window_ms || 15000),
         alignAttTailFrames: Number(cfg.align_att_tail_frames || 20),
+        adaptiveFinalRefinement: Boolean(cfg.adaptive_final_refinement ?? false),
         denoiseMode: (cfg.denoise_mode || (dp ? 'full' : 'off')) as any,
         highPassFilter: Boolean(cfg.high_pass_filter ?? true),
         aec3: sttOnly ? false : Boolean(cfg.aec3 ?? true),
@@ -893,13 +915,13 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         endSilenceMs: Number(cfg.end_silence_ms ?? 450),
         preRollMs: Number(cfg.pre_roll_ms ?? 200),
         onSpeechState: (s: boolean) => {
-          parentPort?.postMessage({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } });
+          sendToParent({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } });
         },
         onVadProb: (ev: { prob: number; isSpeaking: boolean }) => {
           const now = performance.now();
           if (now - lastVadEmitTs >= 80) {
             lastVadEmitTs = now;
-            parentPort?.postMessage({
+            sendToParent({
               event: 'duplex',
               wsId: p.wsId,
               msg: { type: 'vad_level', prob: Math.round(ev.prob * 1000) / 1000, speaking: ev.isSpeaking },
@@ -911,7 +933,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           const now = performance.now();
           partialStep += 1;
           const joined = [ev.confirmed, ev.partial].filter(Boolean).join(' ').trim();
-          parentPort?.postMessage({
+          sendToParent({
             event: 'duplex',
             wsId: p.wsId,
             msg: {
@@ -928,7 +950,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         onUtterance: (r: any) => {
           partialStep = 0;
           lastStepTs = performance.now();
-          parentPort?.postMessage({
+          sendToParent({
             event: 'duplex',
             wsId: p.wsId,
             msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || (isBalbal ? 'tr' : 'auto') },
@@ -952,7 +974,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
     case 'duplex_pcm': {
       if (!activeDuplex || activeDuplex.wsId !== p.wsId) return { ok: false };
-      activeDuplex.sess.pushCapturePcm(p.pcm as Float32Array);
+      const pcm = p.pcm instanceof Float32Array ? p.pcm : new Float32Array(p.pcm);
+      activeDuplex.sess.pushCapturePcm(pcm);
       return { ok: true };
     }
 
@@ -964,14 +987,17 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       if (activeDuplex !== owner) return { ok: false };
       const ttsInst = resident.tts!.inst;
       ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
-        parentPort?.postMessage({
-          event: 'duplex_audio',
-          wsId: p.wsId,
-          samples: chunk,
-          sample_rate: sr,
-          chunk_index: idx,
-          is_last: isLast,
-        }, [chunk.buffer as ArrayBuffer]);
+        sendToParent(
+          {
+            event: 'duplex_audio',
+            wsId: p.wsId,
+            samples: chunk,
+            sample_rate: sr,
+            chunk_index: idx,
+            is_last: isLast,
+          },
+          chunk.buffer instanceof ArrayBuffer ? [chunk.buffer] : undefined,
+        );
       });
       return { ok: true };
     }
@@ -987,6 +1013,23 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         activeDuplex.sess?.close();
         activeDuplex = null;
       }
+      return {
+        ok: true,
+        remaining_models: countLoadedModels(),
+        active_duplex: Boolean(activeDuplex),
+      };
+
+    case 'shutdown':
+      duplexStart = null;
+      if (activeDuplex) {
+        try {
+          activeDuplex.sess?.close();
+        } catch {
+          // ignore
+        }
+        activeDuplex = null;
+      }
+      unloadAllKinds();
       return { ok: true };
 
     default:
@@ -997,8 +1040,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 parentPort?.on('message', async (msg: { id: number; cmd: string; payload: any }) => {
   try {
     const result = await handleCommand(msg.cmd, msg.payload);
-    parentPort?.postMessage({ id: msg.id, ok: true, result });
+    sendToParent({ id: msg.id, ok: true, result });
   } catch (err: any) {
-    parentPort?.postMessage({ id: msg.id, ok: false, error: err?.message || String(err) });
+    sendToParent({ id: msg.id, ok: false, error: err?.message || String(err) });
   }
 });

@@ -55,7 +55,7 @@ def main() -> None:
         assert len(cleaned) == 160
 
     # Silero VAD (using local test model)
-    silero_path = ROOT / "third_party" / "whisper.cpp" / "models" / "for-tests-silero-v6.2.0-ggml.bin"
+    silero_path = ROOT / "tests" / "fixtures" / "for-tests-silero-v6.2.0-ggml.bin"
     with avf.VAD(model=silero_path, threshold=0.5) as vad:
         speech = [
             0.5 * math.sin(2.0 * math.pi * 200.0 * i / 16000.0)
