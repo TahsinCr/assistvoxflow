@@ -571,7 +571,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-dir", default=str(REPORTS_DIR))
     p.add_argument("--no-save", action="store_true", help="Print results without saving JSON/MD report")
     p.add_argument("--compare", default=None, help="Path to a previous JSON report to compare against")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.runs < 1 or args.warmup < 0:
+        p.error("--runs must be positive and --warmup must be nonnegative")
+    valid_suites = {"all", "tts", "stt", "vad", "denoiser", "audio_proc", "session"}
+    suites = {part.strip().lower() for part in args.suite.split(",") if part.strip()}
+    if not suites or not suites <= valid_suites:
+        p.error("--suite must contain valid suite names")
+    args.suites = valid_suites - {"all"} if "all" in suites else suites
+    if not any(part.strip() for part in args.backends.split(",")):
+        p.error("--backends must contain at least one backend")
+    return args
 
 
 def main() -> int:
@@ -579,15 +589,14 @@ def main() -> int:
     args.backends = [b.strip() for b in args.backends.split(",") if b.strip()]
     args.tts_models = [m.strip() for m in args.tts_models.split(",") if m.strip()]
     args.stt_models = [m.strip() for m in args.stt_models.split(",") if m.strip()]
-    suites = {s.strip().lower() for s in args.suite.split(",") if s.strip()}
-    if "all" in suites:
-        suites = {"tts", "stt", "vad", "denoiser", "audio_proc", "session"}
+    suites = args.suites
 
     os.environ.setdefault("ASSISTVOXFLOW_CACHE", str(MODELS_DIR))
     hw = collect_hardware_info()
     print(f"[Hardware] {hw['cpu_model']} | RAM={hw['ram_mb']} MB | devices={[d['name'] for d in hw['compute_devices']]}", flush=True)
 
-    pcm_en, pcm_tr = ensure_test_audio_16k(args.audio_file)
+    if suites - {"tts"}:
+        pcm_en, pcm_tr = ensure_test_audio_16k(args.audio_file)
     results: dict = {}
 
     if "tts" in suites:
