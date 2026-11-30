@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     gparams.no_alloc = true;
     gparams.ctx = &meta_ctx;
     b.gguf_ctx = gguf_init_from_file(path, gparams);
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> metadata(meta_ctx, ggml_free);
     if (!b.gguf_ctx || !meta_ctx) return false;
 
     auto get_u32 = [&](const char * k, int32_t def) -> int32_t {
@@ -50,7 +52,6 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         ggml_nelements(basis) < kFrontendFftSize ||
         fb->type != GGML_TYPE_F32 || fb->ne[0] != kFrontendBins ||
         ggml_nelements(fb) != static_cast<int64_t>(b.hp.n_mels) * kFrontendBins) {
-        ggml_free(meta_ctx);
         return false;
     }
 
@@ -88,24 +89,53 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
 
     const bool has_mmap = b.pkm_mmap.open(path);
     if (has_mmap) b.pkm_mmap.advise_sequential();
+    std::ifstream fin;
+    if (!has_mmap) {
+        fin.open(path, std::ios::binary);
+        if (!fin) return false;
+    }
+    const auto read_at = [&](size_t off, void * dest, size_t nb) -> bool {
+        if (has_mmap) {
+            std::memcpy(dest, b.pkm_mmap.data() + off, nb);
+            return true;
+        }
+        fin.seekg(static_cast<std::streamoff>(off));
+        fin.read(static_cast<char *>(dest), static_cast<std::streamsize>(nb));
+        return static_cast<bool>(fin);
+    };
+
     size_t pkm_off = 0, pkm_nb = 0;
     const size_t wmem = ggml_tensor_overhead() * static_cast<size_t>(n_tensors + 2);
     struct ggml_init_params wparams{wmem, nullptr, true};
     b.weight_ctx = ggml_init(wparams);
-    if (!b.weight_ctx) {
-        ggml_free(meta_ctx);
-        return false;
-    }
+    if (!b.weight_ctx) return false;
 
+    struct WeightUpload {
+        ggml_tensor * tensor;
+        size_t offset;
+    };
+    std::vector<WeightUpload> uploads;
+    uploads.reserve(static_cast<size_t>(n_tensors));
+    b.tensors.reserve(static_cast<size_t>(n_tensors));
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(b.gguf_ctx, i);
         struct ggml_tensor * mt = ggml_get_tensor(meta_ctx, name);
-        if (!mt) continue;
+        if (!mt) return false;
         const size_t nb = ggml_nbytes(mt);
-        const size_t off = data_off + gguf_get_tensor_offset(b.gguf_ctx, i);
-        if (has_mmap &&
-            std::strcmp(name, "ctc_extra.acoustic_memory.values.weight") == 0 &&
-            off + nb <= b.pkm_mmap.size()) {
+        const size_t offset = gguf_get_tensor_offset(b.gguf_ctx, i);
+        if (has_mmap) {
+            const size_t len = b.pkm_mmap.size();
+            if (data_off > len || offset > len - data_off || nb > len - data_off - offset) return false;
+        }
+        const size_t off = data_off + offset;
+        if (mt == basis || mt == fb) {
+            // The first basis row is the Hann window. The remaining rows are unused by the CPU FFT.
+            auto & host = mt == basis ? b.hann_window : b.fb_host;
+            host.resize(mt == basis ? kFrontendFftSize : nb / sizeof(float));
+            if (!read_at(off, host.data(), host.size() * sizeof(float))) return false;
+            continue;
+        }
+        if (has_mmap && std::strcmp(name, "ctc_extra.acoustic_memory.values.weight") == 0) {
             b.pkm_values_ptr = b.pkm_mmap.data() + off;
             b.pkm_values_type = mt->type;
             b.pkm_values_ne0 = mt->ne[0];
@@ -116,74 +146,39 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
             continue;
         }
         struct ggml_tensor * dt = ggml_dup_tensor(b.weight_ctx, mt);
-        if (!dt) {
-            ggml_free(meta_ctx);
-            return false;
-        }
+        if (!dt) return false;
         ggml_set_name(dt, name);
+        uploads.push_back({dt, off});
+        b.tensors.emplace(name, dt);
     }
-    ggml_free(meta_ctx);
-    meta_ctx = nullptr;
+    metadata.reset();
 
     b.weight_buf = ggml_backend_alloc_ctx_tensors(b.weight_ctx, b.backend);
     if (!b.weight_buf) return false;
 
-    std::ifstream fin;
-    if (!has_mmap) {
-        fin.open(path, std::ios::binary);
-        if (!fin) return false;
-    }
     constexpr size_t kChunkBytes = 8 * 1024 * 1024;
     std::vector<uint8_t> tmp_buf;
-    for (int64_t i = 0; i < n_tensors; ++i) {
-        const char * name = gguf_get_tensor_name(b.gguf_ctx, i);
-        struct ggml_tensor * t = ggml_get_tensor(b.weight_ctx, name);
-        if (!t) continue;
+    for (const auto & upload : uploads) {
+        auto * t = upload.tensor;
+        const size_t off = upload.offset;
         const size_t nb = ggml_nbytes(t);
-        const size_t off = data_off + gguf_get_tensor_offset(b.gguf_ctx, i);
-        b.tensors[name] = t;
+        const char * name = ggml_get_name(t);
+        const bool normalize_keys = t->type == GGML_TYPE_F32 &&
+                                    std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0;
+        const bool keep_host = std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") == 0;
 
-        if (has_mmap && off + nb <= b.pkm_mmap.size()) {
+        if (has_mmap && !normalize_keys) {
             const uint8_t * src_ptr = b.pkm_mmap.data() + off;
-            if (std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0 && t->type == GGML_TYPE_F32) {
-                tmp_buf.resize(nb);
-                std::memcpy(tmp_buf.data(), src_ptr, nb);
-                float * kp = reinterpret_cast<float *>(tmp_buf.data());
-                const int64_t kd_len = t->ne[0];
-                const int64_t n_vecs = ggml_nelements(t) / std::max<int64_t>(1, kd_len);
-                for (int64_t v = 0; v < n_vecs; ++v) {
-                    float * vec = kp + v * kd_len;
-                    double ss = 0.0;
-                    for (int64_t d = 0; d < kd_len; ++d) ss += static_cast<double>(vec[d]) * vec[d];
-                    const float inv = 1.0f / std::sqrt(static_cast<float>(ss) + 1e-6f);
-                    for (int64_t d = 0; d < kd_len; ++d) vec[d] *= inv;
-                }
-                ggml_backend_tensor_set(t, tmp_buf.data(), 0, nb);
-            } else {
-                ggml_backend_tensor_set(t, src_ptr, 0, nb);
-                if (std::strcmp(name, "frontend.basis") == 0) {
-                    b.basis_host.resize(nb / sizeof(float));
-                    std::memcpy(b.basis_host.data(), src_ptr, nb);
-                } else if (std::strcmp(name, "frontend.fb") == 0) {
-                    b.fb_host.resize(nb / sizeof(float));
-                    std::memcpy(b.fb_host.data(), src_ptr, nb);
-                } else if (std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") == 0) {
-                    b.inv_temp_host.resize(nb / sizeof(float));
-                    std::memcpy(b.inv_temp_host.data(), src_ptr, nb);
-                }
+            ggml_backend_tensor_set(t, src_ptr, 0, nb);
+            if (keep_host) {
+                if (nb % sizeof(float) != 0) return false;
+                b.inv_temp_host.resize(nb / sizeof(float));
+                std::memcpy(b.inv_temp_host.data(), src_ptr, nb);
             }
             continue;
         }
 
-        if (!fin.is_open()) {
-            fin.open(path, std::ios::binary);
-            if (!fin) return false;
-        }
-        if (nb > kChunkBytes &&
-            std::strcmp(name, "frontend.basis") != 0 &&
-            std::strcmp(name, "frontend.fb") != 0 &&
-            std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") != 0 &&
-            std::strcmp(name, "ctc_extra.acoustic_memory.keys") != 0) {
+        if (nb > kChunkBytes && !keep_host && !normalize_keys) {
             tmp_buf.resize(kChunkBytes);
             fin.seekg(static_cast<std::streamoff>(off));
             size_t done = 0;
@@ -198,12 +193,10 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         }
 
         tmp_buf.resize(nb);
-        fin.seekg(static_cast<std::streamoff>(off));
-        fin.read(reinterpret_cast<char *>(tmp_buf.data()), static_cast<std::streamsize>(nb));
-        if (!fin) return false;
+        if (!read_at(off, tmp_buf.data(), nb)) return false;
 
-        if (std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0 && t->type == GGML_TYPE_F32) {
-            // Pre-normalize PKM keys once at load time (saves 3 GPU L2_NORM dispatches per utterance)
+        if (normalize_keys) {
+            // Pre-normalize PKM keys once at load time to avoid repeated L2 norms.
             float * kp = reinterpret_cast<float *>(tmp_buf.data());
             const int64_t kd_len = t->ne[0];
             const int64_t n_vecs = ggml_nelements(t) / std::max<int64_t>(1, kd_len);
@@ -217,13 +210,8 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         }
         ggml_backend_tensor_set(t, tmp_buf.data(), 0, nb);
 
-        if (std::strcmp(name, "frontend.basis") == 0) {
-            b.basis_host.resize(nb / sizeof(float));
-            std::memcpy(b.basis_host.data(), tmp_buf.data(), nb);
-        } else if (std::strcmp(name, "frontend.fb") == 0) {
-            b.fb_host.resize(nb / sizeof(float));
-            std::memcpy(b.fb_host.data(), tmp_buf.data(), nb);
-        } else if (std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") == 0) {
+        if (keep_host) {
+            if (nb % sizeof(float) != 0) return false;
             b.inv_temp_host.resize(nb / sizeof(float));
             std::memcpy(b.inv_temp_host.data(), tmp_buf.data(), nb);
         }

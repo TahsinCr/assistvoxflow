@@ -101,7 +101,7 @@ void compute_balbal_mel(
         }
     } fft_tbl;
 
-    const float * hann_win = b.basis_host.data(); // k=0 cosine row == Hann window
+    const float * hann_win = b.hann_window.data(); // k=0 cosine row == Hann window
     std::array<float, N> re_buf{};
     std::array<float, N> im_buf{};
 
