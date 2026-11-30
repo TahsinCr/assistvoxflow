@@ -20,7 +20,7 @@ avf_vad_config_t avf_vad_config_default(void) {
     cfg.struct_size = sizeof(avf_vad_config_t);
     cfg.model_path = nullptr;
     cfg.threshold = wp.threshold;
-    cfg.min_speech_ms = wp.min_speech_duration_ms;
+    cfg.min_speech_ms = 96; /* 3x 32 ms streaming frames: rejects blips without sluggishness */
     cfg.min_silence_ms = wp.min_silence_duration_ms;
     cfg.max_speech_s = wp.max_speech_duration_s;
     cfg.speech_pad_ms = wp.speech_pad_ms;

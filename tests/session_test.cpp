@@ -41,20 +41,33 @@ int main() {
     session.start();
     AVF_CHECK(session.is_running());
 
-    // Feed 800 ms speech-like 4 Hz syllable-modulated harmonics + 500 ms silence @ 16 kHz in 10 ms chunks
+    // Feed 32ms brief blip + 400ms silence -> must NOT falsely start utterance (min_speech_ms=250)
     std::vector<float> speech_chunk(160);
-    for (int f = 0; f < 80; ++f) {
+    auto fill_speech = [&](int frame_idx) {
         for (size_t i = 0; i < 160; ++i) {
-            const float t = static_cast<float>(static_cast<size_t>(f) * 160 + i) / 16000.0f;
+            const float t = static_cast<float>(static_cast<size_t>(frame_idx) * 160 + i) / 16000.0f;
             const float env = 0.4f + 0.4f * std::sin(2.0f * 3.14159265f * 4.0f * t);
             speech_chunk[i] = env * (0.45f * std::sin(2.0f * 3.14159265f * 150.0f * t) +
                                      0.30f * std::sin(2.0f * 3.14159265f * 300.0f * t) +
                                      0.20f * std::sin(2.0f * 3.14159265f * 600.0f * t) +
                                      0.10f * std::sin(2.0f * 3.14159265f * 1200.0f * t));
         }
+    };
+    std::vector<float> silence_chunk(160, 0.0f);
+    for (int f = 0; f < 4; ++f) {
+        fill_speech(f);
         session.push_capture_pcm(speech_chunk.data(), speech_chunk.size());
     }
-    std::vector<float> silence_chunk(160, 0.0f);
+    for (int f = 0; f < 40; ++f) {
+        session.push_capture_pcm(silence_chunk.data(), silence_chunk.size());
+    }
+    AVF_CHECK(speech_starts == 0);
+
+    // Feed 800 ms speech-like 4 Hz syllable-modulated harmonics + 500 ms silence @ 16 kHz in 10 ms chunks
+    for (int f = 0; f < 80; ++f) {
+        fill_speech(f);
+        session.push_capture_pcm(speech_chunk.data(), speech_chunk.size());
+    }
     for (int f = 0; f < 50; ++f) {
         session.push_capture_pcm(silence_chunk.data(), silence_chunk.size());
     }
