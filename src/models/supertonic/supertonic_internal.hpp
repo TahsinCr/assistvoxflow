@@ -1778,7 +1778,7 @@ struct supertonic_hparams {
     int latent_dim = 24;
     int latent_channels = 144;
     int default_steps = 5;
-    float default_speed = 1.05f;
+    float default_speed = 1.0f;
     // Vector-estimator text cross-attention head count.  The only internal
     // topology dim that differs across families (v1/v2: 4 heads, v3: 8 heads;
     // head_dim stays 64).  Read from GGUF `supertonic.vector_text_attn_heads`,
