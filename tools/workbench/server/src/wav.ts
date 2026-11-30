@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -45,14 +45,16 @@ export async function withTempAudioFile<T>(
   ext: string,
   fn: (tmpPath: string) => Promise<T>,
 ): Promise<T> {
-  const safeExt = ext && ext.startsWith('.') ? ext : `.${ext || 'wav'}`;
-  const tmpPath = path.join(os.tmpdir(), `avf_wb_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2)}${safeExt}`);
-  fs.writeFileSync(tmpPath, rawBytes);
+  const suffix = ext.startsWith('.') ? ext : `.${ext}`;
+  const safeExt = /^\.[a-z0-9]{1,16}$/i.test(suffix) ? suffix : '.wav';
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'avf_wb_'));
+  const tmpPath = path.join(dir, `input${safeExt}`);
   try {
+    await writeFile(tmpPath, rawBytes);
     return await fn(tmpPath);
   } finally {
     try {
-      fs.unlinkSync(tmpPath);
+      await rm(dir, { recursive: true, force: true });
     } catch {
       // ignore cleanup error
     }

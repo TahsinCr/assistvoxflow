@@ -337,7 +337,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           ttsInst.synthesizeStream(text, (chunk: Float32Array, rate: number) => {
             if (ttfaMs === null) ttfaMs = performance.now() - t0;
             sr = rate;
-          parts.push(chunk);
+            parts.push(chunk);
             chunksCount += 1;
           });
           const total = parts.reduce((acc, a) => acc + a.length, 0);
@@ -349,7 +349,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           }
         } else {
           const buf = ttsInst.synthesize(text);
-          samples = new Float32Array(buf.samples);
+          samples = buf.samples;
           sr = buf.sampleRate;
           chunksCount = 1;
           ttfaMs = performance.now() - t0;
