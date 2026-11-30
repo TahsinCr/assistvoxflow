@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import importlib.util
 import json
 import os
@@ -252,6 +253,7 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
                     "input_text": input_text,
                     "voice": args.tts_voice,
                     "steps": args.tts_steps,
+                    "speed": args.tts_speed,
                     "sample_rate": sample_rate,
                     "audio_duration_s": round(audio_dur_s, 3),
                     "cold_load_ms": cold_load_ms,
@@ -273,10 +275,14 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
 def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) -> list[dict]:
     models = resolve_model_candidates("stt", args.stt_models)
     results: list[dict] = []
+    input_hashes: dict[bool, str] = {}
     for label, mpath in models:
         is_balbal = mpath.name.startswith("balbal-") and mpath.suffix == ".gguf"
         lang = args.stt_lang if args.stt_lang != "auto" else ("tr" if is_balbal else "en")
-        pcm = pcm_tr if lang == "tr" else pcm_en
+        use_turkish_audio = lang == "tr"
+        pcm = pcm_tr if use_turkish_audio else pcm_en
+        if use_turkish_audio not in input_hashes:
+            input_hashes[use_turkish_audio] = hashlib.sha256(np.ascontiguousarray(pcm)).hexdigest()
         ref = TR_TEXT if lang == "tr" else EN_TEXT
         audio_dur_s = float(pcm.size) / 16000.0
         whisper_opts = avf.WhisperOptions(flash_attn=args.stt_flash_attn, beam_size=args.stt_beam_size) if not is_balbal else None
@@ -316,6 +322,12 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                     "backend_requested": backend,
                     "backend_active": active_be,
                     "language": lang,
+                    "input_pcm_sha256": input_hashes[use_turkish_audio],
+                    "decoder_options": {
+                        "temperature": args.stt_temperature,
+                        "flash_attn": args.stt_flash_attn if not is_balbal else None,
+                        "beam_size": args.stt_beam_size if not is_balbal else None,
+                    },
                     "audio_duration_s": round(audio_dur_s, 3),
                     "cold_load_ms": cold_load_ms,
                     "latency_ms": stats,
@@ -444,30 +456,39 @@ def compare_with_previous(current: dict, prev_path: Path) -> None:
         return
     prev = json.loads(prev_path.read_text(encoding="utf-8"))
     print(f"\n=== Comparison vs {prev_path.name} (schema v{prev.get('schema_version', 1)}) ===", flush=True)
-    prev_tts = prev.get("tts") or prev.get("results", {}).get("tts") or []
-    for cur in current["results"].get("tts", []):
-        match = next((
-            p for p in prev_tts
-            if cur["model"] in str(p.get("model", ""))
-            and p.get("input_text", EN_TEXT) == cur["input_text"]
-            and p.get("language", cur["language"]) == cur["language"]
-            and p.get("backend_requested", cur["backend_requested"]) == cur["backend_requested"]
-        ), None)
-        if match:
-            old_ms = match.get("batch_ms") or match.get("batch_latency_ms", {}).get("mean")
-            new_ms = cur["batch_latency_ms"]["mean"]
-            if old_ms:
-                delta_pct = round(((new_ms - old_ms) / old_ms) * 100.0, 1)
-                print(f"  TTS {cur['model']}: {old_ms} ms -> {new_ms} ms ({delta_pct:+.1f}%)", flush=True)
-    prev_stt = prev.get("stt") or prev.get("results", {}).get("stt") or []
-    for cur in current["results"].get("stt", []):
-        match = next((p for p in prev_stt if cur["model"] in str(p.get("model", ""))), None)
-        if match:
-            old_ms = match.get("ms") or match.get("latency_ms", {}).get("mean")
-            new_ms = cur["latency_ms"]["mean"]
-            if old_ms:
-                delta_pct = round(((new_ms - old_ms) / old_ms) * 100.0, 1)
-                print(f"  STT {cur['model']}: {old_ms} ms -> {new_ms} ms ({delta_pct:+.1f}%)", flush=True)
+    previous_results = prev.get("results", prev)
+    current_threads = current.get("config", {}).get("threads")
+    previous_threads = prev.get("config", {}).get("threads")
+    if current_threads != previous_threads:
+        print("  No comparison: the recorded CPU thread settings differ.", flush=True)
+        return
+    shared_fields = ("model", "backend_requested", "backend_active", "language")
+    comparisons = (
+        ("tts", ("input_text", "voice", "steps", "speed"), "batch_latency_ms"),
+        ("stt", ("input_pcm_sha256", "decoder_options"), "latency_ms"),
+    )
+    matches = 0
+    for suite, fields, latency in comparisons:
+        key_fields = shared_fields + fields
+        for cur in current["results"].get(suite, []):
+            match = next((
+                old for old in previous_results.get(suite, [])
+                if all(field in old and field in cur and old[field] == cur[field] for field in key_fields)
+            ), None)
+            if match is None:
+                continue
+            old_ms = match.get(latency, {}).get("mean")
+            new_ms = cur[latency]["mean"]
+            if old_ms is None or old_ms <= 0:
+                continue
+            matches += 1
+            delta_pct = (new_ms - old_ms) / old_ms * 100.0
+            print(
+                f"  {suite.upper()} {cur['model']} ({cur['backend_requested']}, {cur['language']}): "
+                f"{old_ms} ms -> {new_ms} ms ({delta_pct:+.1f}%)", flush=True,
+            )
+    if matches == 0:
+        print("  No comparable STT or TTS entries with matching model, backend and input.", flush=True)
 
 
 def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
