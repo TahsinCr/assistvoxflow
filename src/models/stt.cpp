@@ -384,10 +384,8 @@ avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
 
     if (optional_denoiser && pcm_len > 0) {
         st = avf_denoiser_denoise_offline(optional_denoiser, raw.samples, raw.n_samples, &denoised);
-        if (st != AVF_OK) {
-            avf_audio_buffer_free(&raw);
-            return st;
-        }
+        avf_audio_buffer_free(&raw);
+        if (st != AVF_OK) return st;
         pcm_ptr = denoised.samples;
         pcm_len = denoised.n_samples;
     }
@@ -404,6 +402,9 @@ avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
             out_result->text = dup_cstr("");
             avf_audio_buffer_free(&denoised);
             avf_audio_buffer_free(&raw);
+            if (!out_result->text) {
+                return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate empty STT result");
+            }
             return AVF_OK;
         }
     }
