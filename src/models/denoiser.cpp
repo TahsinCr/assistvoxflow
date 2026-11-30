@@ -34,8 +34,6 @@ struct avf_denoiser {
     size_t in_fifo_head = 0;
     std::array<float, kGtcrnFft> windowed{};
     std::array<std::complex<float>, kGtcrnBins> fft_out{};
-    std::array<float, kGtcrnBins * 2> spec_in{};
-    std::array<float, kGtcrnBins * 2> spec_out{};
     std::array<std::complex<float>, kGtcrnBins> ifft_in{};
     std::array<float, kGtcrnFft> ifft_out{};
 
@@ -137,9 +135,9 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
             denoiser->in_fifo.insert(denoiser->in_fifo.end(), in_16k_f32, in_16k_f32 + n_samples);
         }
 
-        const engine::audio::TensorShape shape{kGtcrnFft};
-        const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
-        const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
+        static const engine::audio::TensorShape shape{kGtcrnFft};
+        static const engine::audio::TensorStrideBytes in_strides{sizeof(float)};
+        static const engine::audio::TensorStrideBytes c_strides{sizeof(std::complex<float>)};
 
         size_t consumed = denoiser->in_fifo_head;
         size_t written = 0;
@@ -155,17 +153,10 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
 
             denoiser->fft_plan.forward(shape, in_strides, c_strides, 0,
                                        denoiser->windowed.data(), denoiser->fft_out.data(), 1.0F, 1);
-            for (size_t b = 0; b < kGtcrnBins; ++b) {
-                denoiser->spec_in[b * 2 + 0] = denoiser->fft_out[b].real();
-                denoiser->spec_in[b * 2 + 1] = denoiser->fft_out[b].imag();
-            }
-
-            denoiser->session->process_stft_frame(denoiser->spec_in.data(), denoiser->spec_out.data());
-
-            for (size_t b = 0; b < kGtcrnBins; ++b) {
-                denoiser->ifft_in[b] = std::complex<float>(denoiser->spec_out[b * 2 + 0],
-                                                           denoiser->spec_out[b * 2 + 1]);
-            }
+            // std::complex<float> arrays expose adjacent real and imaginary floats.
+            denoiser->session->process_stft_frame(
+                reinterpret_cast<const float *>(denoiser->fft_out.data()),
+                reinterpret_cast<float *>(denoiser->ifft_in.data()));
             denoiser->fft_plan.inverse(shape, c_strides, in_strides, 0,
                                        denoiser->ifft_in.data(), denoiser->ifft_out.data(),
                                        1.0F / static_cast<float>(kGtcrnFft), 1);
