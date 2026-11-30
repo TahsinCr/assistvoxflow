@@ -20,7 +20,10 @@ from ctypes import (
     c_uint64,
     c_void_p,
 )
+from ctypes.util import find_library
 from pathlib import Path
+
+from ._version import __version__
 
 
 def _lib_names() -> list[str]:
@@ -33,8 +36,11 @@ def _lib_names() -> list[str]:
 
 def _find_library() -> str:
     env_path = os.environ.get("ASSISTVOXFLOW_LIB")
-    if env_path and Path(env_path).is_file():
-        return env_path
+    if env_path:
+        candidate = Path(env_path).expanduser().resolve()
+        if not candidate.is_file():
+            raise FileNotFoundError(f"ASSISTVOXFLOW_LIB does not point to a file: {candidate}")
+        return str(candidate)
 
     here = Path(__file__).resolve()
     search_dirs = [
@@ -50,6 +56,10 @@ def _find_library() -> str:
             cand = d / name
             if cand.is_file():
                 return str(cand)
+
+    installed = find_library("assistvoxflow")
+    if installed:
+        return installed
 
     raise RuntimeError(
         "Could not locate libassistvoxflow shared library. "
@@ -381,7 +391,13 @@ class AssistVoxFlowError(RuntimeError):
 
 
 def _bind_all(lib: CDLL) -> CDLL:
+    lib.avf_abi_version.argtypes = []
     lib.avf_abi_version.restype = c_uint32
+    version = lib.avf_abi_version()
+    expected = sum(int(part) << shift for part, shift in zip(__version__.split("."), (16, 8, 0)))
+    if version != expected:
+        found = ".".join(str((version >> shift) & 0xff) for shift in (16, 8, 0))
+        raise RuntimeError(f"Native AssistVoxFlow ABI {found} does not match Python SDK {__version__}")
     lib.avf_status_string.argtypes = [c_int32]
     lib.avf_status_string.restype = c_char_p
     lib.avf_last_error.restype = c_char_p
@@ -395,13 +411,16 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_list_devices.argtypes = [POINTER(AvfDeviceInfo), c_size_t, POINTER(c_size_t)]
     lib.avf_list_devices.restype = c_int32
     lib.avf_audio_buffer_free.argtypes = [POINTER(AvfAudioBuffer)]
+    lib.avf_audio_buffer_free.restype = None
     lib.avf_stt_result_free.argtypes = [POINTER(AvfSttResult)]
+    lib.avf_stt_result_free.restype = None
 
     # STT
     lib.avf_stt_config_default.restype = AvfSttConfig
     lib.avf_stt_create.argtypes = [POINTER(AvfSttConfig), POINTER(c_void_p)]
     lib.avf_stt_create.restype = c_int32
     lib.avf_stt_free.argtypes = [c_void_p]
+    lib.avf_stt_free.restype = None
     lib.avf_stt_active_backend.argtypes = [c_void_p]
     lib.avf_stt_active_backend.restype = c_char_p
     lib.avf_stt_engine_name.argtypes = [c_void_p]
@@ -418,7 +437,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_stt_stream_create.argtypes = [c_void_p, POINTER(AvfSttStreamConfig), POINTER(c_void_p)]
     lib.avf_stt_stream_create.restype = c_int32
     lib.avf_stt_stream_free.argtypes = [c_void_p]
+    lib.avf_stt_stream_free.restype = None
     lib.avf_stt_stream_reset.argtypes = [c_void_p]
+    lib.avf_stt_stream_reset.restype = None
     lib.avf_stt_stream_active_mode.argtypes = [c_void_p]
     lib.avf_stt_stream_active_mode.restype = c_int32
     lib.avf_stt_stream_push_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
@@ -441,6 +462,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_tts_create.argtypes = [POINTER(AvfTtsConfig), POINTER(c_void_p)]
     lib.avf_tts_create.restype = c_int32
     lib.avf_tts_free.argtypes = [c_void_p]
+    lib.avf_tts_free.restype = None
     lib.avf_tts_active_backend.argtypes = [c_void_p]
     lib.avf_tts_active_backend.restype = c_char_p
     lib.avf_tts_synthesize.argtypes = [c_void_p, c_char_p, POINTER(AvfAudioBuffer)]
@@ -448,6 +470,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_tts_synthesize_stream.argtypes = [c_void_p, c_char_p, TTS_CHUNK_CB, c_void_p]
     lib.avf_tts_synthesize_stream.restype = c_int32
     lib.avf_tts_cancel.argtypes = [c_void_p]
+    lib.avf_tts_cancel.restype = None
     lib.avf_tts_runtime_options_default.restype = AvfTtsRuntimeOptions
     lib.avf_tts_set_options.argtypes = [c_void_p, POINTER(AvfTtsRuntimeOptions)]
     lib.avf_tts_set_options.restype = c_int32
@@ -457,7 +480,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_vad_create.argtypes = [POINTER(AvfVadConfig), POINTER(c_void_p)]
     lib.avf_vad_create.restype = c_int32
     lib.avf_vad_free.argtypes = [c_void_p]
+    lib.avf_vad_free.restype = None
     lib.avf_vad_reset.argtypes = [c_void_p]
+    lib.avf_vad_reset.restype = None
     lib.avf_vad_detect.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_bool)]
     lib.avf_vad_detect.restype = c_int32
     lib.avf_vad_last_prob.argtypes = [c_void_p]
@@ -468,7 +493,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_denoiser_create.argtypes = [POINTER(AvfDenoiserConfig), POINTER(c_void_p)]
     lib.avf_denoiser_create.restype = c_int32
     lib.avf_denoiser_free.argtypes = [c_void_p]
+    lib.avf_denoiser_free.restype = None
     lib.avf_denoiser_reset.argtypes = [c_void_p]
+    lib.avf_denoiser_reset.restype = None
     lib.avf_denoiser_process_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_float), c_size_t, POINTER(c_size_t)]
     lib.avf_denoiser_process_pcm.restype = c_int32
     lib.avf_denoiser_denoise_offline.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(AvfAudioBuffer)]
@@ -479,7 +506,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_resampler_create.argtypes = [POINTER(AvfResamplerConfig), POINTER(c_void_p)]
     lib.avf_resampler_create.restype = c_int32
     lib.avf_resampler_free.argtypes = [c_void_p]
+    lib.avf_resampler_free.restype = None
     lib.avf_resampler_reset.argtypes = [c_void_p]
+    lib.avf_resampler_reset.restype = None
     lib.avf_resampler_process.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_float), c_size_t, POINTER(c_size_t)]
     lib.avf_resampler_process.restype = c_int32
     lib.avf_resampler_flush.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_size_t)]
@@ -517,7 +546,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_audio_proc_create.argtypes = [POINTER(AvfAudioProcConfig), POINTER(c_void_p)]
     lib.avf_audio_proc_create.restype = c_int32
     lib.avf_audio_proc_free.argtypes = [c_void_p]
+    lib.avf_audio_proc_free.restype = None
     lib.avf_audio_proc_reset.argtypes = [c_void_p]
+    lib.avf_audio_proc_reset.restype = None
     lib.avf_audio_proc_set_stream_delay_ms.argtypes = [c_void_p, c_int32]
     lib.avf_audio_proc_set_stream_delay_ms.restype = c_int32
     lib.avf_audio_proc_analyze_render.argtypes = [c_void_p, POINTER(c_float), c_size_t]
@@ -530,6 +561,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_create.argtypes = [POINTER(AvfSessionConfig), POINTER(c_void_p)]
     lib.avf_session_create.restype = c_int32
     lib.avf_session_free.argtypes = [c_void_p]
+    lib.avf_session_free.restype = None
     lib.avf_session_start.argtypes = [c_void_p]
     lib.avf_session_start.restype = c_int32
     lib.avf_session_stop.argtypes = [c_void_p]
@@ -539,6 +571,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_speak_text.argtypes = [c_void_p, c_char_p]
     lib.avf_session_speak_text.restype = c_int32
     lib.avf_session_interrupt.argtypes = [c_void_p]
+    lib.avf_session_interrupt.restype = None
     lib.avf_session_push_capture_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
     lib.avf_session_push_capture_pcm.restype = c_int32
     lib.avf_session_last_vad_prob.argtypes = [c_void_p]

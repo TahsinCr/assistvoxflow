@@ -21,28 +21,6 @@ struct avf_tts {
 
 extern "C" {
 
-avf_tts_config_t avf_tts_config_default(void) {
-    avf_tts_config_t cfg{};
-    cfg.struct_size = sizeof(avf_tts_config_t);
-    cfg.model_path = nullptr;
-    cfg.voice = "F1";
-    cfg.language = "tr";
-    cfg.steps = 0;
-    cfg.speed = 0.0f;
-    cfg.seed = 42;
-    cfg.backend = AVF_BACKEND_AUTO;
-    cfg.device_index = -1;
-    cfg.threads = 0;
-    cfg.stream_chunk_tokens = 80;
-    cfg.prewarm = false;
-    cfg.stream_first_chunk_tokens = 45;
-    cfg.stream_min_chunk_tokens = 30;
-    cfg.stream_chunk_tolerance_pct = 30;
-    cfg.stream_max_chunk_tokens = 240;
-    cfg.stream_adaptive = true;
-    return cfg;
-}
-
 avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tts) {
     assistvoxflow::core::configure_allocator_for_large_models();
     if (!config || !out_tts || config->struct_size < sizeof(avf_tts_config_t)) {
@@ -147,23 +125,6 @@ void avf_tts_cancel(avf_tts_t * tts) {
     if (tts && tts->engine) {
         tts->engine->cancel();
     }
-}
-
-avf_tts_runtime_options_t avf_tts_runtime_options_default(void) {
-    avf_tts_runtime_options_t opt{};
-    opt.struct_size = sizeof(avf_tts_runtime_options_t);
-    opt.voice = nullptr;
-    opt.language = nullptr;
-    opt.steps = -1;
-    opt.speed = -1.0f;
-    opt.seed = std::numeric_limits<int32_t>::min();
-    opt.stream_chunk_tokens = -1;
-    opt.stream_first_chunk_tokens = -1;
-    opt.stream_min_chunk_tokens = -1;
-    opt.stream_chunk_tolerance_pct = -1;
-    opt.stream_max_chunk_tokens = -1;
-    opt.stream_adaptive = -1;
-    return opt;
 }
 
 avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_t * options) {

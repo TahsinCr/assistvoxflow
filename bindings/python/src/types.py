@@ -5,7 +5,8 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass
 
-from ._marshal import Float32Array, from_c_float_pointer
+from ._marshal import from_c_float_pointer
+from ._typing import DeviceType, Float32Array
 from ._native import AvfAudioBuffer, AvfSttResult, get_lib
 
 
@@ -27,7 +28,7 @@ class Capabilities:
 
 @dataclass(frozen=True, slots=True)
 class HardwareProfile:
-    best_device: str
+    best_device: DeviceType
     vram_mb: int
     ram_mb: int
     cpu_cores: int
@@ -40,7 +41,7 @@ class HardwareProfile:
 class DeviceInfo:
     index: int
     vulkan_index: int
-    type: str
+    type: DeviceType
     name: str
     description: str
     free_memory_bytes: int
@@ -79,6 +80,13 @@ class SttResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PartialTranscript:
+    confirmed: str
+    partial: str
+    is_final: bool
+
+
+@dataclass(frozen=True, slots=True)
 class WhisperOptions:
     translate: bool = False
     flash_attn: bool = True
@@ -93,6 +101,23 @@ class BalbalOptions:
     blank_bias: float = 0.0
     itn: bool = True
     low_memory_idle: bool = False
+
+
+
+@dataclass(frozen=True, slots=True)
+class WhisperRuntimeOptions:
+    translate: bool | None = None
+    beam_size: int | None = None
+    initial_prompt: str | None = None
+    no_timestamps: bool | None = None
+    suppress_blank: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BalbalRuntimeOptions:
+    blank_bias: float | None = None
+    itn: bool | None = None
+    low_memory_idle: bool | None = None
 
 
 def audio_from_c(buf: AvfAudioBuffer) -> AudioData:

@@ -1,14 +1,7 @@
 import { existsSync } from 'node:fs';
 
-import { NativeHandle, native, parseBackend } from './_addon.mjs';
+import { NativeHandle, STT_STREAM_MODES, native, parseBackend } from './_addon.mjs';
 import { defaultRegistry } from './models.mjs';
-
-const STT_STREAM_MODE_MAP = Object.freeze({
-  none: 0,
-  auto: 1,
-  local_agreement: 2,
-  align_att: 3,
-});
 
 const DENOISE_MODE_MAP = Object.freeze({
   off: 0,
@@ -17,13 +10,19 @@ const DENOISE_MODE_MAP = Object.freeze({
   full: 3,
 });
 
+const BARGE_IN_STRATEGY_MAP = { immediate: 0, sustained: 1, high_threshold: 2, stt_confirmed: 3 };
+
+function optionIndex(options, value) {
+  if (!Object.hasOwn(options, value)) throw new TypeError(`Unsupported option: ${value}`);
+  return options[value];
+}
+
 export class VoiceSession extends NativeHandle {
-  constructor(handle, onPushUtterance = null) {
+  constructor(handle) {
     super(handle, native.sessionClose);
     this._asyncItems = [];
     this._asyncWaiters = [];
     this._stopped = false;
-    this._onPushUtterance = onPushUtterance;
   }
 
   _enqueueUtterance(utt) {
@@ -31,12 +30,14 @@ export class VoiceSession extends NativeHandle {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: utt, done: false });
     } else {
+      if (this._asyncItems.length === 64) this._asyncItems.shift();
       this._asyncItems.push(utt);
     }
   }
 
   _finishIterators() {
     this._stopped = true;
+    this._asyncItems.length = 0;
     while (this._asyncWaiters.length > 0) {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: undefined, done: true });
@@ -71,6 +72,9 @@ export class VoiceSession extends NativeHandle {
     agc2 = true,
     audioIo = true,
     bargeIn = true,
+    bargeInStrategy = 'immediate',
+    bargeInMinSpeechMs = 180,
+    bargeInVadThreshold = 0.75,
     endSilenceMs = 450,
     preRollMs = 200,
     maxUtteranceMs = 15000,
@@ -118,17 +122,20 @@ export class VoiceSession extends NativeHandle {
         whisper,
         balbal,
         vadThreshold,
-        sttStreamMode: STT_STREAM_MODE_MAP[sttStreamMode] ?? (onPartial ? 1 : 0),
+        sttStreamMode: optionIndex(STT_STREAM_MODES, sttStreamMode),
         stepMs,
         maxWindowMs,
         alignAttTailFrames,
         adaptiveFinalRefinement,
-        denoiseMode: DENOISE_MODE_MAP[denoiseMode] ?? 0,
+        denoiseMode: optionIndex(DENOISE_MODE_MAP, denoiseMode),
         highPassFilter: effHpf,
         aec3,
         agc2,
         audioIo,
         bargeIn,
+        bargeInStrategy: optionIndex(BARGE_IN_STRATEGY_MAP, bargeInStrategy),
+        bargeInMinSpeechMs,
+        bargeInVadThreshold,
         endSilenceMs,
         preRollMs,
         maxUtteranceMs,
@@ -142,12 +149,11 @@ export class VoiceSession extends NativeHandle {
     return sessionRef;
   }
 
-  start() { this._stopped = false; native.sessionStart(this._h); }
-  stop() { native.sessionStop(this._h); this._finishIterators(); }
-  close() { this._finishIterators(); super.close(); }
+  start() { native.sessionStart(this._h); this._stopped = false; }
+  stop() { if (!this.closed) native.sessionStop(this._h); this._finishIterators(); }
+  close() { super.close(); this._finishIterators(); }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
-  async speakAsync(text) { return Promise.resolve().then(() => this.speak(text)); }
   interrupt() { native.sessionInterrupt(this._h); }
 
   async *listen() {

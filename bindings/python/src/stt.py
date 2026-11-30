@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Sequence
 from pathlib import Path
 
-from ._marshal import NativeHandle, c_str, parse_backend, to_c_float_array
-from ._native import AvfSttResult, check, get_lib
+from ._marshal import NativeHandle, STT_STREAM_MODE_MAP, c_str, parse_backend, parse_choice, to_c_float_array
+from ._typing import BackendMode, PcmInput, StreamingSttMode
+from ._native import SESSION_PARTIAL_CB, AvfSttConfig, AvfSttResult, check, get_lib
 from .audio import VAD, Denoiser
 from .models import DEFAULT_REGISTRY, ModelRegistry
-from .types import BalbalOptions, SttResult, WhisperOptions, stt_from_c
+from .types import BalbalOptions, BalbalRuntimeOptions, PartialTranscript, SttResult, WhisperOptions, WhisperRuntimeOptions, stt_from_c
 
 
-def apply_stt_sub_options(
-    cfg_stt: object,
+def _apply_stt_sub_options(
+    cfg_stt: AvfSttConfig,
     whisper: WhisperOptions | None,
     balbal: BalbalOptions | None,
 ) -> None:
@@ -41,7 +41,7 @@ class STT(NativeHandle):
         model: str | Path = "auto",
         quant: str = "auto",
         language: str = "auto",
-        backend: str | int = "auto",
+        backend: BackendMode = "auto",
         device_index: int = -1,
         threads: int = 0,
         temperature: float = 0.0,
@@ -59,7 +59,7 @@ class STT(NativeHandle):
         cfg.device_index = device_index
         cfg.threads = threads
         cfg.temperature = temperature
-        apply_stt_sub_options(cfg, whisper, balbal)
+        _apply_stt_sub_options(cfg, whisper, balbal)
         handle = ctypes.c_void_p()
         check(lib.avf_stt_create(ctypes.byref(cfg), ctypes.byref(handle)))
         super().__init__(lib, handle)
@@ -79,62 +79,54 @@ class STT(NativeHandle):
         *,
         language: str | None = None,
         temperature: float | None = None,
-        translate: bool | None = None,
-        beam_size: int | None = None,
-        initial_prompt: str | None = None,
-        no_timestamps: bool | None = None,
-        suppress_blank: bool | None = None,
-        balbal_blank_bias: float | None = None,
-        balbal_itn: bool | None = None,
-        balbal_low_memory_idle: bool | None = None,
-        whisper: WhisperOptions | None = None,
-        balbal: BalbalOptions | None = None,
+        whisper: WhisperRuntimeOptions | None = None,
+        balbal: BalbalRuntimeOptions | None = None,
     ) -> STT:
-        """Update runtime-mutable STT inference options in-place without reloading weights."""
+        """Update supplied options in place. Use an empty string to clear a prompt."""
         opts = self._lib.avf_stt_runtime_options_default()
-        keep_refs: list[bytes] = []
         if language is not None:
-            b_lang = c_str(language)
-            keep_refs.append(b_lang)
-            opts.language = b_lang
+            opts.language = c_str(language)
         if temperature is not None:
-            opts.temperature = float(temperature)
+            opts.temperature = temperature
         if whisper is not None:
-            opts.translate = 1 if whisper.translate else 0
-            opts.beam_size = int(whisper.beam_size)
-            b_wp = c_str(whisper.initial_prompt or "")
-            keep_refs.append(b_wp)
-            opts.initial_prompt = b_wp
-            opts.no_timestamps = 1 if whisper.no_timestamps else 0
-            opts.suppress_blank = 1 if whisper.suppress_blank else 0
+            if whisper.translate is not None:
+                opts.translate = int(whisper.translate)
+            if whisper.beam_size is not None:
+                opts.beam_size = whisper.beam_size
+            if whisper.initial_prompt is not None:
+                opts.initial_prompt = c_str(whisper.initial_prompt)
+            if whisper.no_timestamps is not None:
+                opts.no_timestamps = int(whisper.no_timestamps)
+            if whisper.suppress_blank is not None:
+                opts.suppress_blank = int(whisper.suppress_blank)
         if balbal is not None:
-            opts.balbal_blank_bias = float(balbal.blank_bias)
-            opts.balbal_itn = 1 if balbal.itn else 0
-            opts.balbal_low_memory_idle = 1 if balbal.low_memory_idle else 0
-        if translate is not None:
-            opts.translate = 1 if translate else 0
-        if beam_size is not None:
-            opts.beam_size = int(beam_size)
-        if initial_prompt is not None:
-            b_ip = c_str(initial_prompt)
-            keep_refs.append(b_ip)
-            opts.initial_prompt = b_ip
-        if no_timestamps is not None:
-            opts.no_timestamps = 1 if no_timestamps else 0
-        if suppress_blank is not None:
-            opts.suppress_blank = 1 if suppress_blank else 0
-        if balbal_blank_bias is not None:
-            opts.balbal_blank_bias = float(balbal_blank_bias)
-        if balbal_itn is not None:
-            opts.balbal_itn = 1 if balbal_itn else 0
-        if balbal_low_memory_idle is not None:
-            opts.balbal_low_memory_idle = 1 if balbal_low_memory_idle else 0
+            if balbal.blank_bias is not None:
+                opts.balbal_blank_bias = balbal.blank_bias
+            if balbal.itn is not None:
+                opts.balbal_itn = int(balbal.itn)
+            if balbal.low_memory_idle is not None:
+                opts.balbal_low_memory_idle = int(balbal.low_memory_idle)
         check(self._lib.avf_stt_set_options(self._handle, ctypes.byref(opts)))
         return self
 
+    def stream(
+        self,
+        *,
+        mode: StreamingSttMode = "auto",
+        step_ms: int = 0,
+        max_window_ms: int = 15000,
+        align_att_tail_frames: int = 20,
+        adaptive_final_refinement: bool = False,
+    ) -> SttStream:
+        return SttStream(
+            self, mode=mode, step_ms=step_ms, max_window_ms=max_window_ms,
+            align_att_tail_frames=align_att_tail_frames,
+            adaptive_final_refinement=adaptive_final_refinement,
+        )
+
     def transcribe(
         self,
-        audio: str | Path | Sequence[float] | object,
+        audio: str | Path | PcmInput,
         denoiser: Denoiser | None = None,
         vad: VAD | None = None,
     ) -> SttResult:
@@ -150,3 +142,70 @@ class STT(NativeHandle):
         return stt_from_c(res)
 
     __call__ = transcribe
+
+
+class SttStream(NativeHandle):
+    """Incremental decoding of mono 16 kHz PCM with an existing STT model."""
+
+    _free_fn_name = "avf_stt_stream_free"
+
+    def __init__(
+        self,
+        stt: STT,
+        *,
+        mode: StreamingSttMode = "auto",
+        step_ms: int = 0,
+        max_window_ms: int = 15000,
+        align_att_tail_frames: int = 20,
+        adaptive_final_refinement: bool = False,
+    ) -> None:
+        if stt.closed:
+            raise RuntimeError("STT model is closed")
+        lib = stt._lib
+        self._stt = stt
+        self._pending: list[PartialTranscript] = []
+
+        @SESSION_PARTIAL_CB
+        def on_transcript(confirmed: bytes | None, partial: bytes | None, is_final: bool, _data: int | None) -> None:
+            self._pending.append(PartialTranscript(
+                (confirmed or b"").decode("utf-8", errors="replace"),
+                (partial or b"").decode("utf-8", errors="replace"),
+                is_final,
+            ))
+
+        self._on_transcript = on_transcript
+        cfg = lib.avf_stt_stream_config_default()
+        cfg.mode = parse_choice(mode, STT_STREAM_MODE_MAP)
+        cfg.step_ms = step_ms
+        cfg.max_window_ms = max_window_ms
+        cfg.align_att_tail_frames = align_att_tail_frames
+        cfg.adaptive_final_refinement = adaptive_final_refinement
+        cfg.on_transcript = ctypes.cast(on_transcript, ctypes.c_void_p)
+        handle = ctypes.c_void_p()
+        check(lib.avf_stt_stream_create(stt._handle, ctypes.byref(cfg), ctypes.byref(handle)))
+        super().__init__(lib, handle)
+
+    def _check_open(self) -> None:
+        if self.closed or self._stt.closed:
+            raise RuntimeError("STT stream or its model is closed")
+
+    def push_pcm(self, samples: PcmInput) -> PartialTranscript | None:
+        """Push a block and return the transcript update if decoding ran."""
+        self._check_open()
+        self._pending.clear()
+        ptr, n, _keep = to_c_float_array(samples)
+        check(self._lib.avf_stt_stream_push_pcm(self._handle, ptr, n))
+        return self._pending.pop() if self._pending else None
+
+    def flush(self) -> SttResult:
+        """Finalize the utterance and reset the stream for another one."""
+        self._check_open()
+        result = AvfSttResult()
+        check(self._lib.avf_stt_stream_flush(self._handle, ctypes.byref(result)))
+        self._pending.clear()
+        return stt_from_c(result)
+
+    def reset(self) -> None:
+        self._check_open()
+        self._pending.clear()
+        self._lib.avf_stt_stream_reset(self._handle)

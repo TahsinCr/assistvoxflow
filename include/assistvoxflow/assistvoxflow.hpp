@@ -3,6 +3,7 @@
 
 #include "assistvoxflow/assistvoxflow.h"
 
+#include <exception>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -56,7 +57,10 @@ inline std::vector<avf_device_info_t> list_devices() {
     size_t count = 0;
     check(avf_list_devices(nullptr, 0, &count));
     std::vector<avf_device_info_t> out(count);
-    if (count > 0) check(avf_list_devices(out.data(), out.size(), &count));
+    if (count > 0) {
+        check(avf_list_devices(out.data(), out.size(), &count));
+        if (count < out.size()) out.resize(count);
+    }
     return out;
 }
 
@@ -64,7 +68,10 @@ inline std::vector<avf_audio_device_info_t> list_audio_devices(bool capture) {
     size_t count = 0;
     check(avf_audio_list_devices(capture, nullptr, 0, &count));
     std::vector<avf_audio_device_info_t> out(count);
-    if (count > 0) check(avf_audio_list_devices(capture, out.data(), out.size(), &count));
+    if (count > 0) {
+        check(avf_audio_list_devices(capture, out.data(), out.size(), &count));
+        if (count < out.size()) out.resize(count);
+    }
     return out;
 }
 
@@ -75,6 +82,7 @@ struct AudioBuffer {
     float duration_s = 0.0f;
 
     static AudioBuffer from_c(avf_audio_buffer_t * buf) {
+        std::unique_ptr<avf_audio_buffer_t, decltype(&avf_audio_buffer_free)> owner(buf, avf_audio_buffer_free);
         AudioBuffer out;
         if (buf && buf->samples && buf->n_samples > 0) {
             out.samples.assign(buf->samples, buf->samples + buf->n_samples);
@@ -83,7 +91,6 @@ struct AudioBuffer {
             out.sample_rate = buf->sample_rate;
             out.channels = buf->channels;
             out.duration_s = buf->duration_s;
-            avf_audio_buffer_free(buf);
         }
         return out;
     }
@@ -101,6 +108,7 @@ struct SttResult {
     std::vector<SttSegment> segments;
 
     static SttResult from_c(avf_stt_result_t * res) {
+        std::unique_ptr<avf_stt_result_t, decltype(&avf_stt_result_free)> owner(res, avf_stt_result_free);
         SttResult out;
         if (res) {
             if (res->text) out.text = res->text;
@@ -113,7 +121,6 @@ struct SttResult {
                     res->segments[i].text ? res->segments[i].text : ""
                 });
             }
-            avf_stt_result_free(res);
         }
         return out;
     }
@@ -133,6 +140,53 @@ inline void save_wav(const std::string & path, const float * samples, size_t n_s
     buf.channels = ch;
     check(avf_audio_save_wav(path.c_str(), &buf));
 }
+
+class Resampler {
+public:
+    explicit Resampler(const avf_resampler_config_t & config = avf_resampler_config_default()) {
+        avf_resampler_t * raw = nullptr;
+        check(avf_resampler_create(&config, &raw));
+        handle_.reset(raw);
+    }
+    void reset() noexcept { avf_resampler_reset(handle_.get()); }
+    size_t process(const float * input, size_t input_frames, float * output, size_t capacity_frames) {
+        size_t written = 0;
+        check(avf_resampler_process(handle_.get(), input, input_frames, output, capacity_frames, &written));
+        return written;
+    }
+    size_t flush(float * output, size_t capacity_frames) {
+        size_t written = 0;
+        check(avf_resampler_flush(handle_.get(), output, capacity_frames, &written));
+        return written;
+    }
+
+private:
+    struct Deleter { void operator()(avf_resampler_t * p) const noexcept { avf_resampler_free(p); } };
+    std::unique_ptr<avf_resampler_t, Deleter> handle_;
+};
+
+class AudioProcessor {
+public:
+    explicit AudioProcessor(const avf_audio_proc_config_t & config = avf_audio_proc_config_default()) {
+        avf_audio_proc_t * raw = nullptr;
+        check(avf_audio_proc_create(&config, &raw));
+        handle_.reset(raw);
+    }
+    void reset() noexcept { avf_audio_proc_reset(handle_.get()); }
+    void set_stream_delay_ms(int32_t delay) {
+        check(avf_audio_proc_set_stream_delay_ms(handle_.get(), delay));
+    }
+    void analyze_render(const float * samples, size_t frames) {
+        check(avf_audio_proc_analyze_render(handle_.get(), samples, frames));
+    }
+    void process_capture(const float * input, size_t frames, float * output) {
+        check(avf_audio_proc_process_capture(handle_.get(), input, frames, output));
+    }
+
+private:
+    struct Deleter { void operator()(avf_audio_proc_t * p) const noexcept { avf_audio_proc_free(p); } };
+    std::unique_ptr<avf_audio_proc_t, Deleter> handle_;
+};
 
 class Denoiser {
 public:
@@ -188,6 +242,8 @@ public:
         check(avf_vad_detect(handle_.get(), samples_16k, n_samples, &speech));
         return speech;
     }
+    void set_threshold(float threshold) noexcept { avf_vad_set_threshold(handle_.get(), threshold); }
+    float last_probability() const noexcept { return avf_vad_last_prob(handle_.get()); }
     avf_vad_t * raw() const noexcept { return handle_.get(); }
 
 private:
@@ -197,10 +253,12 @@ private:
 
 class STT {
 public:
+    STT(STT &&) noexcept = default;
+    STT & operator=(STT &&) noexcept = default;
     explicit STT(const avf_stt_config_t & cfg) {
         avf_stt_t * raw = nullptr;
         check(avf_stt_create(&cfg, &raw));
-        handle_.reset(raw);
+        handle_.reset(raw, avf_stt_free);
     }
     explicit STT(const std::string & model_path, const std::string & language = "auto",
                  avf_backend_mode_t backend = AVF_BACKEND_AUTO) {
@@ -210,7 +268,7 @@ public:
         cfg.backend = backend;
         avf_stt_t * raw = nullptr;
         check(avf_stt_create(&cfg, &raw));
-        handle_.reset(raw);
+        handle_.reset(raw, avf_stt_free);
     }
     std::string active_backend() const { return avf_stt_active_backend(handle_.get()); }
     SttResult transcribe(const float * samples_16k, size_t n_samples) {
@@ -225,17 +283,21 @@ public:
                                       vad ? vad->raw() : nullptr, &raw));
         return SttResult::from_c(&raw);
     }
+    void set_options(const avf_stt_runtime_options_t & options) {
+        check(avf_stt_set_options(handle_.get(), &options));
+    }
     std::string engine_name() const { return avf_stt_engine_name(handle_.get()); }
     avf_stt_t * raw() const noexcept { return handle_.get(); }
 
 private:
-    struct Deleter { void operator()(avf_stt_t * p) const { avf_stt_free(p); } };
-    std::unique_ptr<avf_stt_t, Deleter> handle_;
+    friend class SttStream;
+    std::shared_ptr<avf_stt_t> handle_;
 };
 
 class SttStream {
 public:
-    SttStream(STT & stt, const avf_stt_stream_config_t & cfg) {
+    explicit SttStream(const STT & stt, const avf_stt_stream_config_t & cfg = avf_stt_stream_config_default())
+        : owner_(stt.handle_) {
         avf_stt_stream_t * raw = nullptr;
         check(avf_stt_stream_create(stt.raw(), &cfg, &raw));
         handle_.reset(raw);
@@ -254,6 +316,7 @@ public:
 
 private:
     struct Deleter { void operator()(avf_stt_stream_t * p) const { avf_stt_stream_free(p); } };
+    std::shared_ptr<avf_stt_t> owner_;
     std::unique_ptr<avf_stt_stream_t, Deleter> handle_;
 };
 
@@ -280,13 +343,33 @@ public:
         check(avf_tts_synthesize(handle_.get(), text.c_str(), &raw));
         return AudioBuffer::from_c(&raw);
     }
-    void synthesize_stream(const std::string & text,
-                           std::function<void(const float *, size_t, int32_t, int32_t, bool)> cb) {
-        auto thunk = [](const float * s, size_t n, int32_t sr, int32_t idx, bool last, void * ud) {
-            auto * fn = static_cast<std::function<void(const float *, size_t, int32_t, int32_t, bool)> *>(ud);
-            (*fn)(s, n, sr, idx, last);
+    using ChunkCallback = std::function<void(const float *, size_t, int32_t, int32_t, bool)>;
+
+    void set_options(const avf_tts_runtime_options_t & options) {
+        check(avf_tts_set_options(handle_.get(), &options));
+    }
+
+    void synthesize_stream(const std::string & text, const ChunkCallback & callback) {
+        if (!callback) throw std::invalid_argument("Expected a TTS chunk callback");
+        struct State {
+            avf_tts_t * handle;
+            const ChunkCallback & callback;
+            std::exception_ptr error;
         };
-        check(avf_tts_synthesize_stream(handle_.get(), text.c_str(), thunk, &cb));
+        State state{handle_.get(), callback, {}};
+        auto thunk = [](const float * pcm, size_t n, int32_t sr, int32_t index, bool last, void * data) noexcept {
+            auto & state = *static_cast<State *>(data);
+            if (state.error) return;
+            try {
+                state.callback(pcm, n, sr, index, last);
+            } catch (...) {
+                state.error = std::current_exception();
+                avf_tts_cancel(state.handle);
+            }
+        };
+        const auto status = avf_tts_synthesize_stream(handle_.get(), text.c_str(), thunk, &state);
+        if (state.error) std::rethrow_exception(state.error);
+        check(status);
     }
     void cancel() { avf_tts_cancel(handle_.get()); }
     avf_tts_t * raw() const noexcept { return handle_.get(); }
@@ -311,6 +394,7 @@ public:
     void push_capture_pcm(const float * samples_16k, size_t n) {
         check(avf_session_push_capture_pcm(handle_.get(), samples_16k, n));
     }
+    float last_vad_probability() const noexcept { return avf_session_last_vad_prob(handle_.get()); }
     avf_session_t * raw() const noexcept { return handle_.get(); }
 
 private:

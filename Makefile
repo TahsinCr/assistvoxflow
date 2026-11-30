@@ -11,13 +11,6 @@ BUILD_TYPE ?= Release
 JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 PREFIX ?= /usr/local
 
-# Optional local SPIR-V headers (for Vulkan shader compilation when not installed system-wide)
-SPIRV_PREFIX ?= /tmp/qvac_spike/spirv-install
-ifneq ($(wildcard $(SPIRV_PREFIX)/include),)
-  export CPATH := $(SPIRV_PREFIX)/include$(if $(CPATH),:$(CPATH),)
-  export CMAKE_PREFIX_PATH := $(SPIRV_PREFIX)$(if $(CMAKE_PREFIX_PATH),:$(CMAKE_PREFIX_PATH),)
-endif
-
 CMAKE_COMMON_FLAGS := \
 	-Wno-deprecated \
 	-DAVF_ENABLE_CLI=ON \
@@ -44,7 +37,6 @@ build: shared ## Build Release shared library, CLI, tests, and Node.js addon
 shared: ## Configure and build Release shared library + CLI + tests + Node.js N-API
 	cmake -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DAVF_BUILD_SHARED=ON $(CMAKE_COMMON_FLAGS)
 	cmake --build $(BUILD_DIR) -j$(JOBS)
-	cmake --build $(BUILD_DIR) --target assistvoxflow_node -j$(JOBS)
 
 static: ## Configure and build Release static library + CLI + tests
 	cmake -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DAVF_BUILD_SHARED=OFF $(CMAKE_COMMON_FLAGS)

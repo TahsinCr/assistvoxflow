@@ -361,18 +361,6 @@ struct avf_stt_stream {
 
 extern "C" {
 
-avf_stt_stream_config_t avf_stt_stream_config_default(void) {
-    avf_stt_stream_config_t cfg{};
-    cfg.struct_size = sizeof(avf_stt_stream_config_t);
-    cfg.mode = AVF_STT_STREAM_AUTO;
-    cfg.step_ms = 0; // auto based on hardware
-    cfg.max_window_ms = 15000;
-    cfg.align_att_tail_frames = 20;
-    cfg.on_transcript = nullptr;
-    cfg.user_data = nullptr;
-    return cfg;
-}
-
 avf_status_t avf_stt_stream_create(avf_stt_t * stt,
                                    const avf_stt_stream_config_t * config,
                                    avf_stt_stream_t ** out_stream) {

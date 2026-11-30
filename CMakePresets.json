@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 3,
   "cmakeMinimumRequired": {
     "major": 3,
     "minor": 20,
@@ -58,6 +58,22 @@
         "AVF_ENABLE_CUDA": "OFF",
         "AVF_ENABLE_TESTS": "ON"
       }
+    },
+    {
+      "name": "package-linux-cpu",
+      "displayName": "Portable shared Linux CPU SDK",
+      "binaryDir": "${sourceDir}/build-package",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "OFF",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_NATIVE_CPU": "OFF",
+        "AVF_ENABLE_VULKAN": "OFF",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_CLI": "ON",
+        "AVF_ENABLE_NODE_BINDING": "ON",
+        "AVF_ENABLE_TESTS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -76,6 +92,10 @@
     {
       "name": "debug",
       "configurePreset": "debug"
+    },
+    {
+      "name": "package-linux-cpu",
+      "configurePreset": "package-linux-cpu"
     }
   ],
   "testPresets": [

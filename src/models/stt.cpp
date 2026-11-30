@@ -44,39 +44,6 @@ bool is_gguf_file(const char * path) {
 
 extern "C" {
 
-avf_whisper_options_t avf_whisper_options_default(void) {
-    avf_whisper_options_t opt{};
-    opt.translate = false;
-    opt.flash_attn = true;
-    opt.beam_size = 0;
-    opt.initial_prompt = nullptr;
-    opt.no_timestamps = false;
-    opt.suppress_blank = true;
-    return opt;
-}
-
-avf_balbal_options_t avf_balbal_options_default(void) {
-    avf_balbal_options_t opt{};
-    opt.blank_bias = 0.0f;
-    opt.itn = true;
-    opt.low_memory_idle = false;
-    return opt;
-}
-
-avf_stt_config_t avf_stt_config_default(void) {
-    avf_stt_config_t cfg{};
-    cfg.struct_size = sizeof(avf_stt_config_t);
-    cfg.model_path = nullptr;
-    cfg.language = "auto";
-    cfg.backend = AVF_BACKEND_AUTO;
-    cfg.device_index = -1;
-    cfg.threads = 0;
-    cfg.temperature = 0.0f;
-    cfg.whisper = avf_whisper_options_default();
-    cfg.balbal = avf_balbal_options_default();
-    return cfg;
-}
-
 avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_stt) {
     assistvoxflow::core::configure_allocator_for_large_models();
     if (!config || !out_stt || config->struct_size < sizeof(avf_stt_config_t)) {
@@ -178,22 +145,6 @@ const char * avf_stt_active_backend(const avf_stt_t * stt) {
 const char * avf_stt_engine_name(const avf_stt_t * stt) {
     if (!stt) return "";
     return stt->engine == avf_stt::Engine::Balbal ? "balbal" : "whisper";
-}
-
-avf_stt_runtime_options_t avf_stt_runtime_options_default(void) {
-    avf_stt_runtime_options_t opt{};
-    opt.struct_size = sizeof(avf_stt_runtime_options_t);
-    opt.language = nullptr;
-    opt.temperature = -1.0f;
-    opt.translate = -1;
-    opt.beam_size = -1;
-    opt.initial_prompt = nullptr;
-    opt.no_timestamps = -1;
-    opt.suppress_blank = -1;
-    opt.balbal_blank_bias = std::numeric_limits<float>::quiet_NaN();
-    opt.balbal_itn = -1;
-    opt.balbal_low_memory_idle = -1;
-    return opt;
 }
 
 avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_t * options) {

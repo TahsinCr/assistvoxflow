@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ._marshal import NativeHandle, c_str, from_c_float_pointer, parse_backend
+from ._typing import BackendMode
 from ._native import TTS_CHUNK_CB, AvfAudioBuffer, check, get_lib
 from .models import DEFAULT_REGISTRY, ModelRegistry
 from .types import AudioData, audio_from_c
@@ -28,7 +29,7 @@ class TTS(NativeHandle):
         steps: int = 0,
         speed: float = 0.0,
         seed: int = 42,
-        backend: str | int = "auto",
+        backend: BackendMode = "auto",
         device_index: int = -1,
         threads: int = 0,
         stream_chunk_tokens: int = 80,

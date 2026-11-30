@@ -1,0 +1,60 @@
+name: Release artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libabsl-dev libnode-dev
+          python -m pip install build twine pyright numpy typing-extensions
+      - name: Build and test the native runtime
+        run: |
+          cmake --preset package-linux-cpu
+          cmake --build --preset package-linux-cpu --parallel 4
+          ctest --test-dir build-package --output-on-failure
+      - name: Check SDK types
+        run: |
+          pyright
+          npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
+      - name: Build release artifacts
+        run: python tools/package_release.py
+      - name: Test installed packages outside the checkout
+        env:
+          SOURCE_DIR: ${{ github.workspace }}
+        run: |
+          python -m pip install --no-deps dist/*.whl
+          test_dir="$(mktemp -d)"
+          tar -xzf dist/*-native-linux-*.tar.gz --strip-components=1 -C "$test_dir"
+          export ASSISTVOXFLOW_LIB="$test_dir/lib/libassistvoxflow.so"
+          export ASSISTVOXFLOW_NODE_ADDON="$test_dir/lib/assistvoxflow/assistvoxflow_node.node"
+          mkdir "$test_dir/consumer"
+          cd "$test_dir/consumer"
+          "$test_dir/bin/assistvoxflow" info
+          python -c 'import assistvoxflow as avf; assert avf.capabilities().abi_version == avf.__version__; assert avf.ModelRegistry().list_models("stt"); avf.Resampler().close()'
+          npm install --no-audit --no-fund "$SOURCE_DIR"/dist/*.tgz
+          node --input-type=module -e 'import { capabilities } from "assistvoxflow/runtime"; import { Resampler } from "assistvoxflow/audio"; import { ModelRegistry } from "assistvoxflow/models"; if (!capabilities().sttEnabled || !new ModelRegistry().listModels("stt").length) process.exit(1); new Resampler().close();'
+          pyright --pythonversion 3.10 "$SOURCE_DIR/bindings/python/tests/typecheck_api.py"
+          site_packages="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          PYTHONPATH="$site_packages" pyright --verifytypes assistvoxflow --ignoreexternal
+          cp "$SOURCE_DIR/bindings/node/tests/types.mts" .
+          npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable types.mts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assistvoxflow-linux-cpu
+          path: dist/
+          if-no-files-found: error

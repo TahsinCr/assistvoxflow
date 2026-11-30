@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from ._typing import DeviceType, Float32Array, PcmInput
 
-Float32Array = NDArray[np.float32]
+if TYPE_CHECKING:
+    from ctypes import _Pointer
+
+    FloatPointer: TypeAlias = _Pointer[ctypes.c_float]
+else:
+    FloatPointer = ctypes.POINTER(ctypes.c_float)
 _C_FLOAT_PTR = ctypes.POINTER(ctypes.c_float)
 _NativeHandleT = TypeVar("_NativeHandleT", bound="NativeHandle")
 
@@ -24,7 +28,7 @@ BACKEND_MAP: dict[str, int] = {
     "npu": 7,
 }
 
-DEVICE_TYPE_NAMES: dict[int, str] = {
+DEVICE_TYPE_NAMES: dict[int, DeviceType] = {
     0: "cpu",
     1: "igpu",
     2: "gpu",
@@ -53,34 +57,44 @@ BARGE_IN_STRATEGY_MAP: dict[str, int] = {
 }
 
 
-def parse_backend(backend: str | int) -> int:
-    if isinstance(backend, int):
-        return backend
-    key = backend.strip().lower()
-    if key not in BACKEND_MAP:
-        raise ValueError(f"Unsupported backend '{backend}'. Choose from: {list(BACKEND_MAP)}")
-    return BACKEND_MAP[key]
+def parse_choice(value: str, choices: dict[str, int]) -> int:
+    try:
+        return choices[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"Unsupported value {value!r}. Choose from: {', '.join(choices)}") from None
+
+
+def parse_backend(backend: str) -> int:
+    return parse_choice(backend, BACKEND_MAP)
 
 
 def to_c_float_array(
-    samples: Float32Array | Sequence[float] | object,
-) -> tuple[ctypes.POINTER(ctypes.c_float), int, Float32Array]:
+    samples: PcmInput,
+) -> tuple[FloatPointer, int, Float32Array]:
     """Zero-copy for contiguous float32 NumPy arrays; fast contiguous conversion otherwise."""
-    arr = np.ascontiguousarray(samples, dtype=np.float32)
+    arr = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
     return arr.ctypes.data_as(_C_FLOAT_PTR), int(arr.size), arr
 
 
-def empty_c_float_array(length: int) -> tuple[Float32Array, ctypes.POINTER(ctypes.c_float)]:
+def empty_c_float_array(length: int) -> tuple[Float32Array, FloatPointer]:
     """Allocate a NumPy float32 output buffer directly for C to write into (zero extra copy)."""
     arr = np.empty(max(0, length), dtype=np.float32)
     return arr, arr.ctypes.data_as(_C_FLOAT_PTR)
 
 
-def from_c_float_pointer(ptr: ctypes.POINTER(ctypes.c_float), count: int) -> Float32Array:
+def from_c_float_pointer(ptr: FloatPointer, count: int) -> Float32Array:
     """Copy a C-owned float32 buffer into a contiguous NumPy float32 ndarray in one memcpy."""
     if count <= 0:
         return np.zeros(0, dtype=np.float32)
     return np.ctypeslib.as_array(ptr, shape=(count,)).copy()
+
+
+@overload
+def c_str(val: str) -> bytes: ...
+
+
+@overload
+def c_str(val: None) -> None: ...
 
 
 def c_str(val: str | None) -> bytes | None:
@@ -92,7 +106,7 @@ class NativeHandle:
 
     _free_fn_name: str = ""
 
-    def __init__(self, lib: Any, handle: ctypes.c_void_p) -> None:
+    def __init__(self, lib: ctypes.CDLL, handle: ctypes.c_void_p) -> None:
         self._lib = lib
         self._handle = handle
 
@@ -103,8 +117,8 @@ class NativeHandle:
     def close(self) -> None:
         handle = getattr(self, "_handle", None)
         if handle and handle.value:
-            getattr(self._lib, self._free_fn_name)(handle)
             self._handle = ctypes.c_void_p()
+            getattr(self._lib, self._free_fn_name)(handle)
 
     def __del__(self) -> None:
         self.close()

@@ -11,20 +11,17 @@ import { native } from './_addon.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function loadCatalog() {
-  const candidates = [
-    path.resolve(__dirname, '../../../manifests/models.catalog.json'),
-    path.resolve(__dirname, '../models.catalog.json'),
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) {
-      return JSON.parse(readFileSync(p, 'utf8')).models;
-    }
-  }
-  throw new Error('Could not locate manifests/models.catalog.json');
-}
-
-export const DEFAULT_CATALOG = Object.freeze(loadCatalog());
+const catalogPath = path.resolve(__dirname, '../../../manifests/models.catalog.json');
+const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+export const DEFAULT_CATALOG = Object.freeze(catalog.models.map((entry) => {
+  const { min_vram_mb, min_ram_mb, download_size_mb, ...model } = entry;
+  return Object.freeze({
+    ...model,
+    minVramMb: min_vram_mb ?? 0,
+    minRamMb: min_ram_mb ?? 512,
+    downloadSizeMb: download_size_mb ?? null,
+  });
+}));
 
 export class ModelRegistry {
   constructor(cacheDir = null) {
@@ -34,6 +31,10 @@ export class ModelRegistry {
       (existsSync(localDataModels) ? localDataModels : path.join(os.homedir(), '.cache', 'assistvoxflow'));
     this.cacheDir = cacheDir ?? defaultDir;
     this._catalog = [...DEFAULT_CATALOG];
+  }
+
+  register(spec) {
+    this._catalog.push(Object.freeze({ ...spec }));
   }
 
   listModels(kind = null) {
@@ -59,7 +60,7 @@ export class ModelRegistry {
         const matched = candidates.find((c) => c.filename === cSpec.filename)
           ?? candidates.find((c) => c.name === cSpec.name && c.quant === cSpec.quant);
         if (matched) return matched;
-        return { kind: cSpec.kind, name: cSpec.name, quant: cSpec.quant, filename: cSpec.filename, url: '', min_vram_mb: 0, min_ram_mb: 512, sha256: null };
+        return { kind: cSpec.kind, name: cSpec.name, quant: cSpec.quant, filename: cSpec.filename, url: '', minVramMb: 0, minRamMb: 512, downloadSizeMb: null, sha256: null };
       } catch {
         // Fall through to catalog search for custom registered models
       }

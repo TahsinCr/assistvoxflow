@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Sequence
 from pathlib import Path
 
-from ._marshal import Float32Array, NativeHandle, c_str, empty_c_float_array, to_c_float_array
+from ._marshal import NativeHandle, c_str, empty_c_float_array, to_c_float_array
+from ._typing import Float32Array, PcmInput, ResampleQuality
 from ._native import AvfAudioBuffer, check, get_lib
 from .models import DEFAULT_REGISTRY, ModelRegistry
 from .types import AudioData, audio_from_c
@@ -19,7 +19,7 @@ def load_audio(path: str | Path, sample_rate: int = 16000, channels: int = 1) ->
     return audio_from_c(buf)
 
 
-def save_wav(path: str | Path, samples: Sequence[float] | object, sample_rate: int, channels: int = 1) -> None:
+def save_wav(path: str | Path, samples: PcmInput, sample_rate: int, channels: int = 1) -> None:
     lib = get_lib()
     ptr, n, _keep = to_c_float_array(samples)
     buf = AvfAudioBuffer(samples=ptr, n_samples=n, sample_rate=sample_rate, channels=channels, duration_s=0.0)
@@ -37,7 +37,7 @@ class Resampler(NativeHandle):
         out_sample_rate: int = 16000,
         in_channels: int = 1,
         out_channels: int = 1,
-        quality: str = "linear",
+        quality: ResampleQuality = "linear",
     ) -> None:
         lib = get_lib()
         cfg = lib.avf_resampler_config_default()
@@ -57,7 +57,7 @@ class Resampler(NativeHandle):
     def reset(self) -> None:
         self._lib.avf_resampler_reset(self._handle)
 
-    def process(self, samples: Sequence[float] | object) -> Float32Array:
+    def process(self, samples: PcmInput) -> Float32Array:
         ptr, n, _keep = to_c_float_array(samples)
         frames, remainder = divmod(n, self._in_ch)
         if remainder:
@@ -120,14 +120,14 @@ class AudioProcessor(NativeHandle):
     def set_stream_delay_ms(self, delay_ms: int) -> None:
         check(self._lib.avf_audio_proc_set_stream_delay_ms(self._handle, delay_ms))
 
-    def analyze_render(self, render_10ms: Sequence[float] | object) -> None:
+    def analyze_render(self, render_10ms: PcmInput) -> None:
         ptr, n, _keep = to_c_float_array(render_10ms)
         frames, remainder = divmod(n, self._channels)
         if remainder:
             raise ValueError("PCM length must be a multiple of audio processor channels")
         check(self._lib.avf_audio_proc_analyze_render(self._handle, ptr, frames))
 
-    def process_capture(self, capture_10ms: Sequence[float] | object) -> Float32Array:
+    def process_capture(self, capture_10ms: PcmInput) -> Float32Array:
         ptr, n, _keep = to_c_float_array(capture_10ms)
         frames, remainder = divmod(n, self._channels)
         if remainder:
@@ -162,7 +162,7 @@ class Denoiser(NativeHandle):
     def reset(self) -> None:
         self._lib.avf_denoiser_reset(self._handle)
 
-    def process_pcm(self, samples_16k: Sequence[float] | object) -> Float32Array:
+    def process_pcm(self, samples_16k: PcmInput) -> Float32Array:
         ptr, n, _keep = to_c_float_array(samples_16k)
         cap = n + 256
         out, out_ptr = empty_c_float_array(cap)
@@ -170,7 +170,7 @@ class Denoiser(NativeHandle):
         check(self._lib.avf_denoiser_process_pcm(self._handle, ptr, n, out_ptr, cap, ctypes.byref(written)))
         return out[: int(written.value)]
 
-    def denoise_offline(self, samples_16k: Sequence[float] | object) -> AudioData:
+    def denoise_offline(self, samples_16k: PcmInput) -> AudioData:
         ptr, n, _keep = to_c_float_array(samples_16k)
         buf = AvfAudioBuffer()
         check(self._lib.avf_denoiser_denoise_offline(self._handle, ptr, n, ctypes.byref(buf)))
@@ -212,7 +212,7 @@ class VAD(NativeHandle):
     def reset(self) -> None:
         self._lib.avf_vad_reset(self._handle)
 
-    def detect(self, samples_16k: Sequence[float] | object) -> bool:
+    def detect(self, samples_16k: PcmInput) -> bool:
         ptr, n, _keep = to_c_float_array(samples_16k)
         speech = ctypes.c_bool(False)
         check(self._lib.avf_vad_detect(self._handle, ptr, n, ctypes.byref(speech)))
