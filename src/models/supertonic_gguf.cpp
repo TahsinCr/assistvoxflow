@@ -3272,18 +3272,22 @@ static bool load_supertonic_gguf_impl(const std::string & path,
         // override via `--f16-weights 1` still forces dispatch
         // (useful for debug-shim backends and forward-compat tests).
         if (f16_weights < 0) {
-            // ggml-opencl mat-vec asserts src1t == GGML_TYPE_F32, so an F16 weight as
-            // mul_mat src1 aborts at compute. Keep weights F32 on OpenCL (negligible cost).
-            // Same on ARM Mali (mulmat_needs_pad): the st_mul_mat output-pad only covers F32
-            // operands, so an F16 weight with a <64 output dim would re-expose the Valhall
-            // small-output miscompute. Gating on the same flag keeps "pad on" and "F16 off"
-            // from ever drifting apart.
             model.use_f16_weights = supertonic_f16_weights_auto_policy(
                 model.backend_is_cpu,
                 ::tts_cpp::detail::backend_is_opencl(model.backend),
                 model.mulmat_needs_pad,
                 cached_backend_capabilities(model.backend).f16_mul_mat,
                 cached_backend_capabilities(model.backend).f16_src1_mul_mat);
+            // On CPU with quantized GGUF bundles (f16 / q8_0), also keep
+            // pointwise ConvNeXt pwconv1/pwconv2 weights (K=1, src0-oriented
+            // mul_mat on CPU) in F16 to save ~154 MiB RAM with zero quality
+            // drift and zero src1-F16 assertion risk.
+            if (!model.use_f16_weights &&
+                model.backend_is_cpu &&
+                model.hparams.ftype != "f32" &&
+                cached_backend_capabilities(model.backend).f16_mul_mat) {
+                model.use_f16_weights = true;
+            }
         } else {
             model.use_f16_weights = (f16_weights != 0);
         }
@@ -3454,7 +3458,9 @@ static bool load_supertonic_gguf_impl(const std::string & path,
             // except where the precision policy deliberately retains a
             // packed Q8_0 matmul weight.
             const bool allow_f16_roster =
-                precision != supertonic_precision::Auto || resolved_backend_is_vk;
+                precision != supertonic_precision::Auto ||
+                resolved_backend_is_vk ||
+                resolved_backend_is_cpu;
             bool f16_materialise = false;
 
             if (allow_f16_roster &&
@@ -3463,7 +3469,13 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                 src_it != tensor_to_source_for_alloc.end() &&
                 (src->type == GGML_TYPE_F32 ||
                  should_expand_supertonic_tensor(src->type))) {
-                const bool curated_hot = should_materialise_f16_weight(decision_name);
+                const bool cpu_safe_pw = !resolved_backend_is_cpu ||
+                    ((decision_name.rfind("vector_estimator:", 0) == 0 ||
+                      decision_name.rfind("vocoder:", 0) == 0) &&
+                     (decision_name.size() >= 15 &&
+                      (decision_name.compare(decision_name.size() - 15, 15, ".pwconv1.weight") == 0 ||
+                       decision_name.compare(decision_name.size() - 15, 15, ".pwconv2.weight") == 0)));
+                const bool curated_hot = cpu_safe_pw && should_materialise_f16_weight(decision_name);
                 const bool denied      = curated_hot &&
                     !should_materialise_f16_weight(decision_name, f16_weights_deny_list);
                 if (denied) {

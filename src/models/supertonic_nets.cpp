@@ -3371,6 +3371,16 @@ ggml_tensor * conv1d_f32_s19(ggml_context * ctx,
                               nullptr);
     }
 #endif
+    if (kernel->type != GGML_TYPE_F32 &&
+        kernel->ne[0] == 1 && stride == 1 && padding == 0 && dilation == 1 &&
+        input->ne[2] == 1 && input->ne[3] == 1) {
+        ggml_tensor * x_2d = ggml_cont(ctx, ggml_transpose(ctx,
+            ggml_reshape_2d(ctx, input, input->ne[0], input->ne[1]))); // [IC, L]
+        ggml_tensor * w_2d = ggml_reshape_2d(ctx, kernel, kernel->ne[1], kernel->ne[2]); // [IC, OC] (src0)
+        ggml_tensor * y_oc_l = st_mul_mat(ctx, w_2d, x_2d); // [OC, L]
+        ggml_tensor * y_l_oc = ggml_cont(ctx, ggml_transpose(ctx, y_oc_l)); // [L, OC]
+        return ggml_reshape_3d(ctx, y_l_oc, input->ne[0], kernel->ne[2], 1);
+    }
     ggml_tensor * im2col = ggml_im2col(ctx, kernel, input, stride, 0, padding, 0, dilation, 0, false, GGML_TYPE_F32);
     ggml_tensor * result = st_mul_mat(ctx,
         ggml_reshape_2d(ctx, im2col, im2col->ne[0], im2col->ne[2] * im2col->ne[1]),
@@ -9327,6 +9337,17 @@ ggml_tensor * conv1d_causal_ggml(ggml_context * ctx,
                               nullptr);
     }
 #endif
+    if (w->type != GGML_TYPE_F32 &&
+        K == 1 && dilation == 1 && x->ne[2] == 1 && x->ne[3] == 1) {
+        ggml_tensor * x_2d = ggml_cont(ctx, ggml_transpose(ctx,
+            ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1]))); // [IC, L]
+        ggml_tensor * w_2d = ggml_reshape_2d(ctx, w, w->ne[1], w->ne[2]); // [IC, OC] (src0)
+        ggml_tensor * y_oc_l = st_mul_mat(ctx, w_2d, x_2d); // [OC, L]
+        ggml_tensor * y_l_oc = ggml_cont(ctx, ggml_transpose(ctx, y_oc_l)); // [L, OC]
+        ggml_tensor * y = ggml_reshape_3d(ctx, y_l_oc, x->ne[0], w->ne[2], 1);
+        if (b) y = ggml_add(ctx, y, repeat_like_s20(ctx, b, y));
+        return y;
+    }
     ggml_tensor * padded = causal_replicate_pad_1d(ctx, x, (K - 1) * dilation);
     ggml_tensor * im2col = ggml_im2col(ctx, w, padded, 1, 0, 0, 0, dilation, 0, false, GGML_TYPE_F32);
     ggml_tensor * y = st_mul_mat(ctx,
