@@ -101,6 +101,8 @@ export default function App() {
   const [ttsFirstChunkTokens, setTtsFirstChunkTokens] = useState(45);
   const [ttsMinChunkTokens, setTtsMinChunkTokens] = useState(30);
   const [ttsTolerancePct, setTtsTolerancePct] = useState(30);
+  const [ttsMaxChunkTokens, setTtsMaxChunkTokens] = useState(240);
+  const [ttsAdaptiveChunk, setTtsAdaptiveChunk] = useState(true);
   const [ttsPaceMode, setTtsPaceMode] = useState<'just_in_time' | 'burst'>('just_in_time');
   const [ttsTailTrimDb, setTtsTailTrimDb] = useState(-42);
   const [ttsLookaheadSec, setTtsLookaheadSec] = useState(0.5);
@@ -278,6 +280,8 @@ export default function App() {
           if (typeof cfg.ttsFirstChunkTokens === 'number') setTtsFirstChunkTokens(cfg.ttsFirstChunkTokens);
           if (typeof cfg.ttsMinChunkTokens === 'number') setTtsMinChunkTokens(cfg.ttsMinChunkTokens);
           if (typeof cfg.ttsTolerancePct === 'number') setTtsTolerancePct(cfg.ttsTolerancePct);
+          if (typeof cfg.ttsMaxChunkTokens === 'number') setTtsMaxChunkTokens(cfg.ttsMaxChunkTokens);
+          if (typeof cfg.ttsAdaptiveChunk === 'boolean') setTtsAdaptiveChunk(cfg.ttsAdaptiveChunk);
           if (cfg.ttsPaceMode) setTtsPaceMode(cfg.ttsPaceMode);
           if (typeof cfg.ttsTailTrimDb === 'number') setTtsTailTrimDb(cfg.ttsTailTrimDb);
           if (typeof cfg.ttsLookaheadSec === 'number') setTtsLookaheadSec(cfg.ttsLookaheadSec);
@@ -328,6 +332,7 @@ export default function App() {
       balbalItn, balbalTemp, balbalBlankBias, sttMode,
       ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
       ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
+      ttsMaxChunkTokens, ttsAdaptiveChunk,
       ttsPaceMode, ttsTailTrimDb, ttsLookaheadSec, ttsPrewarm, ttsMode,
       addNoise, vadThreshold, minSpeechMs, minSilenceMs, speechPadMs, endSilenceMs, preRollMs,
       denoiseMode, aec3, agc2, hpf, streamDelayMs, agc2FixedGain, agc2Headroom, agc2MaxGain,
@@ -435,6 +440,8 @@ export default function App() {
           stream_first_chunk_tokens: ttsFirstChunkTokens,
           stream_min_chunk_tokens: ttsMinChunkTokens,
           stream_chunk_tolerance_pct: ttsTolerancePct,
+          stream_max_chunk_tokens: ttsMaxChunkTokens,
+          stream_adaptive: ttsAdaptiveChunk,
           prewarm: ttsPrewarm,
         });
       } else if (kind === 'vad') {
@@ -708,6 +715,8 @@ export default function App() {
             stream_first_chunk_tokens: ttsFirstChunkTokens,
             stream_min_chunk_tokens: ttsMinChunkTokens,
             stream_chunk_tolerance_pct: ttsTolerancePct,
+            stream_max_chunk_tokens: ttsMaxChunkTokens,
+            stream_adaptive: ttsAdaptiveChunk,
             prewarm: ttsPrewarm,
             backend,
             device_index: deviceIndex,
@@ -775,6 +784,8 @@ export default function App() {
         stream_first_chunk_tokens: ttsFirstChunkTokens,
         stream_min_chunk_tokens: ttsMinChunkTokens,
         stream_chunk_tolerance_pct: ttsTolerancePct,
+        stream_max_chunk_tokens: ttsMaxChunkTokens,
+        stream_adaptive: ttsAdaptiveChunk,
         pace_mode: ttsPaceMode,
         trim_tail_db: ttsTailTrimDb,
         trim_keep_ms: 40,
@@ -1024,6 +1035,8 @@ export default function App() {
           stream_first_chunk_tokens: ttsFirstChunkTokens,
           stream_min_chunk_tokens: ttsMinChunkTokens,
           stream_chunk_tolerance_pct: ttsTolerancePct,
+          stream_max_chunk_tokens: ttsMaxChunkTokens,
+          stream_adaptive: ttsAdaptiveChunk,
           prewarm: ttsPrewarm,
           beam_size: beamSize,
           temperature,
@@ -1447,8 +1460,18 @@ export default function App() {
                   </div>
                   <div className="row-2">
                     <div className="field">
-                      <label>Tolerance % (20)</label>
+                      <label>Tolerance % (30)</label>
                       <input type="number" min={0} max={100} step={5} value={ttsTolerancePct} onChange={(e) => setTtsTolerancePct(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label>Max Ceiling (240)</label>
+                      <input type="number" min={30} max={1000} step={10} value={ttsMaxChunkTokens} onChange={(e) => setTtsMaxChunkTokens(Number(e.target.value))} />
+                    </div>
+                  </div>
+                  <div className="row-2">
+                    <div className="field" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 18 }}>
+                      <input id="ttsAdaptiveChk" type="checkbox" checked={ttsAdaptiveChunk} onChange={(e) => setTtsAdaptiveChunk(e.target.checked)} />
+                      <label htmlFor="ttsAdaptiveChk" style={{ margin: 0 }}>Adaptive Chunk (Auto RTF)</label>
                     </div>
                     <div className="field">
                       <label>Stream Pacing</label>

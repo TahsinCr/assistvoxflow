@@ -39,6 +39,8 @@ avf_tts_config_t avf_tts_config_default(void) {
     cfg.stream_first_chunk_tokens = 45;
     cfg.stream_min_chunk_tokens = 30;
     cfg.stream_chunk_tolerance_pct = 30;
+    cfg.stream_max_chunk_tokens = 240;
+    cfg.stream_adaptive = true;
     return cfg;
 }
 
@@ -172,6 +174,8 @@ avf_tts_runtime_options_t avf_tts_runtime_options_default(void) {
     opt.stream_first_chunk_tokens = -1;
     opt.stream_min_chunk_tokens = -1;
     opt.stream_chunk_tolerance_pct = -1;
+    opt.stream_max_chunk_tokens = -1;
+    opt.stream_adaptive = -1;
     return opt;
 }
 

@@ -162,6 +162,8 @@ export interface TtsRuntimeOptions {
   streamFirstChunkTokens?: number;
   streamMinChunkTokens?: number;
   streamChunkTolerancePct?: number;
+  streamMaxChunkTokens?: number;
+  streamAdaptive?: boolean;
 }
 
 export class STT {
@@ -176,7 +178,7 @@ export class STT {
 }
 
 export class TTS {
-  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; seed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
+  static create(opts?: { model?: string; quant?: string; voice?: string | null; language?: string; steps?: number; speed?: number; seed?: number; backend?: BackendMode; deviceIndex?: number; threads?: number; streamChunkTokens?: number; streamFirstChunkTokens?: number; streamMinChunkTokens?: number; streamChunkTolerancePct?: number; streamMaxChunkTokens?: number; streamAdaptive?: boolean; prewarm?: boolean; registry?: ModelRegistry }): Promise<TTS>;
   readonly activeBackend: string;
   setOptions(opts: TtsRuntimeOptions): this;
   synthesize(text: string): AudioBuffer;
