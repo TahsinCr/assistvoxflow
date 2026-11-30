@@ -1,12 +1,18 @@
 // Supertonic 3 Engine, Preprocessing, Streaming & AssistVoxFlow Adapter
 
 #include "models/supertonic_internal.hpp"
+#include "models/text_normalizer.hpp"
 #include "nlohmann/json.hpp"
 
 // === Source: voice_controls.cpp (minimal Supertonic subset) ===
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -840,6 +846,149 @@ std::string slice_to_string(const std::vector<cp_at> & cps,
     return out.substr(l, r - l);
 }
 
+// Forward helper for adaptive dynamic single-step chunk selection (shared with split_for_streaming).
+size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
+                             size_t start,
+                             int target_this,
+                             int min_chunk,
+                             int tol_pct) {
+    const size_t total = cps.size();
+    if (start >= total) return total;
+
+    int norm_lo_rel = std::max(1, target_this - target_this * tol_pct / 100);
+    int norm_hi_rel = target_this + target_this * tol_pct / 100;
+    norm_lo_rel     = std::max(norm_lo_rel, min_chunk);
+    norm_hi_rel     = std::max(norm_hi_rel, norm_lo_rel);
+
+    int sent_lo_rel = std::max(1, target_this / 2);
+    int sent_hi_rel = target_this * 2;
+    sent_lo_rel     = std::max(sent_lo_rel, min_chunk);
+    sent_hi_rel     = std::max(sent_hi_rel, sent_lo_rel);
+
+    const size_t norm_lo = std::min(start + static_cast<size_t>(norm_lo_rel), total);
+    const size_t norm_hi = std::min(start + static_cast<size_t>(norm_hi_rel), total);
+    const size_t sent_lo = std::min(start + static_cast<size_t>(sent_lo_rel), total);
+    const size_t sent_hi = std::min(start + static_cast<size_t>(sent_hi_rel), total);
+
+    if (norm_hi <= start + 1 || total - start <= static_cast<size_t>(norm_hi_rel)) {
+        return total;
+    }
+    const size_t target_abs = std::min(start + static_cast<size_t>(target_this), total);
+    return pick_break(cps, target_abs, sent_lo, sent_hi, norm_lo, norm_hi);
+}
+
+std::filesystem::path hw_profile_cache_path() {
+#ifdef _WIN32
+    const char * base = std::getenv("LOCALAPPDATA");
+    if (!base || !base[0]) base = std::getenv("USERPROFILE");
+    if (!base || !base[0]) return {};
+    return std::filesystem::path(base) / "assistvoxflow" / "hw_profile.json";
+#else
+    const char * xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && xdg[0]) {
+        return std::filesystem::path(xdg) / "assistvoxflow" / "hw_profile.json";
+    }
+    const char * home = std::getenv("HOME");
+    if (!home || !home[0]) return {};
+    return std::filesystem::path(home) / ".cache" / "assistvoxflow" / "hw_profile.json";
+#endif
+}
+
+double load_hw_rtf_ema(const std::string & profile_key) {
+    try {
+        const auto p = hw_profile_cache_path();
+        if (p.empty() || !std::filesystem::exists(p)) return 0.0;
+        std::ifstream ifs(p);
+        if (!ifs) return 0.0;
+        nlohmann::json j = nlohmann::json::parse(ifs);
+        if (j.is_object() && j.contains(profile_key) && j[profile_key].is_object()) {
+            return j[profile_key].value("rtf_ema", 0.0);
+        }
+    } catch (...) {
+    }
+    return 0.0;
+}
+
+void save_hw_rtf_ema(const std::string & profile_key, double rtf_ema) {
+    if (rtf_ema <= 0.0) return;
+    try {
+        const auto p = hw_profile_cache_path();
+        if (p.empty()) return;
+        std::filesystem::create_directories(p.parent_path());
+        nlohmann::json j = nlohmann::json::object();
+        if (std::filesystem::exists(p)) {
+            std::ifstream ifs(p);
+            if (ifs) {
+                try {
+                    auto parsed = nlohmann::json::parse(ifs);
+                    if (parsed.is_object()) j = std::move(parsed);
+                } catch (...) {}
+            }
+        }
+        int prev_samples = 0;
+        if (j.contains(profile_key) && j[profile_key].is_object()) {
+            prev_samples = j[profile_key].value("samples", 0);
+        }
+        j[profile_key] = {
+            {"rtf_ema", rtf_ema},
+            {"samples", prev_samples + 1}
+        };
+        const auto tmp = p.string() + ".tmp";
+        {
+            std::ofstream ofs(tmp, std::ios::trunc);
+            if (!ofs) return;
+            ofs << j.dump(2) << '\n';
+        }
+        std::filesystem::rename(tmp, p);
+    } catch (...) {
+    }
+}
+
+struct ChunkAudioMaster {
+    float dc_prev_x = 0.0f;
+    float dc_prev_y = 0.0f;
+
+    void process(std::vector<float> & pcm, bool level_rms = true) {
+        if (pcm.empty()) return;
+        // 1. 1-pole DC blocker prevents inter-chunk DC offset clicks
+        for (float & s : pcm) {
+            const float x = s;
+            const float y = x - dc_prev_x + 0.995f * dc_prev_y;
+            dc_prev_x = x;
+            dc_prev_y = y;
+            s = y;
+        }
+        // 2. Gentle active-speech RMS leveling across chunks (~ -18 dBFS target = 0.125)
+        if (level_rms) {
+            double sq_sum = 0.0;
+            size_t active = 0;
+            for (float s : pcm) {
+                if (std::abs(s) > 0.01f) {
+                    sq_sum += static_cast<double>(s) * static_cast<double>(s);
+                    ++active;
+                }
+            }
+            if (active >= 512) {
+                const float cur_rms = static_cast<float>(std::sqrt(sq_sum / static_cast<double>(active)));
+                if (cur_rms > 0.02f) {
+                    const float gain = std::clamp(0.125f / cur_rms, 0.75f, 1.35f);
+                    for (float & s : pcm) s *= gain;
+                }
+            }
+        }
+        // 3. Smooth -1 dBFS soft limiter eliminates hard clipping
+        constexpr float kThr = 0.85f;
+        constexpr float kKnee = 0.13f;
+        for (float & s : pcm) {
+            const float ax = std::abs(s);
+            if (ax > kThr) {
+                const float sign = (s >= 0.0f) ? 1.0f : -1.0f;
+                s = sign * (kThr + kKnee * std::tanh((ax - kThr) / kKnee));
+            }
+        }
+    }
+};
+
 } // namespace
 
 // Sentence-end punctuation across ASCII, CJK, Devanagari, and the
@@ -909,48 +1058,7 @@ std::vector<std::string> split_for_streaming(
         const int target_this = (chunk_idx == 0 && first_eff > 0)
                                     ? first_eff
                                     : target_eff;
-
-        // Tight window — for clause/whitespace boundaries and the
-        // hard-cut fallback.  Driven by the user-supplied tolerance.
-        // Lower bound is bumped to start + min_chunk so a break can't
-        // produce a sub-minimum chunk on this iteration.
-        int norm_lo_rel = std::max(1, target_this - target_this * tol_pct / 100);
-        int norm_hi_rel = target_this + target_this * tol_pct / 100;
-        norm_lo_rel     = std::max(norm_lo_rel, min_chunk);
-        norm_hi_rel     = std::max(norm_hi_rel, norm_lo_rel);
-
-        // Wide window — sentence-end search.  Reaches back to half the
-        // effective target (so a sentence break that yields a too-small
-        // chunk is rejected by the min_chunk floor) and forward to 2×
-        // the target.  2× is empirical: catches a long-but-reasonable
-        // first sentence in multi-sentence text (~75-90 chars at
-        // target=50), but narrow enough that for a genuinely runaway
-        // sentence (>2× target with no internal periods), the chunker
-        // falls through to whitespace and produces multiple sub-
-        // sentence chunks instead of slurping the whole tail as one
-        // huge "sentence-aligned" chunk.
-        int sent_lo_rel = std::max(1, target_this / 2);
-        int sent_hi_rel = target_this * 2;
-        sent_lo_rel     = std::max(sent_lo_rel, min_chunk);
-        sent_hi_rel     = std::max(sent_hi_rel, sent_lo_rel);
-
-        const size_t norm_lo = std::min(start + (size_t) norm_lo_rel, total);
-        const size_t norm_hi = std::min(start + (size_t) norm_hi_rel, total);
-        const size_t sent_lo = std::min(start + (size_t) sent_lo_rel, total);
-        const size_t sent_hi = std::min(start + (size_t) sent_hi_rel, total);
-
-        size_t brk;
-        if (norm_hi <= start + 1 || total - start <= (size_t) norm_hi_rel) {
-            // Entire remainder fits inside this chunk's upper tolerance —
-            // take it all.  Avoids leaving a tiny sub-tolerance tail.
-            brk = total;
-        } else {
-            const size_t target_abs = std::min(start + (size_t) target_this, total);
-            brk = pick_break(cps, target_abs,
-                             sent_lo, sent_hi,
-                             norm_lo, norm_hi);
-        }
-
+        const size_t brk = pick_next_chunk_break(cps, start, target_this, min_chunk, tol_pct);
         std::string chunk = slice_to_string(cps, start, brk, text);
         if (!chunk.empty()) out.push_back(std::move(chunk));
         start = brk;
@@ -2074,7 +2182,12 @@ struct Engine::Impl {
         if (text.empty()) {
             throw std::runtime_error("Supertonic Engine: text is empty");
         }
-        SynthesisResult result = run_single_chunk(text, opts.seed);
+        std::string norm_text = assistvoxflow::text::normalize_for_tts(text, opts.language);
+        if (norm_text.empty()) norm_text = text;
+
+        SynthesisResult result = run_single_chunk(norm_text, opts.seed);
+        detail::ChunkAudioMaster master;
+        master.process(result.pcm, /*level_rms=*/false);
         // batch path resamples the whole utterance once at the end
         // (run_single_chunk returns native PCM).  0 / native == passthrough.
         const int native_sr = result.sample_rate;
@@ -2085,11 +2198,6 @@ struct Engine::Impl {
         return result;
     }
 
-    // Streaming path: chunk text via the multilingual splitter, run the
-    // full per-chunk pipeline, apply an anti-click raised-cosine fade
-    // across inter-chunk seams, invoke `on_chunk` synchronously, and
-    // accumulate the full PCM in the returned result (callback is an
-    // *addition*, not a replacement — matches Chatterbox semantics).
     SynthesisResult synthesize_streaming(const std::string & text,
                                          const StreamCallback & on_chunk,
                                          bool preserve_segment = false) {
@@ -2097,119 +2205,156 @@ struct Engine::Impl {
             throw std::runtime_error("Supertonic Engine: text is empty");
         }
 
-        std::vector<std::string> chunks = preserve_segment ? std::vector<std::string>{text} : detail::split_for_streaming(
-            text,
-            opts.stream_chunk_tokens,
-            opts.stream_first_chunk_tokens,
-            opts.stream_chunk_tolerance_pct,
-            opts.stream_min_chunk_tokens);
+        std::string proc_text = preserve_segment
+            ? text
+            : assistvoxflow::text::normalize_for_tts(text, opts.language);
+        if (proc_text.empty()) proc_text = text;
 
-        if (chunks.empty()) {
-            throw std::runtime_error("Supertonic Engine: chunker produced no chunks");
-        }
+        const std::vector<detail::cp_at> cps = preserve_segment
+            ? std::vector<detail::cp_at>{}
+            : detail::decode_with_byte_offsets(proc_text);
 
-        // Optional chunk-boundary trace for debugging the multilingual
-        // splitter.  Off by default; opt-in via env var so production
-        // synthesis isn't slowed by stderr writes.
-        if (const char * env = std::getenv("SUPERTONIC_LOG_CHUNKS"); env && env[0] == '1') {
-            for (size_t i = 0; i < chunks.size(); ++i) {
-                std::fprintf(stderr, "chunk[%zu] (%zu bytes): %s\n",
-                             i, chunks[i].size(), chunks[i].c_str());
-            }
-        }
-
-        // one utterance-spanning output resampler for the whole
-        // stream.  run_single_chunk now returns NATIVE PCM; feeding every chunk
-        // through a single OutputResampler makes the streamed (resampled) output
-        // bit-identical to resampling the assembled native utterance once, with
-        // no per-chunk seam or length drift (mirrors chatterbox::Engine).  0 /
-        // native == passthrough.
         const int native_sr = model.hparams.sample_rate;
         const int out_sr    = opts.output_sample_rate > 0
                                 ? opts.output_sample_rate : native_sr;
         OutputResampler out_resampler(native_sr, opts.output_sample_rate);
+        detail::ChunkAudioMaster master;
+
+        const std::string profile_key = backend_name() + "|" + model.hparams.ftype;
+        double rtf_ema = detail::load_hw_rtf_ema(profile_key);
+
+        const int min_chunk = std::max(1, opts.stream_min_chunk_tokens > 0 ? opts.stream_min_chunk_tokens : 30);
+        const int base_target = std::max(min_chunk, opts.stream_chunk_tokens);
+        const int first_eff = opts.stream_first_chunk_tokens > 0
+            ? std::max(min_chunk, opts.stream_first_chunk_tokens)
+            : 0;
+        const int tol_pct = std::clamp(opts.stream_chunk_tolerance_pct, 0, 100);
+        const int quality_ceiling = std::min(240, std::max(base_target * 2, 160));
+        const int weak_floor = std::max(min_chunk, std::min(base_target, 65));
 
         SynthesisResult full;
         full.duration_s  = 0.0f;
         full.sample_rate = out_sr;
 
-        const int n_chunks = (int) chunks.size();
-        for (int k = 0; k < n_chunks; ++k) {
+        std::vector<float> pending_overlap;
+        const size_t total_cps = cps.size();
+        size_t cp_pos = 0;
+        int k = 0;
+
+        auto next_adaptive_target = [&](int chunk_idx) -> int {
+            if (chunk_idx == 0 && first_eff > 0) return first_eff;
+            if (rtf_ema <= 0.0) return base_target;
+            if (rtf_ema < 0.25) {
+                const double scale = std::clamp(0.25 / std::max(0.08, rtf_ema), 1.0, 2.0);
+                return std::clamp(static_cast<int>(base_target * scale), min_chunk, quality_ceiling);
+            }
+            if (rtf_ema > 0.65) {
+                const double scale = std::clamp(0.65 / rtf_ema, 0.55, 1.0);
+                return std::clamp(static_cast<int>(base_target * scale), weak_floor, base_target);
+            }
+            return base_target;
+        };
+
+        for (;;) {
             if (cancel_flag.load(std::memory_order_acquire)) {
                 throw std::runtime_error(
-                    "Supertonic Engine: cancelled during streaming chunk "
-                    + std::to_string(k));
+                    "Supertonic Engine: cancelled during streaming chunk " + std::to_string(k));
             }
 
-            // Use opts.seed for every chunk.  Each chunk has a different
-            // predicted latent_len (driven by its own text and duration
-            // model), so the RNG produces different-length noise tensors
-            // for each chunk even with the same seed — there's no risk
-            // of identical starting noise across chunks.  An earlier
-            // version perturbed the seed per chunk (opts.seed + k) as
-            // a defensive measure, but that landed some chunks on
-            // nearby seeds where the model produces phantom phoneme
-            // artifacts ("park.K" tail).  Keeping the user's chosen
-            // seed across chunks gives consistent, controllable output.
-            //
-            // is_continuation: chunks that DON'T end on a natural
-            // sentence terminator (.?! and the CJK / Devanagari / Urdu
-            // equivalents) need preprocess to skip the auto-appended
-            // period.  Otherwise the model hears the stub as a complete
-            // sentence with falling intonation + trailing artifacts —
-            // the failure mode that originally restricted us to
-            // sentence-only chunking.  With the flag, mid-clause /
-            // mid-word chunk endings flow through with their natural
-            // (un-punctuated) tail so the model treats them as a
-            // continuation.
-            const bool is_continuation = !chunk_ends_with_sentence_term(chunks[k]);
-            if (const char * env = std::getenv("SUPERTONIC_LOG_CHUNKS");
-                env && env[0] == '1') {
-                std::fprintf(stderr, "chunk[%d] is_continuation=%d\n",
-                             k, (int) is_continuation);
+            std::string chunk_text;
+            bool is_last = false;
+            if (preserve_segment) {
+                if (k > 0) break;
+                chunk_text = proc_text;
+                is_last = true;
+            } else {
+                while (cp_pos < total_cps) {
+                    const int target_this = next_adaptive_target(k);
+                    const size_t brk = detail::pick_next_chunk_break(cps, cp_pos, target_this, min_chunk, tol_pct);
+                    chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
+                    cp_pos = brk;
+                    if (!chunk_text.empty()) break;
+                }
+                if (chunk_text.empty()) {
+                    // Flush any held overlap if trailing whitespace produced empty slice
+                    if (!pending_overlap.empty()) {
+                        std::vector<float> emit = out_resampler.process(pending_overlap);
+                        pending_overlap.clear();
+                        std::vector<float> tail = out_resampler.finish();
+                        emit.insert(emit.end(), tail.begin(), tail.end());
+                        if (on_chunk) on_chunk(emit.data(), emit.size(), k, true);
+                        full.pcm.insert(full.pcm.end(), emit.begin(), emit.end());
+                    }
+                    break;
+                }
+                // Check if only whitespace remains after cp_pos
+                size_t probe = cp_pos;
+                while (probe < total_cps &&
+                       (cps[probe].cp == ' ' || cps[probe].cp == '\t' ||
+                        cps[probe].cp == '\n' || cps[probe].cp == '\r')) {
+                    ++probe;
+                }
+                is_last = (probe >= total_cps);
             }
-            SynthesisResult chunk_res = run_single_chunk(chunks[k], opts.seed,
-                                                         is_continuation);
 
-            // Anti-click raised-cosine fade across inter-chunk seams.
-            // Without HiFT cache continuity (Supertonic runs each chunk
-            // as a fresh independent pipeline), plain concatenation can
-            // produce a faint click at the boundary.  ~10 ms is enough
-            // to hide the click without audibly attenuating speech.
-            // Applied to the start of every non-first chunk and the end
-            // of every non-last chunk.  The very-first chunk start and
-            // very-last chunk end are left untouched so the streamed
-            // output is acoustically equivalent to the batch output at
-            // those endpoints.
-            const int    sr      = chunk_res.sample_rate;
-            const size_t fade_n  = std::min<size_t>(
-                                       (size_t)(sr * 10 / 1000),
-                                       chunk_res.pcm.size() / 2);
-            const bool   is_first = (k == 0);
-            const bool   is_last  = (k == n_chunks - 1);
+            const bool ends_sent = chunk_ends_with_sentence_term(chunk_text);
+            const uint32_t last_cp = !chunk_text.empty()
+                ? static_cast<unsigned char>(chunk_text.back())
+                : 0u;
+            const bool ends_clause = !ends_sent &&
+                (last_cp == ',' || last_cp == ';' || last_cp == ':');
+            const bool is_continuation = !ends_sent;
 
-            if (!is_first && fade_n > 0) {
-                for (size_t i = 0; i < fade_n; ++i) {
-                    const float t = (float) i / (float) fade_n;
-                    const float w = 0.5f * (1.0f - std::cos((float) M_PI * t));
-                    chunk_res.pcm[i] *= w;
+            const auto t0 = std::chrono::steady_clock::now();
+            SynthesisResult chunk_res = run_single_chunk(chunk_text, opts.seed, is_continuation);
+            const double wall_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            const double audio_ms = std::max(1.0, static_cast<double>(chunk_res.duration_s) * 1000.0);
+            const double inst_rtf = wall_ms / audio_ms;
+            rtf_ema = (rtf_ema <= 0.0) ? inst_rtf : (0.65 * rtf_ema + 0.35 * inst_rtf);
+
+            master.process(chunk_res.pcm, /*level_rms=*/true);
+
+            const int sr = chunk_res.sample_rate;
+            if (!pending_overlap.empty()) {
+                const size_t ov = std::min(pending_overlap.size(), chunk_res.pcm.size());
+                for (size_t i = 0; i < ov; ++i) {
+                    const float t = static_cast<float>(i + 1) / static_cast<float>(ov + 1);
+                    const float w_in = 0.5f * (1.0f - std::cos(static_cast<float>(M_PI) * t));
+                    const float w_out = 1.0f - w_in;
+                    chunk_res.pcm[i] = pending_overlap[i] * w_out + chunk_res.pcm[i] * w_in;
+                }
+                if (pending_overlap.size() > ov) {
+                    chunk_res.pcm.insert(chunk_res.pcm.begin(),
+                                         pending_overlap.begin() + static_cast<ptrdiff_t>(ov),
+                                         pending_overlap.end());
+                }
+                pending_overlap.clear();
+            }
+
+            if (!is_last) {
+                if (ends_sent || ends_clause) {
+                    const size_t fade_n = std::min<size_t>(static_cast<size_t>(sr * 10 / 1000),
+                                                           chunk_res.pcm.size() / 2);
+                    for (size_t i = 0; i < fade_n; ++i) {
+                        const float t = static_cast<float>(i) / static_cast<float>(fade_n);
+                        const float w = 0.5f * (1.0f - std::cos(static_cast<float>(M_PI) * t));
+                        chunk_res.pcm[chunk_res.pcm.size() - 1 - i] *= w;
+                    }
+                    const size_t pause_ms = ends_sent ? 140u : 70u;
+                    chunk_res.pcm.resize(chunk_res.pcm.size() + static_cast<size_t>(sr) * pause_ms / 1000u, 0.0f);
+                } else {
+                    const size_t ov_n = std::min<size_t>(static_cast<size_t>(sr * 12 / 1000),
+                                                         chunk_res.pcm.size() / 3);
+                    if (ov_n > 0) {
+                        pending_overlap.assign(
+                            chunk_res.pcm.end() - static_cast<ptrdiff_t>(ov_n),
+                            chunk_res.pcm.end());
+                        chunk_res.pcm.resize(chunk_res.pcm.size() - ov_n);
+                    }
                 }
             }
-            if (!is_last && fade_n > 0) {
-                const size_t n = chunk_res.pcm.size();
-                for (size_t i = 0; i < fade_n; ++i) {
-                    const float t = (float) i / (float) fade_n;
-                    const float w = 0.5f * (1.0f - std::cos((float) M_PI * t));
-                    chunk_res.pcm[n - 1 - i] *= w;
-                }
-            }
 
-            // feed the faded NATIVE chunk through the utterance-
-            // spanning resampler.  process() returns only the now-stable output
-            // samples; finish() flushes the right-edge tail on the final chunk.
-            // Concatenated they equal resampling the whole native utterance once
-            // (passthrough when the output rate is 0 / native).  Fire the
-            // callback with the emitted buffer so result.pcm == concat(chunks).
             std::vector<float> emit = out_resampler.process(chunk_res.pcm);
             if (is_last) {
                 std::vector<float> tail = out_resampler.finish();
@@ -2217,9 +2362,6 @@ struct Engine::Impl {
             }
             if (on_chunk) on_chunk(emit.data(), emit.size(), k, is_last);
 
-            if (k == 0 && n_chunks > 1 && !emit.empty()) {
-                full.pcm.reserve(emit.size() * n_chunks);
-            }
             full.pcm.insert(full.pcm.end(), emit.begin(), emit.end());
             full.duration_s += chunk_res.duration_s;
             if (k == 0) full.vector_estimator_synthesis_backend = std::move(chunk_res.vector_estimator_synthesis_backend);
@@ -2229,11 +2371,17 @@ struct Engine::Impl {
             else if (full.text_encoder_synthesis_backend != chunk_res.text_encoder_synthesis_backend)
                 full.text_encoder_synthesis_backend = "mixed";
             if (k == 0) {
-                full.vocoder_synthesis_backend =
-                    std::move(chunk_res.vocoder_synthesis_backend);
+                full.vocoder_synthesis_backend = std::move(chunk_res.vocoder_synthesis_backend);
             } else if (full.vocoder_synthesis_backend != chunk_res.vocoder_synthesis_backend) {
                 full.vocoder_synthesis_backend = "mixed";
             }
+
+            ++k;
+            if (is_last) break;
+        }
+
+        if (!preserve_segment && k > 0 && rtf_ema > 0.0) {
+            detail::save_hw_rtf_ema(profile_key, rtf_ema);
         }
 
         return full;
