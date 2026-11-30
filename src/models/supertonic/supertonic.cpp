@@ -870,23 +870,13 @@ std::string slice_to_string(const std::vector<cp_at> & cps,
                             size_t start_idx,
                             size_t end_idx,
                             const std::string & source) {
-    if (start_idx >= end_idx) return {};
-    const size_t byte_start = cps[start_idx].byte_pos;
-    const size_t byte_end   = (end_idx < cps.size())
-                                ? cps[end_idx].byte_pos
-                                : source.size();
-    std::string out = source.substr(byte_start, byte_end - byte_start);
+    while (start_idx < end_idx && is_space_cp_s12(cps[start_idx].cp)) ++start_idx;
+    while (end_idx > start_idx && is_space_cp_s12(cps[end_idx - 1].cp)) --end_idx;
+    if (start_idx == end_idx) return {};
 
-    // Trim leading + trailing whitespace at the code-point level.  Done
-    // by scanning the slice — cheaper than re-decoding given the slice
-    // is typically tens of bytes.
-    size_t l = 0;
-    while (l < out.size() && (out[l] == ' ' || out[l] == '\t' ||
-                              out[l] == '\n' || out[l] == '\r')) ++l;
-    size_t r = out.size();
-    while (r > l && (out[r - 1] == ' ' || out[r - 1] == '\t' ||
-                     out[r - 1] == '\n' || out[r - 1] == '\r')) --r;
-    return out.substr(l, r - l);
+    const size_t byte_start = cps[start_idx].byte_pos;
+    const size_t byte_end = end_idx < cps.size() ? cps[end_idx].byte_pos : source.size();
+    return source.substr(byte_start, byte_end - byte_start);
 }
 
 size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
@@ -2463,11 +2453,7 @@ struct Engine::Impl {
             }
             // Check if only whitespace remains after cp_pos
             size_t probe = cp_pos;
-            while (probe < total_cps &&
-                   (cps[probe].cp == ' ' || cps[probe].cp == '\t' ||
-                    cps[probe].cp == '\n' || cps[probe].cp == '\r')) {
-                ++probe;
-            }
+            while (probe < total_cps && detail::is_space_cp_s12(cps[probe].cp)) ++probe;
             const bool is_last = probe >= total_cps;
             const uint32_t last_cp = chunk_terminal_punctuation(chunk_text);
             const bool ends_sent = detail::is_sentence_end_cp(last_cp);
