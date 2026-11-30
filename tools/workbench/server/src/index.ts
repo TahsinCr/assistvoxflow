@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import multer from 'multer';
 import { WebSocket, WebSocketServer } from 'ws';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import { getSystemStats } from './telemetry.js';
 import { encodeWavInt16, float32ToPcm16Bytes, pcm16BytesToFloat32, withTempAudioFile } from './wav.js';
@@ -278,42 +281,55 @@ function resolveDownloadUrl(m: any): string | null {
   return url;
 }
 
-async function downloadFile(url: string, destPath: string, filename: string): Promise<void> {
+async function downloadFile(url: string, destPath: string, filename: string, sha256?: string): Promise<void> {
   downloadStates.set(filename, { status: 'downloading', pct: 0, error: null });
-  const tmpPath = `${destPath}.part`;
+  let tempDir: string | undefined;
   try {
     const res = await fetch(url, { redirect: 'follow' });
-    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-    const total = Number(res.headers.get('content-length') || 0);
-    let received = 0;
-    const out = fs.createWriteStream(tmpPath);
-    const reader = res.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      out.write(Buffer.from(value));
-      received += value.byteLength;
-      if (total > 0) {
-        downloadStates.set(filename, {
-          status: 'downloading',
-          pct: Math.min(99, Math.round((received / total) * 100)),
-          error: null,
-        });
-      }
+    if (!res.ok || !res.body) {
+      await res.body?.cancel();
+      throw new Error(`HTTP ${res.status}`);
     }
-    await new Promise<void>((resolve, reject) => {
-      out.end(() => resolve());
-      out.on('error', reject);
-    });
-    fs.renameSync(tmpPath, destPath);
+    tempDir = await fs.promises.mkdtemp(path.join(path.dirname(destPath), '.download-'));
+    const tmpPath = path.join(tempDir, 'model');
+    const total = Number(res.headers.get('content-length') || 0);
+    const hash = sha256 ? createHash('sha256') : null;
+    let received = 0;
+    // Node's fetch implements the same stream interface as node:stream/web.
+    const body = res.body as unknown as Parameters<typeof Readable.fromWeb>[0];
+    await pipeline(
+      Readable.fromWeb(body),
+      async function* (source: AsyncIterable<Buffer>) {
+        for await (const chunk of source) {
+          hash?.update(chunk);
+          received += chunk.byteLength;
+          if (total > 0) {
+            downloadStates.set(filename, {
+              status: 'downloading',
+              pct: Math.min(99, Math.round((received / total) * 100)),
+              error: null,
+            });
+          }
+          yield chunk;
+        }
+      },
+      fs.createWriteStream(tmpPath),
+    );
+    if (hash && hash.digest('hex') !== sha256?.toLowerCase()) {
+      throw new Error(`SHA-256 mismatch for ${filename}`);
+    }
+    await fs.promises.rename(tmpPath, destPath);
     downloadStates.set(filename, { status: 'done', pct: 100, error: null });
   } catch (err: any) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore
-    }
     downloadStates.set(filename, { status: 'error', pct: 0, error: err?.message || String(err) });
+  } finally {
+    if (tempDir) {
+      try {
+        await fs.promises.rm(tempDir, { recursive: true, force: true });
+      } catch (err) {
+        console.warn('[workbench] Failed to clean download directory:', err);
+      }
+    }
   }
 }
 
@@ -463,7 +479,7 @@ app.post('/api/models/download', (req: Request, res: Response) => {
     res.json({ status: 'already_downloading', filename });
     return;
   }
-  void downloadFile(url, dest, filename);
+  void downloadFile(url, dest, filename, entry.sha256);
   res.json({ status: 'started', filename });
 });
 
