@@ -611,12 +611,22 @@ app.post('/api/models/download', (req: Request, res: Response) => {
 
 app.post('/api/models/delete', async (req: Request, res: Response) => {
   const filename = String(req.body?.filename || '').trim();
-  const p = path.join(MODELS_DIR, filename);
-  if (!filename || !fs.existsSync(p)) {
-    res.status(404).json({ detail: `Model not found on disk: ${filename}` });
+  if (!filename || filename === '.' || filename === '..' ||
+      filename !== path.posix.basename(filename) || filename !== path.win32.basename(filename)) {
+    res.status(400).json({ detail: 'Expected a local model filename' });
     return;
   }
-  fs.unlinkSync(p);
+  const p = path.join(MODELS_DIR, filename);
+  try {
+    await fs.promises.unlink(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      res.status(404).json({ detail: `Model not found on disk: ${filename}` });
+    } else {
+      res.status(400).json({ detail: (err as Error).message });
+    }
+    return;
+  }
   downloadStates.delete(filename);
   res.json({ deleted: filename });
 });
@@ -624,7 +634,7 @@ app.post('/api/models/delete', async (req: Request, res: Response) => {
 app.post('/api/tts', async (req: Request, res: Response) => {
   try {
     const r = await callWorker('tts_synthesize', req.body || {});
-    const wavBuf = encodeWavInt16(new Float32Array(r.samples), r.sample_rate, 1);
+    const wavBuf = encodeWavInt16(r.samples, r.sample_rate, 1);
     res.json({
       active_backend: r.active_backend,
       used_preloaded: r.used_preloaded,
