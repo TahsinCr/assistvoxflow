@@ -2087,8 +2087,83 @@ struct Engine::Impl {
     // `is_continuation` is true the preprocess skips the auto-appended
     // terminal period — used by streaming for mid-utterance chunks so
     // the model isn't told "this is a complete sentence" when it isn't.
+    struct ChunkTimingFeatures {
+        size_t n_letters = 0;
+        size_t n_int_sent = 0;
+        size_t n_int_clause = 0;
+    };
+
+    static ChunkTimingFeatures analyze_chunk_timing(const std::string & text) {
+        ChunkTimingFeatures f{};
+        // Trim trailing whitespace/punctuation to distinguish internal vs terminal punctuation.
+        size_t end = text.size();
+        while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+                           text[end - 1] == '\n' || text[end - 1] == '\r')) {
+            --end;
+        }
+        size_t punct_end = end;
+        while (punct_end > 0) {
+            const char c = text[punct_end - 1];
+            if (c == '.' || c == '!' || c == '?' || c == ',' || c == ';' || c == ':' ||
+                c == '"' || c == '\'' || c == ')' || c == ']') {
+                --punct_end;
+            } else {
+                break;
+            }
+        }
+        const auto cps = detail::decode_with_byte_offsets(text);
+        for (size_t i = 0; i < cps.size(); ++i) {
+            const uint32_t cp = cps[i].cp;
+            const bool is_ascii_alnum =
+                (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+            const bool is_non_ascii_letter = (cp >= 0x00C0 && cp != 0x00D7 && cp != 0x00F7 &&
+                                              !(cp >= 0x2000 && cp <= 0x206F) &&
+                                              !(cp >= 0x3000 && cp <= 0x303F));
+            if (is_ascii_alnum || is_non_ascii_letter) {
+                ++f.n_letters;
+                continue;
+            }
+            if (cps[i].byte_pos < punct_end) {
+                if (detail::is_sentence_end_cp(cp)) {
+                    // Ignore decimal dots between digits (e.g. 3.14)
+                    const bool prev_d = (i > 0 && cps[i - 1].cp >= '0' && cps[i - 1].cp <= '9');
+                    const bool next_d = (i + 1 < cps.size() && cps[i + 1].cp >= '0' && cps[i + 1].cp <= '9');
+                    if (!(prev_d && next_d)) ++f.n_int_sent;
+                } else if (cp == ',' || cp == ';' || cp == ':') {
+                    const bool prev_d = (i > 0 && cps[i - 1].cp >= '0' && cps[i - 1].cp <= '9');
+                    const bool next_d = (i + 1 < cps.size() && cps[i + 1].cp >= '0' && cps[i + 1].cp <= '9');
+                    if (!(prev_d && next_d)) ++f.n_int_clause;
+                }
+            }
+        }
+        return f;
+    }
+
+    float predict_chunk_pure_spl(const std::string & text,
+                                 const float * style_dp,
+                                 bool is_continuation) const {
+        const auto f = analyze_chunk_timing(text);
+        if (f.n_letters < 10u || !style_dp) return 0.0f;
+        std::vector<int32_t> ids_i32;
+        std::string norm, err;
+        if (!supertonic_text_to_ids(model, text, opts.language, ids_i32, &norm, &err, is_continuation)) {
+            return 0.0f;
+        }
+        std::vector<int64_t> ids(ids_i32.begin(), ids_i32.end());
+        float dur_raw = 0.0f;
+        if (!supertonic_duration_forward_ggml(model, ids.data(), static_cast<int>(ids.size()),
+                                              style_dp, dur_raw, &err)) {
+            return 0.0f;
+        }
+        const float fixed_sil_s = 1.05f + 0.36f * static_cast<float>(f.n_int_sent) +
+                                  0.15f * static_cast<float>(f.n_int_clause);
+        const float speech_s = std::max(0.25f, dur_raw - fixed_sil_s);
+        return std::clamp(speech_s / static_cast<float>(f.n_letters), 0.030f, 0.120f);
+    }
+
     SynthesisResult run_single_chunk(const std::string & text, int seed,
-                                     bool is_continuation = false) {
+                                     bool is_continuation = false,
+                                     float ref_spl = 0.0f) {
         detail::SupertonicSynthSlotLock synth_slot_lock;
         const int   steps = opts.steps > 0 ? opts.steps : model.hparams.default_steps;
         const float speed =
@@ -2146,19 +2221,20 @@ struct Engine::Impl {
                                               style_dp, duration_raw, &error)) {
             throw std::runtime_error("Supertonic Engine: duration failed: " + error);
         }
-        // Very short streaming stubs (< 55 non-space chars) are slightly compressed by
-        // Supertonic's duration predictor; apply a mild, deterministic one-way cushion
-        // without any cross-chunk feedback loop that could oscillate on punctuation density.
-        if (is_continuation) {
-            size_t n_chars = 0;
-            for (unsigned char c : text) {
-                if ((c & 0xC0u) != 0x80u && c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-                    ++n_chars;
-                }
-            }
-            if (n_chars >= 6u && n_chars < 55u) {
-                const float cushion = 1.0f + 0.10f * (1.0f - static_cast<float>(n_chars) / 55.0f);
-                duration_raw *= cushion;
+        // Stabilize pure speaking rate across all chunks using the utterance's precomputed
+        // median seconds-per-letter (`ref_spl`). Subtracting vocoder silence + internal
+        // punctuation pauses prevents punctuation density from distorting speech speed.
+        if (ref_spl > 0.0f) {
+            const auto f = analyze_chunk_timing(text);
+            if (f.n_letters >= 6u) {
+                const float fixed_sil_s = 1.05f + 0.36f * static_cast<float>(f.n_int_sent) +
+                                          0.15f * static_cast<float>(f.n_int_clause);
+                const float pred_speech_s = std::max(0.25f, duration_raw - fixed_sil_s);
+                const float pred_spl = pred_speech_s / static_cast<float>(f.n_letters);
+                // Pull 85% toward utterance median rate, keeping 15% natural micro-variation
+                const float target_spl = 0.15f * pred_spl + 0.85f * ref_spl;
+                const float ratio = std::clamp(target_spl / std::max(0.02f, pred_spl), 0.78f, 1.28f);
+                duration_raw = fixed_sil_s + pred_speech_s * ratio;
             }
         }
         const float duration_s  = duration_raw / speed;
@@ -2362,16 +2438,64 @@ struct Engine::Impl {
         auto next_adaptive_target = [&](int chunk_idx) -> int {
             if (chunk_idx == 0 && first_eff > 0) return first_eff;
             if (!opts.stream_adaptive || rtf_ema <= 0.0) return base_target;
+            // Keep adaptive chunks within Supertonic's optimal single-sentence alignment
+            // window (<= 160 chars) so intra-chunk speaking speed stays uniform.
+            const int adaptive_cap = std::min(effective_ceiling, 160);
             if (rtf_ema < 0.25) {
                 const double scale = std::clamp(0.25 / std::max(0.08, rtf_ema), 1.0, 2.0);
-                return static_cast<int>(std::min(base_target * scale, static_cast<double>(effective_ceiling)));
+                return static_cast<int>(std::min(base_target * scale, static_cast<double>(adaptive_cap)));
             }
             if (rtf_ema > 0.65) {
                 const double scale = std::clamp(0.65 / rtf_ema, 0.55, 1.0);
                 return std::clamp(static_cast<int>(base_target * scale), weak_floor, base_target);
             }
-            return base_target;
+            return std::min(base_target, adaptive_cap);
         };
+
+        const int chunk_ceiling = opts.stream_adaptive
+            ? std::min(effective_ceiling, 170)
+            : effective_ceiling;
+
+        // Precompute utterance-level median pure speaking rate (ref_spl) from up to
+        // 4 preview chunks (~2-4 ms total) so chunk 0..N all lock to the exact same
+        // voice/language tempo with zero cross-chunk feedback oscillation.
+        float utterance_ref_spl = 0.0f;
+        if (!preserve_segment && total_cps > 0) {
+            const float * dp_ptr = nullptr;
+            if (use_external_voice) {
+                dp_ptr = ext_style_dp.data();
+            } else {
+                const std::string v = opts.voice.empty() ? model.hparams.default_voice : opts.voice;
+                auto vit = model.voices.find(v);
+                if (vit != model.voices.end()) {
+                    dp_ptr = voices_host.get_or_load(v, vit->second.ttl, vit->second.dp).dp.data();
+                }
+            }
+            if (dp_ptr) {
+                std::vector<float> sample_spls;
+                size_t p_pos = 0;
+                for (int pk = 0; pk < 5 && p_pos < total_cps; ++pk) {
+                    const int tgt = next_adaptive_target(pk);
+                    const size_t brk = detail::pick_next_chunk_break(
+                        cps, p_pos, tgt, min_chunk, tol_pct, chunk_ceiling, pk == 0);
+                    const std::string slice = detail::slice_to_string(cps, p_pos, brk, proc_text);
+                    p_pos = brk;
+                    if (slice.empty()) continue;
+                    // Prefer medium/full chunks when available; still collect chunk 0 if text is short
+                    const float spl = predict_chunk_pure_spl(
+                        slice, dp_ptr, !chunk_ends_with_sentence_term(slice));
+                    if (spl > 0.0f) sample_spls.push_back(spl);
+                }
+                if (sample_spls.size() >= 2) {
+                    // Drop chunk 0 from the median reference when multiple full chunks exist
+                    if (sample_spls.size() >= 3) {
+                        sample_spls.erase(sample_spls.begin());
+                    }
+                    std::sort(sample_spls.begin(), sample_spls.end());
+                    utterance_ref_spl = sample_spls[sample_spls.size() / 2];
+                }
+            }
+        }
 
         for (;;) {
             if (cancel_flag.load(std::memory_order_acquire)) {
@@ -2389,7 +2513,7 @@ struct Engine::Impl {
                 while (cp_pos < total_cps) {
                     const int target_this = next_adaptive_target(k);
                     const size_t brk = detail::pick_next_chunk_break(
-                        cps, cp_pos, target_this, min_chunk, tol_pct, effective_ceiling, k == 0);
+                        cps, cp_pos, target_this, min_chunk, tol_pct, chunk_ceiling, k == 0);
                     chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
                     cp_pos = brk;
                     if (!chunk_text.empty()) break;
@@ -2431,7 +2555,8 @@ struct Engine::Impl {
 
             const auto t0 = std::chrono::steady_clock::now();
             SynthesisResult chunk_res = run_single_chunk(
-                chunk_text, opts.seed, is_continuation);
+                chunk_text, opts.seed, is_continuation,
+                preserve_segment ? 0.0f : utterance_ref_spl);
             const double wall_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
             const double audio_ms = std::max(1.0, static_cast<double>(chunk_res.duration_s) * 1000.0);
