@@ -236,7 +236,10 @@ export class VoiceSession {
   stop(): void;
   pushCapturePcm(samples16k: Float32Array): void;
   speak(text: string): void;
+  speakAsync(text: string): Promise<void>;
   interrupt(): void;
+  listen(): AsyncIterableIterator<SttResult>;
+  [Symbol.asyncIterator](): AsyncIterableIterator<SttResult>;
   readonly closed: boolean;
   close(): void;
   [Symbol.dispose](): void;

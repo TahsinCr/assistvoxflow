@@ -18,8 +18,29 @@ const DENOISE_MODE_MAP = Object.freeze({
 });
 
 export class VoiceSession extends NativeHandle {
-  constructor(handle) {
+  constructor(handle, onPushUtterance = null) {
     super(handle, native.sessionClose);
+    this._asyncItems = [];
+    this._asyncWaiters = [];
+    this._stopped = false;
+    this._onPushUtterance = onPushUtterance;
+  }
+
+  _enqueueUtterance(utt) {
+    if (this._asyncWaiters.length > 0) {
+      const resolve = this._asyncWaiters.shift();
+      resolve({ value: utt, done: false });
+    } else {
+      this._asyncItems.push(utt);
+    }
+  }
+
+  _finishIterators() {
+    this._stopped = true;
+    while (this._asyncWaiters.length > 0) {
+      const resolve = this._asyncWaiters.shift();
+      resolve({ value: undefined, done: true });
+    }
   }
 
   static async create({
@@ -73,7 +94,13 @@ export class VoiceSession extends NativeHandle {
 
     const effHpf = highPassFilter === null || highPassFilter === undefined ? (aec3 || agc2) : Boolean(highPassFilter);
 
-    return new VoiceSession(
+    let sessionRef = null;
+    const wrappedOnUtterance = (utt) => {
+      if (sessionRef) sessionRef._enqueueUtterance(utt);
+      if (onUtterance) onUtterance(utt);
+    };
+
+    sessionRef = new VoiceSession(
       native.sessionCreate({
         sttModelPath,
         ttsModelPath,
@@ -103,16 +130,35 @@ export class VoiceSession extends NativeHandle {
         preRollMs,
         maxUtteranceMs,
         onSpeechState,
-        onUtterance,
+        onUtterance: wrappedOnUtterance,
         onPartial,
         onVadProb,
       }),
     );
+    return sessionRef;
   }
 
-  start() { native.sessionStart(this._h); }
-  stop() { native.sessionStop(this._h); }
+  start() { this._stopped = false; native.sessionStart(this._h); }
+  stop() { native.sessionStop(this._h); this._finishIterators(); }
+  close() { this._finishIterators(); super.close(); }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
+  async speakAsync(text) { return Promise.resolve().then(() => this.speak(text)); }
   interrupt() { native.sessionInterrupt(this._h); }
+
+  async *listen() {
+    while (!this._stopped || this._asyncItems.length > 0) {
+      if (this._asyncItems.length > 0) {
+        yield this._asyncItems.shift();
+      } else {
+        const res = await new Promise((resolve) => this._asyncWaiters.push(resolve));
+        if (res.done) break;
+        yield res.value;
+      }
+    }
+  }
+
+  [Symbol.asyncIterator]() {
+    return this.listen();
+  }
 }

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import queue
-from collections.abc import Callable, Iterator, Sequence
+import threading
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 
 from ._marshal import (
@@ -140,6 +142,8 @@ class VoiceSession(NativeHandle):
             configure(cfg)
 
         self._utterances: queue.Queue[SttResult | None] = queue.Queue()
+        self._async_lock = threading.Lock()
+        self._async_queues: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[SttResult | None]]] = []
         self._speech_cb: Callable[[bool], None] | None = None
         self._partial_cb: Callable[[str, bool], None] | None = None
         self._utterance_cb: Callable[[SttResult], None] | None = None
@@ -163,6 +167,10 @@ class VoiceSession(NativeHandle):
                     segments=segs,
                 )
                 self._utterances.put(res)
+                with self._async_lock:
+                    for loop, aq in self._async_queues:
+                        if not loop.is_closed():
+                            loop.call_soon_threadsafe(aq.put_nowait, res)
                 if self._utterance_cb:
                     self._utterance_cb(res)
 
@@ -227,6 +235,10 @@ class VoiceSession(NativeHandle):
         if not self.closed:
             check(self._lib.avf_session_stop(self._handle))
             self._utterances.put(None)
+            with self._async_lock:
+                for loop, aq in self._async_queues:
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(aq.put_nowait, None)
 
     @property
     def is_running(self) -> bool:
@@ -256,3 +268,43 @@ class VoiceSession(NativeHandle):
             yield item
 
     __iter__ = listen
+
+    async def __aenter__(self) -> VoiceSession:
+        await self.astart()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.astop()
+        await asyncio.to_thread(self.close)
+
+    async def astart(self) -> None:
+        await asyncio.to_thread(self.start)
+
+    async def astop(self) -> None:
+        await asyncio.to_thread(self.stop)
+
+    async def aspeak(self, text: str) -> None:
+        await asyncio.to_thread(self.speak, text)
+
+    async def apush_capture_pcm(self, samples_16k: Sequence[float] | object) -> None:
+        await asyncio.to_thread(self.push_capture_pcm, samples_16k)
+
+    async def alisten(self) -> AsyncIterator[SttResult]:
+        """Async generator yielding finalized utterances without blocking the event loop."""
+        loop = asyncio.get_running_loop()
+        aq: asyncio.Queue[SttResult | None] = asyncio.Queue()
+        sub = (loop, aq)
+        with self._async_lock:
+            self._async_queues.append(sub)
+        try:
+            while self.is_running or not aq.empty():
+                item = await aq.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            with self._async_lock:
+                if sub in self._async_queues:
+                    self._async_queues.remove(sub)
+
+    __aiter__ = alisten
