@@ -46,7 +46,7 @@ avf_audio_proc_config_t avf_audio_proc_config_default(void) {
     cfg.stream_delay_ms = 0;
     cfg.agc2_fixed_gain_db = 0.0f;
     cfg.agc2_headroom_db = 6.0f;
-    cfg.agc2_max_gain_db = 30.0f;
+    cfg.agc2_max_gain_db = 18.0f;
     cfg.agc2_initial_gain_db = 8.0f;
     return cfg;
 }

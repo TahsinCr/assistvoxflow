@@ -1,4 +1,6 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "audio/audio_internal.hpp"
+#include "audio/polyphase_sinc.hpp"
 #include "core/error.hpp"
 
 #include <atomic>
@@ -70,6 +72,8 @@ inline void avf_rb_drain_consumer(ma_pcm_rb * rb) {
 
 struct avf_resampler {
     ma_data_converter converter{};
+    bool use_polyphase_sinc = false;
+    assistvoxflow::audio::PolyphaseSincResampler sinc;
     int32_t in_channels = 1;
     int32_t out_channels = 1;
 };
@@ -88,11 +92,15 @@ struct avf_audio_stream {
 
     ma_pcm_rb capture_rb{};
     ma_pcm_rb playback_rb{};
+    ma_pcm_rb render_tap_rb{};
     bool capture_rb_init = false;
     bool playback_rb_init = false;
+    bool render_tap_rb_init = false;
 
     bool has_duplex_cap_converter = false;
+    bool use_duplex_cap_sinc = false;
     ma_data_converter duplex_cap_converter{};
+    assistvoxflow::audio::PolyphaseSincResampler duplex_cap_sinc;
     std::vector<float> duplex_cap_scratch;
 
     avf_audio_capture_callback_t on_capture = nullptr;
@@ -113,7 +121,13 @@ static void avf_audio_data_callback(ma_device * pDevice,
         const float * cap_ptr = static_cast<const float *>(pInput);
         size_t cap_frames = frameCount;
 
-        if (stream->has_duplex_cap_converter) {
+        if (stream->use_duplex_cap_sinc) {
+            const size_t cap = stream->duplex_cap_scratch.size() /
+                               static_cast<size_t>(stream->capture_channels);
+            cap_frames = stream->duplex_cap_sinc.process(cap_ptr, frameCount,
+                                                         stream->duplex_cap_scratch.data(), cap);
+            cap_ptr = cap_frames > 0 ? stream->duplex_cap_scratch.data() : cap_ptr;
+        } else if (stream->has_duplex_cap_converter) {
             ma_uint64 in_f = frameCount;
             ma_uint64 out_f = stream->duplex_cap_scratch.size() /
                               static_cast<size_t>(stream->capture_channels);
@@ -169,6 +183,12 @@ static void avf_audio_data_callback(ma_device * pDevice,
                         static_cast<size_t>(frameCount) *
                             static_cast<size_t>(stream->playback_channels) * sizeof(float));
         }
+        if (stream->render_tap_rb_init && frameCount > 0) {
+            avf_rb_write_f32(&stream->render_tap_rb,
+                             out_ptr,
+                             frameCount,
+                             static_cast<ma_uint32>(stream->playback_channels));
+        }
     }
 }
 
@@ -203,19 +223,27 @@ avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
     r->in_channels = config->in_channels;
     r->out_channels = config->out_channels;
 
-    ma_data_converter_config dc_cfg = ma_data_converter_config_init(
-        ma_format_f32,
-        ma_format_f32,
-        static_cast<ma_uint32>(config->in_channels),
-        static_cast<ma_uint32>(config->out_channels),
-        static_cast<ma_uint32>(config->in_sample_rate),
-        static_cast<ma_uint32>(config->out_sample_rate));
-    dc_cfg.resampling.algorithm = ma_resample_algorithm_linear;
-    dc_cfg.resampling.linear.lpfOrder = (config->quality == AVF_RESAMPLE_SINC) ? 8 : 2;
+    if (config->quality == AVF_RESAMPLE_SINC && config->in_channels == config->out_channels) {
+        if (!r->sinc.init(config->in_sample_rate, config->out_sample_rate, config->in_channels)) {
+            delete r;
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize polyphase sinc resampler");
+        }
+        r->use_polyphase_sinc = true;
+    } else {
+        ma_data_converter_config dc_cfg = ma_data_converter_config_init(
+            ma_format_f32,
+            ma_format_f32,
+            static_cast<ma_uint32>(config->in_channels),
+            static_cast<ma_uint32>(config->out_channels),
+            static_cast<ma_uint32>(config->in_sample_rate),
+            static_cast<ma_uint32>(config->out_sample_rate));
+        dc_cfg.resampling.algorithm = ma_resample_algorithm_linear;
+        dc_cfg.resampling.linear.lpfOrder = (config->quality == AVF_RESAMPLE_SINC) ? 8 : 2;
 
-    if (ma_data_converter_init(&dc_cfg, nullptr, &r->converter) != MA_SUCCESS) {
-        delete r;
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio data converter");
+        if (ma_data_converter_init(&dc_cfg, nullptr, &r->converter) != MA_SUCCESS) {
+            delete r;
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio data converter");
+        }
     }
 
     *out_resampler = r;
@@ -224,13 +252,19 @@ avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
 
 void avf_resampler_free(avf_resampler_t * resampler) {
     if (!resampler) return;
-    ma_data_converter_uninit(&resampler->converter, nullptr);
+    if (!resampler->use_polyphase_sinc) {
+        ma_data_converter_uninit(&resampler->converter, nullptr);
+    }
     delete resampler;
 }
 
 void avf_resampler_reset(avf_resampler_t * resampler) {
     if (!resampler) return;
-    ma_data_converter_reset(&resampler->converter);
+    if (resampler->use_polyphase_sinc) {
+        resampler->sinc.reset();
+    } else {
+        ma_data_converter_reset(&resampler->converter);
+    }
 }
 
 avf_status_t avf_resampler_process(avf_resampler_t * resampler,
@@ -243,6 +277,11 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_resampler_process");
     }
     assistvoxflow::core::clear_last_error();
+
+    if (resampler->use_polyphase_sinc) {
+        *out_frames_written = resampler->sinc.process(in_f32, in_frames, out_f32, out_frames_capacity);
+        return AVF_OK;
+    }
 
     ma_uint64 in_f = static_cast<ma_uint64>(in_frames);
     ma_uint64 out_f = static_cast<ma_uint64>(out_frames_capacity);
@@ -314,7 +353,7 @@ avf_status_t avf_audio_load_file(const char * path,
     ma_decoder_config dec_cfg = ma_decoder_config_init(
         ma_format_f32,
         static_cast<ma_uint32>(target_channels),
-        static_cast<ma_uint32>(target_sample_rate));
+        0);
 
     ma_decoder decoder{};
     if (ma_decoder_init_file(path, &dec_cfg, &decoder) != MA_SUCCESS) {
@@ -322,7 +361,7 @@ avf_status_t avf_audio_load_file(const char * path,
     }
 
     const ma_uint32 ch = decoder.outputChannels;
-    const ma_uint32 sr = decoder.outputSampleRate;
+    ma_uint32 sr = decoder.outputSampleRate;
 
     std::vector<float> pcm;
     constexpr ma_uint64 kChunkFrames = 4096;
@@ -339,6 +378,19 @@ avf_status_t avf_audio_load_file(const char * path,
 
     if (pcm.empty()) {
         return AVF_OK;
+    }
+
+    if (target_sample_rate > 0 && static_cast<int32_t>(sr) != target_sample_rate && sr > 0 && ch > 0) {
+        assistvoxflow::audio::PolyphaseSincResampler sinc;
+        if (sinc.init(static_cast<int32_t>(sr), target_sample_rate, static_cast<int32_t>(ch))) {
+            const size_t in_frames = pcm.size() / ch;
+            const size_t out_cap = (in_frames * static_cast<size_t>(target_sample_rate)) / sr + 64;
+            std::vector<float> resampled(out_cap * ch);
+            const size_t out_frames = sinc.process(pcm.data(), in_frames, resampled.data(), out_cap);
+            resampled.resize(out_frames * ch);
+            pcm = std::move(resampled);
+            sr = static_cast<ma_uint32>(target_sample_rate);
+        }
     }
 
     auto * buf = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
@@ -400,7 +452,7 @@ avf_audio_stream_config_t avf_audio_stream_config_default(void) {
     cfg.playback_channels = 1;
     cfg.period_size_ms = 10;
     cfg.ring_buffer_ms = 500;
-    cfg.resample_quality = AVF_RESAMPLE_LINEAR;
+    cfg.resample_quality = AVF_RESAMPLE_SINC;
     cfg.on_capture = nullptr;
     cfg.user_data = nullptr;
     return cfg;
@@ -500,19 +552,29 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         }
         if (config->mode == AVF_AUDIO_DUPLEX &&
             stream->playback_sample_rate != stream->capture_sample_rate) {
-            ma_data_converter_config dc_cfg = ma_data_converter_config_init(
-                ma_format_f32,
-                ma_format_f32,
-                static_cast<ma_uint32>(stream->capture_channels),
-                static_cast<ma_uint32>(stream->capture_channels),
-                static_cast<ma_uint32>(stream->playback_sample_rate),
-                static_cast<ma_uint32>(stream->capture_sample_rate));
-            dc_cfg.resampling.algorithm = dev_cfg.resampling.algorithm;
-            if (ma_data_converter_init(&dc_cfg, nullptr, &stream->duplex_cap_converter) != MA_SUCCESS) {
-                avf_audio_stream_free(stream);
-                return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init duplex capture resampler");
+            if (config->resample_quality == AVF_RESAMPLE_SINC) {
+                if (!stream->duplex_cap_sinc.init(stream->playback_sample_rate,
+                                                  stream->capture_sample_rate,
+                                                  stream->capture_channels)) {
+                    avf_audio_stream_free(stream);
+                    return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init duplex capture sinc resampler");
+                }
+                stream->use_duplex_cap_sinc = true;
+            } else {
+                ma_data_converter_config dc_cfg = ma_data_converter_config_init(
+                    ma_format_f32,
+                    ma_format_f32,
+                    static_cast<ma_uint32>(stream->capture_channels),
+                    static_cast<ma_uint32>(stream->capture_channels),
+                    static_cast<ma_uint32>(stream->playback_sample_rate),
+                    static_cast<ma_uint32>(stream->capture_sample_rate));
+                dc_cfg.resampling.algorithm = dev_cfg.resampling.algorithm;
+                if (ma_data_converter_init(&dc_cfg, nullptr, &stream->duplex_cap_converter) != MA_SUCCESS) {
+                    avf_audio_stream_free(stream);
+                    return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init duplex capture resampler");
+                }
+                stream->has_duplex_cap_converter = true;
             }
-            stream->has_duplex_cap_converter = true;
             // Pre-allocate scratch for up to 200ms capture callback bursts (zero RT allocs).
             const size_t scratch_frames = static_cast<size_t>(stream->capture_sample_rate) / 5 + 256;
             stream->duplex_cap_scratch.resize(scratch_frames * static_cast<size_t>(stream->capture_channels));
@@ -540,6 +602,12 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init playback ring buffer");
         }
         stream->playback_rb_init = true;
+        if (ma_pcm_rb_init(ma_format_f32,
+                           static_cast<ma_uint32>(stream->playback_channels),
+                           pb_rb_frames > 0 ? pb_rb_frames : 4800,
+                           nullptr, nullptr, &stream->render_tap_rb) == MA_SUCCESS) {
+            stream->render_tap_rb_init = true;
+        }
     }
 
     if (ma_device_init(&stream->context, &dev_cfg, &stream->device) != MA_SUCCESS) {
@@ -569,6 +637,9 @@ void avf_audio_stream_free(avf_audio_stream_t * stream) {
     }
     if (stream->playback_rb_init) {
         ma_pcm_rb_uninit(&stream->playback_rb);
+    }
+    if (stream->render_tap_rb_init) {
+        ma_pcm_rb_uninit(&stream->render_tap_rb);
     }
     if (stream->context_init) {
         ma_context_uninit(&stream->context);
@@ -679,7 +750,31 @@ void avf_audio_stream_clear_playback(avf_audio_stream_t * stream) {
 
 } // extern "C"
 
+namespace assistvoxflow::audio {
+
+size_t read_stream_render_tap(avf_audio_stream_t * stream,
+                              float * out_f32,
+                              size_t max_frames) {
+    if (!stream || !stream->render_tap_rb_init || !out_f32 || max_frames == 0) {
+        return 0;
+    }
+    return avf_rb_read_f32(&stream->render_tap_rb,
+                           out_f32,
+                           max_frames,
+                           static_cast<ma_uint32>(stream->playback_channels));
+}
+
+} // namespace assistvoxflow::audio
+
 #else // !AVF_HAS_AUDIO_IO
+
+namespace assistvoxflow::audio {
+
+size_t read_stream_render_tap(avf_audio_stream_t *, float *, size_t) {
+    return 0;
+}
+
+} // namespace assistvoxflow::audio
 
 extern "C" {
 
