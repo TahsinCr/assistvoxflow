@@ -286,6 +286,8 @@ def requantize_from_gguf(src_path: Path, out_path: Path, ftype: str, validate: b
             fh.seek(data_start + rec["offset"])
             raw_in = fh.read(rec["nbytes"])
             name = rec["name"]
+            if len(raw_in) != rec["nbytes"]:
+                raise ValueError(f"Truncated GGUF tensor: {name}")
             ne = rec["ne"]
             # GGML ne is [innermost, ..., outermost]; NumPy shape is reversed.
             np_shape = tuple(reversed(ne))
