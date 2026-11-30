@@ -65,6 +65,36 @@ int main() {
     double resample_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     AVF_CHECK(out_written >= 15900 && out_written <= 16100);
     std::printf("Resampler 48k->16k (1.0s SINC): %zu frames in %.3f ms\n", out_written, resample_ms);
+
+    // 3b. Anti-aliasing & passband check: 440 Hz passband + 14 kHz stopband -> 16 kHz (alias at 2 kHz must be suppressed >40 dB)
+    avf_resampler_reset(resampler);
+    std::vector<float> alias_in(kInFrames);
+    for (size_t i = 0; i < kInFrames; ++i) {
+        const float t = static_cast<float>(i) / 48000.0f;
+        alias_in[i] = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * t) +
+                      0.5f * std::sin(2.0f * 3.14159265f * 14000.0f * t);
+    }
+    size_t alias_written = 0;
+    AVF_CHECK(avf_resampler_process(resampler, alias_in.data(), kInFrames,
+                                    out_16k.data(), out_16k.size(), &alias_written) == AVF_OK);
+    auto tone_mag = [&](double freq_hz) {
+        double re = 0.0, im = 0.0;
+        const size_t start = 1000;
+        const size_t end = alias_written > 1000 ? alias_written - 200 : alias_written;
+        for (size_t i = start; i < end; ++i) {
+            const double ang = 2.0 * 3.14159265358979323846 * freq_hz * static_cast<double>(i) / 16000.0;
+            re += out_16k[i] * std::cos(ang);
+            im += out_16k[i] * std::sin(ang);
+        }
+        const double n = static_cast<double>(end - start);
+        return (2.0 / n) * std::hypot(re, im);
+    };
+    const double mag_440 = tone_mag(440.0);
+    const double mag_alias_2k = tone_mag(2000.0);
+    const double rej_db = 20.0 * std::log10(std::max(1e-9, mag_440) / std::max(1e-9, mag_alias_2k));
+    std::printf("Sinc 48k->16k passband(440Hz)=%.3f alias(2kHz)=%.6f rejection=%.1f dB\n",
+                mag_440, mag_alias_2k, rej_db);
+    AVF_CHECK(mag_440 > 0.45 && rej_db > 40.0);
     avf_resampler_free(resampler);
 
     // 4. WAV Save + Load + Resample round-trip

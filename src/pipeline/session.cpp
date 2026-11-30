@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "audio/audio_internal.hpp"
 #include "core/error.hpp"
 
 #include <algorithm>
@@ -19,9 +20,12 @@ struct avf_session {
     avf_vad_t * vad = nullptr;
     avf_denoiser_t * denoiser = nullptr;
     avf_audio_proc_t * audio_proc = nullptr;
+    avf_audio_proc_t * post_agc_proc = nullptr;
     avf_audio_stream_t * audio_stream = nullptr;
     avf_resampler_t * tts_resampler = nullptr;
     int32_t tts_resampler_in_sr = 0;
+    avf_resampler_t * aec_ref_resampler = nullptr;
+    int32_t aec_ref_resampler_in_sr = 0;
 
     std::atomic<bool> running{false};
     std::atomic<bool> tts_speaking{false};
@@ -98,6 +102,8 @@ struct avf_session {
     size_t capture_tail_size = 0;
     PcmFifo vad_fifo;
     PcmFifo stt_fifo;
+    PcmFifo post_agc_in_fifo;
+    PcmFifo aec_ref_fifo;
     PreRollRing pre_roll_ring;
     std::vector<float> utterance_buf;
     std::array<float, kFrame10ms + 256> denoise_scratch{};
@@ -113,6 +119,42 @@ struct avf_session {
 
     void report_error(avf_status_t status) const {
         if (status != AVF_OK && cfg.on_error) cfg.on_error(status, avf_last_error(), cfg.user_data);
+    }
+
+    void analyze_render_pcm(const float * samples, size_t n_frames, int32_t sample_rate) {
+        if (!audio_proc || !samples || n_frames == 0 || sample_rate <= 0) return;
+        std::lock_guard<std::mutex> lk(proc_mutex);
+        if (sample_rate == 16000) {
+            aec_ref_fifo.push(samples, n_frames);
+        } else {
+            if (!aec_ref_resampler || aec_ref_resampler_in_sr != sample_rate) {
+                avf_resampler_config_t rcfg = avf_resampler_config_default();
+                rcfg.in_sample_rate = sample_rate;
+                rcfg.out_sample_rate = 16000;
+                rcfg.in_channels = 1;
+                rcfg.out_channels = 1;
+                rcfg.quality = AVF_RESAMPLE_SINC;
+                avf_resampler_t * next_r = nullptr;
+                if (avf_resampler_create(&rcfg, &next_r) == AVF_OK) {
+                    avf_resampler_free(aec_ref_resampler);
+                    aec_ref_resampler = next_r;
+                    aec_ref_resampler_in_sr = sample_rate;
+                }
+            }
+            if (aec_ref_resampler && aec_ref_resampler_in_sr == sample_rate) {
+                const size_t cap = (n_frames * 16000) / static_cast<size_t>(sample_rate) + 64;
+                std::vector<float> tmp(cap);
+                size_t written = 0;
+                if (avf_resampler_process(aec_ref_resampler, samples, n_frames,
+                                          tmp.data(), cap, &written) == AVF_OK && written > 0) {
+                    aec_ref_fifo.push(tmp.data(), written);
+                }
+            }
+        }
+        while (aec_ref_fifo.size() >= kFrame10ms) {
+            avf_audio_proc_analyze_render(audio_proc, aec_ref_fifo.data(), kFrame10ms);
+            aec_ref_fifo.consume(kFrame10ms);
+        }
     }
 
     void process_10ms_frame(const float * frame_16k) {
@@ -142,16 +184,33 @@ struct avf_session {
         const bool use_denoise_for_stt =
             denoiser && (cfg.denoise_mode == AVF_DENOISE_STT_ONLY || cfg.denoise_mode == AVF_DENOISE_FULL);
 
-        if (use_denoise_for_vad) {
-            vad_fifo.push(denoised_pcm, denoised_n);
+        if (post_agc_proc && denoised_pcm && cfg.denoise_mode == AVF_DENOISE_FULL) {
+            if (denoised_n > 0) {
+                post_agc_in_fifo.push(denoised_pcm, denoised_n);
+            }
+            while (post_agc_in_fifo.size() >= kFrame10ms) {
+                std::array<float, kFrame10ms> agc_frame{};
+                const float * src_f = post_agc_in_fifo.data();
+                const float * out_f = src_f;
+                if (avf_audio_proc_process_capture(post_agc_proc, src_f, kFrame10ms, agc_frame.data()) == AVF_OK) {
+                    out_f = agc_frame.data();
+                }
+                vad_fifo.push(out_f, kFrame10ms);
+                stt_fifo.push(out_f, kFrame10ms);
+                post_agc_in_fifo.consume(kFrame10ms);
+            }
         } else {
-            vad_fifo.push(cur, kFrame10ms);
-        }
+            if (use_denoise_for_vad) {
+                vad_fifo.push(denoised_pcm, denoised_n);
+            } else {
+                vad_fifo.push(cur, kFrame10ms);
+            }
 
-        if (use_denoise_for_stt) {
-            stt_fifo.push(denoised_pcm, denoised_n);
-        } else {
-            stt_fifo.push(cur, kFrame10ms);
+            if (use_denoise_for_stt) {
+                stt_fifo.push(denoised_pcm, denoised_n);
+            } else {
+                stt_fifo.push(cur, kFrame10ms);
+            }
         }
 
         while (vad_fifo.size() >= kVadWindow) {
@@ -363,33 +422,10 @@ static void avf_session_tts_chunk_cb(const float * samples,
         }
     }
 
-    // Feed 16 kHz reference into WebRTC AEC3 so speaker playback is cancelled in mic capture.
-    if (s->audio_proc) {
-        std::vector<float> ref_16k;
-        const float * ref_ptr = samples;
-        size_t ref_len = n_samples;
-        if (sample_rate != 16000) {
-            avf_resampler_config_t rcfg = avf_resampler_config_default();
-            rcfg.in_sample_rate = sample_rate;
-            rcfg.out_sample_rate = 16000;
-            rcfg.in_channels = 1;
-            rcfg.out_channels = 1;
-            avf_resampler_t * ref_r = nullptr;
-            if (avf_resampler_create(&rcfg, &ref_r) == AVF_OK) {
-                const size_t cap = (n_samples * 16000) / static_cast<size_t>(sample_rate) + 128;
-                ref_16k.resize(cap);
-                size_t written = 0;
-                if (avf_resampler_process(ref_r, samples, n_samples, ref_16k.data(), cap, &written) == AVF_OK) {
-                    ref_ptr = ref_16k.data();
-                    ref_len = written;
-                }
-                avf_resampler_free(ref_r);
-            }
-        }
-        std::lock_guard<std::mutex> lk(s->proc_mutex);
-        for (size_t off = 0; off + avf_session::kFrame10ms <= ref_len; off += avf_session::kFrame10ms) {
-            avf_audio_proc_analyze_render(s->audio_proc, ref_ptr + off, avf_session::kFrame10ms);
-        }
+    // Feed 16 kHz reference into WebRTC AEC3. Live duplex mode feeds directly
+    // from the playback hardware render tap; headless mode feeds here.
+    if (s->audio_proc && !s->audio_stream) {
+        s->analyze_render_pcm(samples, n_samples, sample_rate);
     }
 }
 
@@ -503,12 +539,28 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         }
     }
     if (s->cfg.enable_audio_proc) {
-        st = avf_audio_proc_create(&s->cfg.audio_proc, &s->audio_proc);
+        const bool split_agc = s->cfg.audio_proc.enable_agc2 && s->denoiser != nullptr &&
+                               s->cfg.denoise_mode == AVF_DENOISE_FULL;
+        avf_audio_proc_config_t pre_cfg = s->cfg.audio_proc;
+        if (split_agc) {
+            pre_cfg.enable_agc2 = false;
+        }
+        st = avf_audio_proc_create(&pre_cfg, &s->audio_proc);
         if (st == AVF_ERR_DISABLED_FEATURE) {
             s->audio_proc = nullptr; // optional if compiled OFF
         } else if (st != AVF_OK) {
             avf_session_free(s);
             return st;
+        }
+        if (split_agc && s->audio_proc) {
+            avf_audio_proc_config_t post_cfg = s->cfg.audio_proc;
+            post_cfg.enable_aec3 = false;
+            post_cfg.enable_high_pass_filter = false;
+            post_cfg.enable_agc2 = true;
+            st = avf_audio_proc_create(&post_cfg, &s->post_agc_proc);
+            if (st != AVF_OK) {
+                s->post_agc_proc = nullptr;
+            }
         }
     }
     if (s->cfg.enable_audio_io) {
@@ -533,8 +585,10 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
 void avf_session_free(avf_session_t * session) {
     if (!session) return;
     avf_session_stop(session);
+    if (session->aec_ref_resampler) avf_resampler_free(session->aec_ref_resampler);
     if (session->tts_resampler) avf_resampler_free(session->tts_resampler);
     if (session->audio_stream) avf_audio_stream_free(session->audio_stream);
+    if (session->post_agc_proc) avf_audio_proc_free(session->post_agc_proc);
     if (session->audio_proc) avf_audio_proc_free(session->audio_proc);
     if (session->denoiser) avf_denoiser_free(session->denoiser);
     if (session->vad) avf_vad_free(session->vad);
@@ -557,7 +611,20 @@ avf_status_t avf_session_start(avf_session_t * session) {
     if (session->audio_stream) {
         session->worker = std::thread([session]() {
             std::vector<float> chunk(1600);
+            const int32_t pb_sr = session->cfg.audio_stream.playback_sample_rate > 0
+                ? session->cfg.audio_stream.playback_sample_rate
+                : 48000;
+            std::vector<float> tap_chunk(static_cast<size_t>(pb_sr / 10) + 512);
             while (session->running.load(std::memory_order_acquire)) {
+                if (session->audio_proc) {
+                    for (;;) {
+                        const size_t tap_frames = assistvoxflow::audio::read_stream_render_tap(
+                            session->audio_stream, tap_chunk.data(), tap_chunk.size());
+                        if (tap_frames == 0) break;
+                        session->analyze_render_pcm(tap_chunk.data(), tap_frames, pb_sr);
+                        if (tap_frames < tap_chunk.size()) break;
+                    }
+                }
                 size_t read_frames = 0;
                 if (avf_audio_stream_read_capture(session->audio_stream,
                                                   chunk.data(), chunk.size(), &read_frames) == AVF_OK &&
