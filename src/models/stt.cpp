@@ -78,6 +78,7 @@ avf_stt_config_t avf_stt_config_default(void) {
 }
 
 avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_stt) {
+    assistvoxflow::core::configure_allocator_for_large_models();
     if (!config || !out_stt || config->struct_size < sizeof(avf_stt_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_stt_config_t or out_stt");
     }
