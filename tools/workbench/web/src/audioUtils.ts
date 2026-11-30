@@ -59,30 +59,43 @@ function encodeWavChunks(chunks: readonly Float32Array[], sampleRate: number): B
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-export function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
-  if (inputRate === 16000) return input;
-  const ratio = inputRate / 16000;
-  const outLen = Math.floor(input.length / ratio);
-  const out = new Float32Array(outLen);
-  if (ratio > 1.0) {
-    // Anti-aliased box-filter decimation (avoids high-frequency foldback into speech band)
-    for (let i = 0; i < outLen; i++) {
-      const start = Math.floor(i * ratio);
-      const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-      let sum = 0;
-      for (let j = start; j < end; j++) sum += input[j];
-      out[i] = sum / (end - start);
+export class BrowserCaptureResampler {
+  private elapsed = 0;
+  private sum = 0;
+  private previous: number | undefined;
+
+  constructor(private readonly inputRate: number) {}
+
+  process(input: Float32Array): Float32Array {
+    const target = 16000;
+    if (this.inputRate === target) return input;
+    const out = new Float32Array(Math.floor((this.elapsed + input.length * target) / this.inputRate));
+    let written = 0;
+    for (let i = 0; i < input.length; i++) {
+      const sample = input[i];
+      if (this.inputRate > target) {
+        // Integrate each input sample over output intervals, retaining fractions across blocks.
+        const needed = this.inputRate - this.elapsed;
+        if (needed <= target) {
+          out[written++] = (this.sum + sample * needed) / this.inputRate;
+          this.elapsed = target - needed;
+          this.sum = sample * this.elapsed;
+        } else {
+          this.elapsed += target;
+          this.sum += sample * target;
+        }
+      } else {
+        // Linear interpolation with one input sample of lookahead.
+        const previous = this.previous ?? sample;
+        for (let offset = this.inputRate - this.elapsed; offset <= target; offset += this.inputRate) {
+          out[written++] = previous + (sample - previous) * (offset / target);
+        }
+        this.elapsed = (this.elapsed + target) % this.inputRate;
+        this.previous = sample;
+      }
     }
     return out;
   }
-  for (let i = 0; i < outLen; i++) {
-    const idx = i * ratio;
-    const i0 = Math.floor(idx);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = idx - i0;
-    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
-  }
-  return out;
 }
 
 export async function listBrowserMicrophones(): Promise<Array<{ deviceId: string; label: string }>> {
@@ -121,11 +134,14 @@ export class BrowserMicStream {
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.72;
     this.proc = this.ctx.createScriptProcessor(1024, 1, 1);
-    const sr = this.ctx.sampleRate;
+    const resampler = new BrowserCaptureResampler(this.ctx.sampleRate);
     this.proc.onaudioprocess = (ev) => {
       const mono = ev.inputBuffer.getChannelData(0);
-      const pcm16k = downsampleTo16k(mono, sr);
-      if (this.collectRecording) this.chunks.push(new Float32Array(pcm16k));
+      const pcm16k = resampler.process(mono);
+      if (pcm16k.length === 0) return;
+      if (this.collectRecording) {
+        this.chunks.push(pcm16k === mono || onChunk16k ? new Float32Array(pcm16k) : pcm16k);
+      }
       if (onChunk16k) {
         let sum = 0;
         for (let i = 0; i < pcm16k.length; i++) sum += pcm16k[i] * pcm16k[i];
