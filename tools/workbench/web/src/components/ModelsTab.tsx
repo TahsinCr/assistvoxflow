@@ -1,5 +1,18 @@
-import { Download, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Trash2 } from 'lucide-react';
 import type { CatalogModel, ModelKind, WorkbenchInfo } from '../types';
+
+type SortKey = 'kind' | 'model' | 'filename' | 'vram' | 'size' | 'memory';
+type SortDir = 'asc' | 'desc';
+
+const SORT_COLUMNS: ReadonlyArray<{ key: SortKey; label: string }> = [
+  { key: 'kind', label: 'Kind' },
+  { key: 'model', label: 'Model / Quant' },
+  { key: 'filename', label: 'Filename' },
+  { key: 'vram', label: 'Req VRAM / RAM' },
+  { key: 'size', label: 'Disk Status' },
+  { key: 'memory', label: 'Memory State' },
+];
 
 interface ModelsTabProps {
   info: WorkbenchInfo | null;
@@ -28,6 +41,66 @@ export function ModelsTab({
   unloadModel,
   loadModel,
 }: ModelsTabProps) {
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+
+  const handleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
+  const visibleModels = useMemo(() => {
+    const query = catalogSearch.trim().toLowerCase();
+    const filtered = (info?.catalog ?? [])
+      .filter((m) => catalogFilter === 'all' || m.kind === catalogFilter)
+      .filter(
+        (m) =>
+          !query ||
+          m.filename.toLowerCase().includes(query) ||
+          m.name.toLowerCase().includes(query),
+      );
+    if (!sortKey) return filtered;
+
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const loadedMap = info?.loaded_models;
+    const effectiveSize = (m: CatalogModel) =>
+      m.downloaded ? (m.size_mb ?? 0) : (m.download_size_mb ?? 0);
+
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (sortKey) {
+        case 'kind':
+          cmp = a.kind.localeCompare(b.kind);
+          break;
+        case 'model':
+          cmp =
+            a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) ||
+            a.quant.localeCompare(b.quant, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+        case 'filename':
+          cmp = a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+        case 'vram':
+          cmp = a.min_vram_mb - b.min_vram_mb || a.min_ram_mb - b.min_ram_mb;
+          break;
+        case 'size':
+          cmp = effectiveSize(a) - effectiveSize(b);
+          break;
+        case 'memory': {
+          const aLoaded = loadedMap?.[a.kind]?.filename === a.filename ? 1 : 0;
+          const bLoaded = loadedMap?.[b.kind]?.filename === b.filename ? 1 : 0;
+          cmp = bLoaded - aLoaded;
+          break;
+        }
+      }
+      return cmp * dir;
+    });
+  }, [info, catalogFilter, catalogSearch, sortKey, sortDir]);
+
   return (
     <>
               <div className="panel">
@@ -57,21 +130,35 @@ export function ModelsTab({
                 <table className="bench">
                   <thead>
                     <tr>
-                      <th>Kind</th>
-                      <th>Model / Quant</th>
-                      <th>Filename</th>
-                      <th>Req VRAM / RAM</th>
-                      <th>Disk Status</th>
-                      <th>Memory State</th>
+                      {SORT_COLUMNS.map(({ key, label }) => {
+                        const active = sortKey === key;
+                        const ariaSort = active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+                        return (
+                          <th
+                            key={key}
+                            aria-sort={ariaSort}
+                            onClick={() => handleSort(key)}
+                            style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                            title={`Sort by ${label}`}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              {label}
+                              {active ? (
+                                sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                              ) : (
+                                <ArrowUpDown size={12} style={{ opacity: 0.35 }} />
+                              )}
+                            </span>
+                          </th>
+                        );
+                      })}
                       <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {info?.catalog
-                      .filter((m) => (catalogFilter === 'all' || m.kind === catalogFilter))
-                      .filter((m) => !catalogSearch.trim() || m.filename.toLowerCase().includes(catalogSearch.toLowerCase()))
-                      .map((m) => {
-                      const loaded = info.loaded_models?.[m.kind]?.filename === m.filename;
+                    {visibleModels.map((m) => {
+                      const loadedMeta = info?.loaded_models?.[m.kind];
+                      const loaded = loadedMeta?.filename === m.filename;
                       const dl = m.download_state;
                       return (
                         <tr key={m.filename}>
@@ -95,7 +182,7 @@ export function ModelsTab({
                           <td>
                             {loaded ? (
                               <span style={{ color: '#93c5fd' }}>
-                                LOADED ({info.loaded_models[m.kind]?.active_backend})
+                                LOADED ({loadedMeta?.active_backend})
                               </span>
                             ) : (
                               <span style={{ color: 'var(--muted)' }}>—</span>

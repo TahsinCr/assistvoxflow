@@ -267,50 +267,6 @@
     },
     {
       "kind": "stt",
-      "name": "large-v1",
-      "quant": "f16",
-      "filename": "ggml-large-v1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v1.bin",
-      "min_vram_mb": 4096,
-      "min_ram_mb": 6144,
-      "sha256": null,
-      "download_size_mb": 2951.3
-    },
-    {
-      "kind": "stt",
-      "name": "large-v2",
-      "quant": "q5_0",
-      "filename": "ggml-large-v2-q5_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v2-q5_0.bin",
-      "min_vram_mb": 2560,
-      "min_ram_mb": 4096,
-      "sha256": null,
-      "download_size_mb": 1030.7
-    },
-    {
-      "kind": "stt",
-      "name": "large-v2",
-      "quant": "q8_0",
-      "filename": "ggml-large-v2-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v2-q8_0.bin",
-      "min_vram_mb": 3072,
-      "min_ram_mb": 5120,
-      "sha256": null,
-      "download_size_mb": 1579.4
-    },
-    {
-      "kind": "stt",
-      "name": "large-v2",
-      "quant": "f16",
-      "filename": "ggml-large-v2.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v2.bin",
-      "min_vram_mb": 4096,
-      "min_ram_mb": 6144,
-      "sha256": null,
-      "download_size_mb": 2951.3
-    },
-    {
-      "kind": "stt",
       "name": "large-v3",
       "quant": "q5_0",
       "filename": "ggml-large-v3-q5_0.bin",
@@ -432,47 +388,6 @@
     },
     {
       "kind": "stt",
-      "name": "balbal-v2-manas",
-      "quant": "onnx-fp32",
-      "filename": "balbal-v2-manas",
-      "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx",
-      "extra_files": [
-        {
-          "relpath": "onnx/model-plain.onnx",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx"
-        },
-        {
-          "relpath": "onnx/model-plain.onnx.data",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/onnx/model-plain.onnx.data"
-        },
-        {
-          "relpath": "model.json",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/model.json"
-        },
-        {
-          "relpath": "config.json",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/config.json"
-        },
-        {
-          "relpath": "tokenizer/tokenizer.model",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/tokenizer.model"
-        },
-        {
-          "relpath": "tokenizer/tokenizer.vocab",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/tokenizer.vocab"
-        },
-        {
-          "relpath": "tokenizer/vocab.txt",
-          "url": "https://huggingface.co/erayyapagci/balbal-v2-manas/resolve/main/tokenizer/vocab.txt"
-        }
-      ],
-      "min_vram_mb": 0,
-      "min_ram_mb": 2048,
-      "sha256": null,
-      "download_size_mb": 900.0
-    },
-    {
-      "kind": "stt",
       "name": "whisper-small-tr",
       "quant": "q8_0",
       "filename": "ggml-whisper-small-tr-q8_0.bin",
@@ -547,39 +462,6 @@
       "min_ram_mb": 2048,
       "sha256": "c08233d224c158e1a1ef306bef9f07f1345edd7b4587807736d8cd4b9f95ad13",
       "download_size_mb": 357.2
-    },
-    {
-      "kind": "tts",
-      "name": "supertonic-2",
-      "quant": "q8_0",
-      "filename": "supertonic-2-q8_0.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-2",
-      "min_vram_mb": 512,
-      "min_ram_mb": 1024,
-      "sha256": null,
-      "download_size_mb": 247.0
-    },
-    {
-      "kind": "tts",
-      "name": "supertonic-2",
-      "quant": "f16",
-      "filename": "supertonic-2-f16.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-2",
-      "min_vram_mb": 1024,
-      "min_ram_mb": 2048,
-      "sha256": null,
-      "download_size_mb": 397.0
-    },
-    {
-      "kind": "tts",
-      "name": "supertonic-2",
-      "quant": "f32",
-      "filename": "supertonic-2-f32.gguf",
-      "url": "https://huggingface.co/Supertone/supertonic-2",
-      "min_vram_mb": 1536,
-      "min_ram_mb": 2048,
-      "sha256": null,
-      "download_size_mb": 794.0
     },
     {
       "kind": "denoiser",
