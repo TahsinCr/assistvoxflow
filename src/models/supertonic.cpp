@@ -146,7 +146,7 @@ OutputResampler::OutputResampler(int native_sr, int target_sr)
       passthrough_(target_sr <= 0 || target_sr == native_sr),
       taps_half_(kOutputResamplerTapsHalf) {}
 
-std::vector<float> OutputResampler::process(const std::vector<float> & native_chunk) {
+std::vector<float> OutputResampler::process(std::vector<float> native_chunk) {
     if (passthrough_) {
         return native_chunk;  // identical bytes to the input (zero behaviour change)
     }
@@ -2246,6 +2246,14 @@ struct Engine::Impl {
         SynthesisResult full;
         full.duration_s  = 0.0f;
         full.sample_rate = out_sr;
+        const bool collect_pcm = !on_chunk || preserve_segment;
+        auto deliver = [&](std::vector<float> & pcm, int index, bool is_last) {
+            if (on_chunk) on_chunk(pcm.data(), pcm.size(), out_sr, index, is_last);
+            if (collect_pcm) {
+                if (full.pcm.empty()) full.pcm = std::move(pcm);
+                else full.pcm.insert(full.pcm.end(), pcm.begin(), pcm.end());
+            }
+        };
 
         std::vector<float> pending_overlap;
         const size_t total_cps = cps.size();
@@ -2290,12 +2298,11 @@ struct Engine::Impl {
                 if (chunk_text.empty()) {
                     // Flush any held overlap if trailing whitespace produced empty slice
                     if (!pending_overlap.empty()) {
-                        std::vector<float> emit = out_resampler.process(pending_overlap);
+                        std::vector<float> emit = out_resampler.process(std::move(pending_overlap));
                         pending_overlap.clear();
                         std::vector<float> tail = out_resampler.finish();
                         emit.insert(emit.end(), tail.begin(), tail.end());
-                        if (on_chunk) on_chunk(emit.data(), emit.size(), k, true);
-                        full.pcm.insert(full.pcm.end(), emit.begin(), emit.end());
+                        deliver(emit, k, true);
                     }
                     break;
                 }
@@ -2367,14 +2374,12 @@ struct Engine::Impl {
                 }
             }
 
-            std::vector<float> emit = out_resampler.process(chunk_res.pcm);
+            std::vector<float> emit = out_resampler.process(std::move(chunk_res.pcm));
             if (is_last) {
                 std::vector<float> tail = out_resampler.finish();
                 emit.insert(emit.end(), tail.begin(), tail.end());
             }
-            if (on_chunk) on_chunk(emit.data(), emit.size(), k, is_last);
-
-            full.pcm.insert(full.pcm.end(), emit.begin(), emit.end());
+            deliver(emit, k, is_last);
             full.duration_s += chunk_res.duration_s;
             if (k == 0) full.vector_estimator_synthesis_backend = std::move(chunk_res.vector_estimator_synthesis_backend);
             else if (full.vector_estimator_synthesis_backend != chunk_res.vector_estimator_synthesis_backend)
@@ -2438,19 +2443,13 @@ Engine::~Engine() = default;
 Engine::Engine(Engine &&) noexcept            = default;
 Engine & Engine::operator=(Engine &&) noexcept = default;
 
-SynthesisResult Engine::synthesize(const std::string & text) {
-    pimpl_->cancel_flag.store(false, std::memory_order_release);
-    return pimpl_->synthesize(text);
-}
-
 SynthesisResult Engine::synthesize(const std::string & text,
                                    const StreamCallback & on_chunk) {
     pimpl_->cancel_flag.store(false, std::memory_order_release);
-    // Fall through to the batch path when streaming is disabled or no
-    // callback is wired up.  Both conditions match the Chatterbox
-    // semantics — callers can pass a no-op callback safely.
-    if (!on_chunk || pimpl_->opts.stream_chunk_tokens <= 0) {
-        return pimpl_->synthesize(text);
+    if (pimpl_->opts.stream_chunk_tokens <= 0) {
+        auto res = pimpl_->synthesize(text);
+        if (on_chunk) on_chunk(res.pcm.data(), res.pcm.size(), res.sample_rate, 0, true);
+        return res;
     }
     return pimpl_->synthesize_streaming(text, on_chunk);
 }
@@ -2651,8 +2650,6 @@ public:
             engine_->backend_device() != tts_cpp::BackendDevice::CPU) {
             engine_->warm_up(warm_text);
         }
-        // Probe native sample rate via a lightweight metadata check or default 44100;
-        // Supertonic GGUF stores 44100 Hz (updated on first synthesis if different).
     }
 
     ~SupertonicTtsEngine() override {
@@ -2662,26 +2659,13 @@ public:
         engine_.reset();
     }
 
-    int32_t native_sample_rate() const override {
-        return native_sr_;
-    }
-
     TtsSynthesis synthesize(const std::string & text) override {
         auto res = engine_->synthesize(text);
-        native_sr_ = res.sample_rate;
-        return { std::move(res.pcm), res.sample_rate, res.duration_s };
+        return { std::move(res.pcm), res.sample_rate };
     }
 
-    TtsSynthesis synthesize_stream(const std::string & text,
-                                   const TtsChunkFn & on_chunk) override {
-        auto cb = [&](const float * pcm, std::size_t samples, int chunk_index, bool is_last) {
-            if (on_chunk) {
-                on_chunk(pcm, samples, native_sr_, static_cast<int32_t>(chunk_index), is_last);
-            }
-        };
-        auto res = engine_->synthesize(text, cb);
-        native_sr_ = res.sample_rate;
-        return { std::move(res.pcm), res.sample_rate, res.duration_s };
+    void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) override {
+        (void)engine_->synthesize(text, on_chunk);
     }
 
     void set_options(const avf_tts_runtime_options_t & opts) override {
@@ -2720,7 +2704,6 @@ public:
 
 private:
     std::unique_ptr<tts_cpp::supertonic::Engine> engine_;
-    int32_t native_sr_ = 44100;
 };
 
 } // namespace

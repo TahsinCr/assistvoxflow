@@ -15,7 +15,6 @@ namespace assistvoxflow::tts {
 struct TtsSynthesis {
     std::vector<float> pcm;
     int32_t sample_rate = 44100;
-    float duration_s = 0.0f;
 };
 
 using TtsChunkFn = std::function<void(
@@ -29,9 +28,8 @@ using TtsChunkFn = std::function<void(
 class TtsEngine {
 public:
     virtual ~TtsEngine() = default;
-    virtual int32_t native_sample_rate() const = 0;
     virtual TtsSynthesis synthesize(const std::string & text) = 0;
-    virtual TtsSynthesis synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) = 0;
+    virtual void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) = 0;
     virtual void set_options(const avf_tts_runtime_options_t & opts) = 0;
     virtual void cancel() = 0;
 };
