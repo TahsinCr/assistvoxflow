@@ -43,3 +43,10 @@ hf_release/
 models/*.bin
 models/*.gguf
 models/*.safetensors
+
+# CI scratch directories
+build-ci/
+.ci-deps/
+.ci-ccache/
+native-dist/
+release-assets/

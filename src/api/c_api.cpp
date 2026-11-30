@@ -145,7 +145,7 @@ avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) {
 #else
     out_caps->cuda_enabled = false;
 #endif
-#ifdef __APPLE__
+#ifdef AVF_HAS_METAL
     out_caps->metal_enabled = true;
 #else
     out_caps->metal_enabled = false;
@@ -192,7 +192,7 @@ avf_status_t avf_get_hardware_profile(avf_hardware_profile_t * out_profile) {
 #else
     out_profile->cuda_available = false;
 #endif
-#ifdef __APPLE__
+#ifdef AVF_HAS_METAL
     out_profile->metal_available = true;
 #else
     out_profile->metal_available = false;

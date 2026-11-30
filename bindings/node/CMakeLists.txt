@@ -19,11 +19,14 @@ if (NODE_API_INCLUDE_DIR)
         "${CMAKE_SOURCE_DIR}/include"
     )
     target_link_libraries(assistvoxflow_node PRIVATE assistvoxflow)
-    if (APPLE)
+    if (WIN32)
+        find_library(NODE_API_LIBRARY NAMES node REQUIRED)
+        target_link_libraries(assistvoxflow_node PRIVATE "${NODE_API_LIBRARY}")
+    elseif (APPLE)
         set_target_properties(assistvoxflow_node PROPERTIES
             LINK_FLAGS "-undefined dynamic_lookup"
         )
     endif()
 else()
-    message(WARNING "node_api.h not found; skipping assistvoxflow_node target")
+    message(FATAL_ERROR "Node-API headers not found. Set NODE_API_INCLUDE_DIR or disable AVF_ENABLE_NODE_BINDING.")
 endif()

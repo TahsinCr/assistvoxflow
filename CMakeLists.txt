@@ -145,6 +145,9 @@ target_include_directories(assistvoxflow
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 target_link_libraries(assistvoxflow PRIVATE ggml)
+if(WIN32)
+    target_compile_definitions(assistvoxflow PRIVATE NOMINMAX _USE_MATH_DEFINES)
+endif()
 if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
     target_link_libraries(assistvoxflow PRIVATE whisper)
 endif()
@@ -192,6 +195,9 @@ endif()
 if (AVF_ENABLE_VULKAN)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_VULKAN)
 endif()
+if (TARGET ggml-metal)
+    target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_METAL)
+endif()
 if (AVF_ENABLE_CUDA)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_CUDA)
 endif()
@@ -201,6 +207,14 @@ endif()
 # ----------------------------------------------------------------------------
 if (AVF_ENABLE_TESTS)
     enable_testing()
+    set(AVF_TEST_WAV_TR "${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
+        CACHE FILEPATH "Turkish model test fixture")
+    set(AVF_TEST_WAV_EN "${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_en_16k.wav"
+        CACHE FILEPATH "English model test fixture")
+    add_executable(avf_c99_smoke_test tests/c99_smoke_test.c)
+    set_target_properties(avf_c99_smoke_test PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
+    target_link_libraries(avf_c99_smoke_test PRIVATE assistvoxflow)
+    add_test(NAME avf_c99_smoke_test COMMAND avf_c99_smoke_test)
     add_executable(avf_backend_smoke_test tests/backend_smoke_test.cpp)
     target_include_directories(avf_backend_smoke_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper)
@@ -232,8 +246,8 @@ if (AVF_ENABLE_TESTS)
         target_link_libraries(avf_balbal_stt_test PRIVATE assistvoxflow)
         target_compile_definitions(avf_balbal_stt_test PRIVATE
             AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
-            AVF_BALBAL_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
-            AVF_BALBAL_TEST_WAV_EN="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_en_16k.wav"
+            AVF_BALBAL_TEST_WAV="${AVF_TEST_WAV_TR}"
+            AVF_BALBAL_TEST_WAV_EN="${AVF_TEST_WAV_EN}"
         )
         add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
 
@@ -242,7 +256,7 @@ if (AVF_ENABLE_TESTS)
         target_compile_definitions(avf_whisper_stt_test PRIVATE
             AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
             AVF_WHISPER_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/ggml-tiny.bin"
-            AVF_WHISPER_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
+            AVF_WHISPER_TEST_WAV="${AVF_TEST_WAV_TR}"
         )
         add_test(NAME avf_whisper_stt_test COMMAND avf_whisper_stt_test)
     endif()
@@ -330,7 +344,7 @@ if(AVF_BUILD_SHARED)
 endif()
 
 # Backend libraries built as shared modules are part of the native installation.
-foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda)
+foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda ggml-metal)
     if(TARGET ${backend_target})
         get_target_property(backend_type ${backend_target} TYPE)
         if(backend_type MATCHES "^(SHARED|MODULE)_LIBRARY$")

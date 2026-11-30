@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - run: |
+          version="$(python3 tools/package_release.py --check-version)"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          fi
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      package-native: true
+
+  codeql:
+    needs: version
+    uses: ./.github/workflows/codeql.yml
+    permissions:
+      contents: read
+      security-events: write
+
+  package:
+    needs: [checks, codeql]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release-assets
+          merge-multiple: true
+      - name: Build SDK distributions
+        run: |
+          python -m pip install build twine pyright numpy typing-extensions
+          python tools/package_release.py --sdk-only --output-dir release-assets
+          cd release-assets
+          sha256sum *.whl *.tar.gz *.tgz > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Test installed SDK packages
+        env:
+          SOURCE_DIR: ${{ github.workspace }}
+        run: |
+          python -m pip install --no-deps release-assets/*.whl
+          test_dir="$(mktemp -d)"
+          tar -xzf release-assets/*-linux-x86_64-cpu.tar.gz --strip-components=1 -C "$test_dir"
+          export ASSISTVOXFLOW_LIB="$test_dir/lib/libassistvoxflow.so"
+          export ASSISTVOXFLOW_NODE_ADDON="$test_dir/lib/assistvoxflow/assistvoxflow_node.node"
+          mkdir "$test_dir/consumer"
+          cd "$test_dir/consumer"
+          python -c 'import assistvoxflow as avf; assert avf.capabilities().abi_version == avf.__version__; assert avf.ModelRegistry().list_models("stt"); avf.Resampler().close()'
+          npm install --no-audit --no-fund "$SOURCE_DIR"/release-assets/*.tgz
+          node --input-type=module -e 'import { capabilities } from "assistvoxflow/runtime"; import { Resampler } from "assistvoxflow/audio"; if (!capabilities().sttEnabled) process.exit(1); new Resampler().close()'
+          pyright --pythonversion 3.10 "$SOURCE_DIR/bindings/python/tests/typecheck_api.py"
+          PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" pyright --verifytypes assistvoxflow --ignoreexternal
+          cp "$SOURCE_DIR/bindings/node/tests/types.mts" .
+          npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable types.mts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: release-assets/
+          if-no-files-found: error
+      - name: Separate PyPI distributions
+        run: |
+          version="$(python tools/package_release.py --check-version)"
+          mkdir pypi-dist
+          cp release-assets/*.whl "release-assets/assistvoxflow-$version.tar.gz" pypi-dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-distributions
+          path: pypi-dist/
+          if-no-files-found: error
+
+  pypi:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: dist
+      - name: Publish verified tarball
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          file="dist/assistvoxflow-$version.tgz"
+          expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          existing="$(npm view "assistvoxflow@$version" dist.integrity || true)"
+          if [[ -n "$existing" ]]; then
+            test "$existing" = "$expected"
+          else
+            npm publish "$file" --access public
+          fi
+
+  github-release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [pypi, npm]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

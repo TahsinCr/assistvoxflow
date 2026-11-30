@@ -5,90 +5,141 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      package-native:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-jobs:
-  linux-build-and-test:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_type == 'branch' }}
 
-      - name: Install system dependencies
+jobs:
+  native:
+    name: Native / ${{ matrix.name }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-cpu, os: ubuntu-24.04, args: ''}
+          - {name: linux-vulkan, os: ubuntu-24.04, args: '--vulkan'}
+          - {name: macos-cpu, os: macos-15, args: '--dependency-prefix .ci-deps/install'}
+          - {name: windows-cpu, os: windows-2022, args: '--dependency-prefix .ci-deps/install'}
+    runs-on: ${{ matrix.os }}
+    env:
+      ABSEIL_REV: d7aaad83b488fd62bd51c81ecf16cd938532cc0a
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        env:
+          VULKAN_PACKAGES: ${{ matrix.name == 'linux-vulkan' && 'libvulkan-dev glslc mesa-vulkan-drivers' || '' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
-            libabsl-dev python3 python3-numpy nodejs libnode-dev
-
-      - name: Configure and build AssistVoxFlow (Shared + CLI + Node N-API)
+          sudo apt-get install -y --no-install-recommends libabsl-dev ninja-build ccache $VULKAN_PACKAGES
+      - name: Fetch pinned Vulkan and SPIR-V headers
+        if: matrix.name == 'linux-vulkan'
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DAVF_BUILD_SHARED=ON \
-            -DAVF_ENABLE_CLI=ON \
-            -DAVF_ENABLE_NODE_BINDING=ON \
-            -DAVF_ENABLE_STT=ON \
-            -DAVF_ENABLE_TTS=ON \
-            -DAVF_ENABLE_VAD=ON \
-            -DAVF_ENABLE_GTCRN=ON \
-            -DAVF_ENABLE_AEC3=ON \
-            -DAVF_ENABLE_AGC2=ON \
-            -DAVF_ENABLE_AUDIO_IO=ON \
-            -DAVF_ENABLE_VULKAN=OFF
-          cmake --build build -j"$(nproc)"
-
-      - name: Run C/C++ CTest suite
-        run: ctest --test-dir build --output-on-failure -V
-
-      - name: Verify native CLI info
-        run: ./build/assistvoxflow info
-
-      - name: Run Python 3.10+ binding tests
+          git init .ci-deps/vulkan
+          git -C .ci-deps/vulkan fetch --depth=1 https://github.com/KhronosGroup/Vulkan-Headers.git 8864cdc896bbc2a9b6eb36b3218fc9ef57908d77
+          git -C .ci-deps/vulkan checkout --detach FETCH_HEAD
+          git init .ci-deps/spirv
+          git -C .ci-deps/spirv fetch --depth=1 https://github.com/KhronosGroup/SPIRV-Headers.git ad9184e76a66b1001c29db9b0a3e87f646c64de0
+          git -C .ci-deps/spirv checkout --detach FETCH_HEAD
+          echo "AVF_CI_VULKAN_HEADERS=$PWD/.ci-deps/vulkan/include" >> "$GITHUB_ENV"
+          echo "CPATH=$PWD/.ci-deps/spirv/include" >> "$GITHUB_ENV"
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install ccache ninja
+      - uses: actions/cache@v4
+        if: runner.os != 'Linux'
+        id: abseil
+        with:
+          path: .ci-deps/install
+          key: abseil-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-${{ env.ABSEIL_REV }}
+      - name: Build pinned Abseil
+        if: runner.os != 'Linux' && steps.abseil.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git init .ci-deps/abseil
+          git -C .ci-deps/abseil fetch --depth=1 https://github.com/abseil/abseil-cpp.git "$ABSEIL_REV"
+          git -C .ci-deps/abseil checkout --detach FETCH_HEAD
+          cmake -S .ci-deps/abseil -B .ci-deps/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
+          cmake --build .ci-deps/build --config Release --parallel 4
+          cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
+      - uses: actions/cache@v4
+        if: runner.os != 'Windows'
+        with:
+          path: .ci-ccache
+          key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
+      - uses: actions/cache@v4
+        if: inputs.package-native && matrix.name == 'linux-cpu'
+        with:
+          path: data/models
+          key: release-models-v1-${{ hashFiles('manifests/models.catalog.json') }}
+      - name: Download release test models
+        if: inputs.package-native && matrix.name == 'linux-cpu'
+        run: |
+          python tools/models/download.py --only ggml-tiny.bin balbal-v2-manas-q8_0.gguf supertonic-3-q8_0.gguf gtcrn_dns3.safetensors
+      - name: Test native runtime and SDKs
+        shell: bash
         env:
-          ASSISTVOXFLOW_LIB: ${{ github.workspace }}/build/libassistvoxflow.so
-        run: python3 bindings/python/tests/test_python_api.py
-
-      - name: Run Node.js N-API binding tests
-        run: node bindings/node/tests/test_node_api.mjs
+          NATIVE_ARGS: ${{ matrix.args }}
+          ARCHIVE_ARGS: ${{ inputs.package-native && '--archive-dir native-dist' || '' }}
+          MODEL_ARGS: ${{ inputs.package-native && matrix.name == 'linux-cpu' && '--test-models' || '' }}
+        run: |
+          python -m pip install numpy
+          if [ "$RUNNER_OS" != Windows ]; then
+            export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
+          fi
+          python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
+      - uses: actions/upload-artifact@v4
+        if: inputs.package-native
+        with:
+          name: native-${{ matrix.name }}
+          path: native-dist/*.tar.gz
+          if-no-files-found: error
 
   sdk-types:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
-      - uses: actions/setup-node@v4
+          python-version: '3.10'
+      - uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: '22'
       - run: python -m pip install numpy pyright
       - run: pyright
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
 
-  workbench-web-build:
+  workbench:
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        component: [server, web]
+    defaults:
+      run:
+        working-directory: tools/workbench/${{ matrix.component }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: "20"
-          cache: "npm"
-          cache-dependency-path: tools/workbench/web/package-lock.json
-
-      - name: Build Workbench Web UI
-        working-directory: tools/workbench/web
-        run: |
-          npm ci
-          npm run build
-
-      - name: Build Workbench Node.js Server
-        working-directory: tools/workbench/server
-        run: |
-          npm ci
-          npm run build
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tools/workbench/${{ matrix.component }}/package-lock.json
+      - run: npm ci
+      - run: npm run build
