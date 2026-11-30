@@ -1176,7 +1176,7 @@ export default function App() {
           )}
           <span className="brand-dot" />
           <span>AssistVoxFlow</span>
-          <span style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 13 }}>Workbench</span>
+          <span className="brand-sub" style={{ color: 'var(--muted)', fontWeight: 400, fontSize: 13 }}>Workbench</span>
         </div>
 
         <nav className="tabs">
