@@ -59,12 +59,19 @@ static bool get_float32_view(napi_env env, napi_value val, const float ** out_pt
 static napi_value make_float32_copy(napi_env env, const float * data, size_t count) {
     napi_value ab = NULL;
     void * ab_data = NULL;
-    napi_create_arraybuffer(env, count * sizeof(float), &ab_data, &ab);
+    if (count > SIZE_MAX / sizeof(float) ||
+        napi_create_arraybuffer(env, count * sizeof(float), &ab_data, &ab) != napi_ok) {
+        napi_throw_error(env, NULL, "Could not allocate PCM buffer");
+        return NULL;
+    }
     if (count > 0 && data && ab_data) {
         memcpy(ab_data, data, count * sizeof(float));
     }
     napi_value ta = NULL;
-    napi_create_typedarray(env, napi_float32_array, count, ab, 0, &ta);
+    if (napi_create_typedarray(env, napi_float32_array, count, ab, 0, &ta) != napi_ok) {
+        napi_throw_error(env, NULL, "Could not create PCM view");
+        return NULL;
+    }
     return ta;
 }
 
@@ -166,6 +173,10 @@ static napi_value audio_buf_to_js(napi_env env, avf_audio_buffer_t * buf) {
     napi_value obj = NULL;
     napi_create_object(env, &obj);
     napi_value samples = make_float32_copy(env, buf->samples, buf->n_samples);
+    if (!samples) {
+        avf_audio_buffer_free(buf);
+        return NULL;
+    }
     napi_set_named_property(env, obj, "samples", samples);
     set_prop_i32(env, obj, "sampleRate", buf->sample_rate);
     set_prop_i32(env, obj, "channels", buf->channels);
@@ -196,6 +207,7 @@ static napi_value stt_result_to_js(napi_env env, const avf_stt_result_t * res) {
 typedef struct {
     void * h;
     size_t channels;
+    bool busy;
 } NodeHandleWrap;
 
 static napi_value wrap_handle_with_channels(napi_env env, void * h, napi_finalize fin, size_t channels) {
@@ -204,7 +216,7 @@ static napi_value wrap_handle_with_channels(napi_env env, void * h, napi_finaliz
         napi_throw_error(env, NULL, "Could not allocate native handle");
         return NULL;
     }
-    *w = (NodeHandleWrap){h, channels};
+    *w = (NodeHandleWrap){h, channels, false};
     napi_value ext = NULL;
     if (napi_create_external(env, w, fin, NULL, &ext) != napi_ok) {
         free(w);
@@ -243,6 +255,7 @@ static void * unwrap_handle(napi_env env, napi_value ext) {
         napi_get_cb_info(env, info, &argc, argv, NULL, NULL); \
         NodeHandleWrap * w = NULL; \
         if (argc >= 1 && napi_get_value_external(env, argv[0], (void **)&w) == napi_ok && w && w->h) { \
+            if (w->busy) { napi_throw_error(env, NULL, "Handle is in use"); return NULL; } \
             free_fn((c_type *)w->h); \
             w->h = NULL; \
         } \
@@ -1027,6 +1040,8 @@ static napi_value js_tts_set_options(napi_env env, napi_callback_info info) {
 typedef struct {
     napi_env env;
     napi_value cb;
+    avf_tts_t * handle;
+    bool callback_failed;
 } NodeTtsStreamCtx;
 
 static void on_tts_stream_chunk(
@@ -1037,29 +1052,50 @@ static void on_tts_stream_chunk(
     bool is_last,
     void * user_data) {
     NodeTtsStreamCtx * sctx = (NodeTtsStreamCtx *)user_data;
-    if (!sctx || !sctx->env || !sctx->cb) return;
+    if (!sctx || sctx->callback_failed) return;
     napi_handle_scope scope = NULL;
-    napi_open_handle_scope(sctx->env, &scope);
-    napi_value undef = NULL;
-    napi_get_undefined(sctx->env, &undef);
-    napi_value argv[4];
-    argv[0] = make_float32_copy(sctx->env, samples, n_samples);
-    napi_create_int32(sctx->env, sample_rate, &argv[1]);
-    napi_create_int32(sctx->env, chunk_index, &argv[2]);
-    napi_get_boolean(sctx->env, is_last, &argv[3]);
-    napi_call_function(sctx->env, undef, sctx->cb, 4, argv, NULL);
-    napi_close_handle_scope(sctx->env, scope);
+    if (napi_open_handle_scope(sctx->env, &scope) == napi_ok) {
+        napi_value undef = NULL;
+        napi_value argv[4];
+        argv[0] = make_float32_copy(sctx->env, samples, n_samples);
+        sctx->callback_failed =
+            !argv[0] ||
+            napi_get_undefined(sctx->env, &undef) != napi_ok ||
+            napi_create_int32(sctx->env, sample_rate, &argv[1]) != napi_ok ||
+            napi_create_int32(sctx->env, chunk_index, &argv[2]) != napi_ok ||
+            napi_get_boolean(sctx->env, is_last, &argv[3]) != napi_ok ||
+            napi_call_function(sctx->env, undef, sctx->cb, 4, argv, NULL) != napi_ok;
+        napi_close_handle_scope(sctx->env, scope);
+    } else {
+        sctx->callback_failed = true;
+    }
+    if (sctx->callback_failed) avf_tts_cancel(sctx->handle);
 }
 
 static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info) {
     size_t argc = 3; napi_value argv[3];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
-    if (!h || argc < 3) return NULL;
+    napi_valuetype callback_type;
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 3 ||
+        napi_typeof(env, argv[2], &callback_type) != napi_ok || callback_type != napi_function) {
+        napi_throw_type_error(env, NULL, "Expected TTS handle, text and chunk callback");
+        return NULL;
+    }
+    NodeHandleWrap * w = unwrap_handle_wrapper(env, argv[0]);
+    if (!w) return NULL;
+    if (w->busy) { napi_throw_error(env, NULL, "TTS synthesis is already running"); return NULL; }
+    avf_tts_t * h = (avf_tts_t *)w->h;
     char * text = dup_js_str(env, argv[1]);
-    NodeTtsStreamCtx sctx = { env, argv[2] };
+    NodeTtsStreamCtx sctx = { env, argv[2], h, false };
+    w->busy = true;
     avf_status_t st = avf_tts_synthesize_stream(h, text ? text : "", on_tts_stream_chunk, &sctx);
+    w->busy = false;
     free(text);
+    if (sctx.callback_failed) {
+        bool pending = false;
+        napi_is_exception_pending(env, &pending);
+        if (!pending) napi_throw_error(env, NULL, "Could not deliver TTS chunk");
+        return NULL;
+    }
     check_avf(env, st);
     return NULL;
 }
@@ -1074,9 +1110,14 @@ static napi_value js_tts_cancel(napi_env env, napi_callback_info info) {
 
 static napi_value js_tts_synthesize(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value argv[2];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_tts_t * h = (avf_tts_t *)unwrap_handle(env, argv[0]);
-    if (!h) return NULL;
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 2) {
+        napi_throw_type_error(env, NULL, "Expected TTS handle and text");
+        return NULL;
+    }
+    NodeHandleWrap * w = unwrap_handle_wrapper(env, argv[0]);
+    if (!w) return NULL;
+    if (w->busy) { napi_throw_error(env, NULL, "TTS synthesis is already running"); return NULL; }
+    avf_tts_t * h = (avf_tts_t *)w->h;
     char * text = dup_js_str(env, argv[1]);
     avf_audio_buffer_t buf = {0};
     avf_status_t st = avf_tts_synthesize(h, text, &buf);
