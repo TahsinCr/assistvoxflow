@@ -55,7 +55,7 @@ struct avf_balbal {
     int64_t pkm_values_ne0 = 0;
     int64_t pkm_values_ne1 = 0;
     size_t pkm_values_row_bytes = 0;
-    std::vector<float> basis_host; // [514, 512]
+    std::vector<float> hann_window; // [512]
     std::vector<float> fb_host;    // [80, 257]
     struct MelBand { int32_t begin; int32_t end; };
     std::vector<MelBand> mel_bands;
