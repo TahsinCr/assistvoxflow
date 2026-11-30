@@ -62,6 +62,9 @@ async function main() {
   // Combined VoiceSession (streaming auto + EN speech)
   const events = [];
   const utts = [];
+  const errors = [];
+  let utteranceReady;
+  const firstUtterance = new Promise((resolve) => { utteranceReady = resolve; });
   const sess = await VoiceSession.create({
     sttModel: 'auto',
     ttsModel: null,
@@ -75,7 +78,11 @@ async function main() {
     audioIo: false,
     endSilenceMs: 350,
     onSpeechState: (s) => events.push(s),
-    onUtterance: (u) => utts.push(u.text.trim()),
+    onUtterance: (u) => {
+      utts.push(u.text.trim());
+      utteranceReady();
+    },
+    onError: (status, message) => errors.push({ status, message }),
     registry: reg,
   });
   sess.start();
@@ -85,11 +92,20 @@ async function main() {
   }
   const sil = new Float32Array(160);
   for (let f = 0; f < 60; f++) sess.pushCapturePcm(sil);
-  await new Promise((r) => setTimeout(r, 300));
+  let deliveryTimeout;
+  try {
+    sess.stop();
+    // Native work is drained. Give the JS thread its queued callbacks.
+    await Promise.race([firstUtterance, new Promise((resolve) => {
+      deliveryTimeout = setTimeout(resolve, 2000);
+    })]);
+  } finally {
+    clearTimeout(deliveryTimeout);
+    sess.close();
+  }
   const sessMs = +(performance.now() - t2).toFixed(2);
-  sess.stop();
-  sess.close();
 
+  assert.deepEqual(errors, []);
   assert.ok(events.includes(true) && events.includes(false), `Node VAD events=${events}`);
   assert.ok(utts.length >= 1 && utts[0].length > 0, `Node utterances=${utts}`);
 
