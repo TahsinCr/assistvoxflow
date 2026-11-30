@@ -45,6 +45,7 @@ avf_tts_config_t avf_tts_config_default(void) {
 }
 
 avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tts) {
+    assistvoxflow::core::configure_allocator_for_large_models();
     if (!config || !out_tts || config->struct_size < sizeof(avf_tts_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_tts_config_t or out_tts");
     }

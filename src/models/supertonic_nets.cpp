@@ -7808,7 +7808,7 @@ void free_vector_step_one_graph_cache(vector_step_one_graph_cache & cache) {
         cache.ctx = nullptr;
     }
     cache.gf = nullptr;
-    cache.buf.clear();
+    std::vector<uint8_t>().swap(cache.buf);
     cache.model = nullptr;
     cache.generation_id = 0;
     cache.L = 0;
@@ -8527,7 +8527,7 @@ void free_vector_loop_one_graph_cache(vector_loop_one_graph_cache & cache) {
         cache.ctx = nullptr;
     }
     cache.gf = nullptr;
-    cache.buf.clear();
+    std::vector<uint8_t>().swap(cache.buf);
     cache.model = nullptr;
     cache.generation_id = 0;
     cache.L = 0;
