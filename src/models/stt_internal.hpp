@@ -34,7 +34,8 @@ avf_status_t avf_balbal_transcribe_ex(struct avf_balbal * balbal,
                                       size_t n_samples,
                                       int32_t max_refiner_loops,
                                       avf_stt_result_t * out_result,
-                                      bool adaptive_final = false);
+                                      bool adaptive_final = false,
+                                      const char * language = nullptr);
 #ifdef __cplusplus
 }
 #endif

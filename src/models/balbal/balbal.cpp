@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -146,16 +147,40 @@ avf_status_t avf_balbal_transcribe_ex(
     size_t n_samples,
     int32_t max_refiner_loops,
     avf_stt_result_t * out_result,
-    bool adaptive_final) {
+    bool adaptive_final,
+    const char * language) {
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
     std::memset(out_result, 0, sizeof(*out_result));
+    const std::string_view requested_language = language ? language : "";
     if (!samples_16k_f32 || n_samples == 0) {
         out_result->text = dup_cstr("");
-        std::snprintf(out_result->language, sizeof(out_result->language), "tr");
+        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
+                      balbal_output_language(requested_language, {}));
         return AVF_OK;
     }
+
+    // Digital silence is safe to shorten; keep context around the speech edges.
+    constexpr float silence_floor = 1.0e-7f;
+    constexpr size_t silence_context = 2560; // 160 ms at 16 kHz
+    constexpr size_t min_trim = 1600;
+    const auto is_silent = [](float sample) { return std::abs(sample) <= silence_floor; };
+    size_t first = 0;
+    while (first < n_samples && is_silent(samples_16k_f32[first])) ++first;
+    if (first == n_samples) {
+        out_result->text = dup_cstr("");
+        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
+                      balbal_output_language(requested_language, {}));
+        return AVF_OK;
+    }
+    size_t end = n_samples;
+    while (end > first + 1 && is_silent(samples_16k_f32[end - 1])) --end;
+    const size_t trim_left = first > silence_context + min_trim ? first - silence_context : 0;
+    const size_t trailing = n_samples - end;
+    const size_t trim_right = trailing > silence_context + min_trim ? trailing - silence_context : 0;
+    samples_16k_f32 += trim_left;
+    n_samples -= trim_left + trim_right;
 
     // Pad short clips to at least 4000 samples (0.25s)
     std::vector<float> padded_pcm;
@@ -173,7 +198,8 @@ avf_status_t avf_balbal_transcribe_ex(
     compute_balbal_mel(*balbal, pcm_ptr, pcm_len, mel_data, mel_frames);
     if (mel_frames <= 0) {
         out_result->text = dup_cstr("");
-        std::snprintf(out_result->language, sizeof(out_result->language), "tr");
+        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
+                      balbal_output_language(requested_language, {}));
         return AVF_OK;
     }
 
@@ -291,6 +317,10 @@ avf_status_t avf_balbal_transcribe_ex(
         x = layer_norm_layer(ctx, x, balbal->get(pfx + "norm_out.weight"), balbal->get(pfx + "norm_out.bias"));
     }
 
+    const int32_t effective_loops = max_refiner_loops < 0
+        ? balbal->hp.refiner_loops
+        : std::min(max_refiner_loops, balbal->hp.refiner_loops);
+
     // CTC Base Head -> [V+1, T_enc]
     struct ggml_tensor * base_logits = linear_layer(ctx, x, balbal->get("decoder.decoder_layers.0.weight"), balbal->get("decoder.decoder_layers.0.bias"));
     struct ggml_tensor * base_lp = ggml_log(ctx, ggml_soft_max(ctx, base_logits));
@@ -318,7 +348,13 @@ avf_status_t avf_balbal_transcribe_ex(
 
     struct ggml_cgraph * gf0 = ggml_new_graph_custom(ctx, 8192, false);
     ggml_build_forward_expand(gf0, base_lp);
-    ggml_build_forward_expand(gf0, memory);
+    struct ggml_tensor * base_ids = nullptr;
+    if (effective_loops > 0) {
+        base_ids = ggml_argmax(ctx, base_lp);
+        ggml_set_output(base_ids);
+        ggml_build_forward_expand(gf0, base_ids);
+        ggml_build_forward_expand(gf0, memory);
+    }
 
     if (!ggml_backend_sched_alloc_graph(balbal->sched, gf0)) {
         ggml_free(ctx);
@@ -356,21 +392,20 @@ avf_status_t avf_balbal_transcribe_ex(
 
     const int64_t V1 = balbal->hp.vocab_size + 1;
     std::vector<float> base_lp_host(static_cast<size_t>(V1 * T_enc));
-    std::vector<float> memory_host(static_cast<size_t>(rw * T_enc));
     ggml_backend_tensor_get(base_lp, base_lp_host.data(), 0, base_lp_host.size() * sizeof(float));
-    ggml_backend_tensor_get(memory, memory_host.data(), 0, memory_host.size() * sizeof(float));
+    std::vector<float> memory_host;
+    std::vector<int32_t> prediction_ids;
+    if (effective_loops > 0) {
+        memory_host.resize(static_cast<size_t>(rw * T_enc));
+        ggml_backend_tensor_get(memory, memory_host.data(), 0, memory_host.size() * sizeof(float));
+        prediction_ids.resize(static_cast<size_t>(T_enc));
+        ggml_backend_tensor_get(base_ids, prediction_ids.data(), 0, prediction_ids.size() * sizeof(int32_t));
+    }
     ggml_backend_sched_reset(balbal->sched);
     ggml_free(ctx);
 
-    const int32_t effective_loops = (max_refiner_loops < 0)
-        ? balbal->hp.refiner_loops
-        : std::min(max_refiner_loops, balbal->hp.refiner_loops);
-
-    std::vector<float> probs_host = base_lp_host;
-    std::vector<float> state_host;
-    if (effective_loops > 0) {
-        state_host = memory_host;
-    }
+    std::vector<float> probs_host;
+    std::vector<float> state_host(memory_host.size());
 
     const bool has_pkm = balbal->get("ctc_extra.acoustic_memory.query.weight") != nullptr;
     const bool use_mmap_pkm = has_pkm && balbal->pkm_values_ptr != nullptr &&
@@ -392,6 +427,10 @@ avf_status_t avf_balbal_transcribe_ex(
     std::string stable_text;
 
     for (int32_t pass = 0; pass < effective_loops; ++pass) {
+        const auto & input_state = pass == 0 ? memory_host : state_host;
+        const bool last_pass = pass + 1 == effective_loops;
+        const bool check_stability = adaptive_final && effective_loops >= 3 &&
+            (pass == effective_loops - 3 || pass == effective_loops - 2);
 
         // Subgraph A: recalled + PKM query & top-k candidate selection
         {
@@ -399,12 +438,10 @@ avf_status_t avf_balbal_transcribe_ex(
             struct ggml_context * pctx = ggml_init(pparams);
             struct ggml_tensor * st_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
-            struct ggml_tensor * pr_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, V1, T_enc);
+            struct ggml_tensor * pred_ids = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, T_enc);
             ggml_set_input(st_in);
             ggml_set_input(mem_in);
-            ggml_set_input(pr_in);
-
-            struct ggml_tensor * pred_ids = ggml_argmax(pctx, pr_in);
+            ggml_set_input(pred_ids);
             struct ggml_tensor * predicted = ggml_get_rows(pctx, balbal->get("ctc_extra.embedding.weight"), pred_ids);
             struct ggml_tensor * recalled = layer_norm_layer(
                 pctx,
@@ -451,9 +488,9 @@ avf_status_t avf_balbal_transcribe_ex(
                 ggml_free(pctx);
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to alloc Balbal refiner subgraph A");
             }
-            ggml_backend_tensor_set(st_in, state_host.data(), 0, state_host.size() * sizeof(float));
+            ggml_backend_tensor_set(st_in, input_state.data(), 0, input_state.size() * sizeof(float));
             ggml_backend_tensor_set(mem_in, memory_host.data(), 0, memory_host.size() * sizeof(float));
-            ggml_backend_tensor_set(pr_in, probs_host.data(), 0, probs_host.size() * sizeof(float));
+            ggml_backend_tensor_set(pred_ids, prediction_ids.data(), 0, prediction_ids.size() * sizeof(int32_t));
             if (ggml_backend_sched_graph_compute(balbal->sched, gfa) != GGML_STATUS_SUCCESS) {
                 ggml_backend_sched_reset(balbal->sched);
                 ggml_free(pctx);
@@ -562,19 +599,19 @@ avf_status_t avf_balbal_transcribe_ex(
                     }
                 };
 
-                const int32_t n_workers = (T_enc >= 16 && balbal->threads > 1)
-                    ? std::min<int32_t>(balbal->threads, static_cast<int32_t>(T_enc))
-                    : 1;
+                const int32_t n_workers = static_cast<int32_t>(
+                    std::clamp<int64_t>(T_enc / 12, 1, balbal->threads));
                 if (n_workers <= 1) {
                     process_frames(0, T_enc);
                 } else {
                     std::vector<std::thread> pool;
-                    pool.reserve(n_workers);
-                    for (int32_t w = 0; w < n_workers; ++w) {
+                    pool.reserve(n_workers - 1);
+                    for (int32_t w = 1; w < n_workers; ++w) {
                         const int64_t t0 = (static_cast<int64_t>(w) * T_enc) / n_workers;
                         const int64_t t1 = (static_cast<int64_t>(w + 1) * T_enc) / n_workers;
                         if (t0 < t1) pool.emplace_back(process_frames, t0, t1);
                     }
+                    process_frames(0, T_enc / n_workers);
                     for (auto & th : pool) th.join();
                 }
             }
@@ -657,19 +694,26 @@ avf_status_t avf_balbal_transcribe_ex(
             struct ggml_tensor * new_state = layer_norm_layer(pctx, ggml_add(pctx, st_in, delta_state), balbal->get("ctc_extra.state_norm.weight"), balbal->get("ctc_extra.state_norm.bias"));
             struct ggml_tensor * delta_lp = linear_layer(pctx, new_state, balbal->get("ctc_extra.output.weight"), balbal->get("ctc_extra.output.bias"));
             struct ggml_tensor * new_probs = ggml_log(pctx, ggml_soft_max(pctx, ggml_add(pctx, blp_in, delta_lp)));
-            ggml_set_output(new_state);
-            ggml_set_output(new_probs);
-
             struct ggml_cgraph * gfb = ggml_new_graph_custom(pctx, 2048, false);
-            ggml_build_forward_expand(gfb, new_state);
-            ggml_build_forward_expand(gfb, new_probs);
+            if (last_pass || check_stability) {
+                ggml_set_output(new_probs);
+                ggml_build_forward_expand(gfb, new_probs);
+            }
+            struct ggml_tensor * next_ids = nullptr;
+            if (!last_pass) {
+                next_ids = ggml_argmax(pctx, new_probs);
+                ggml_set_output(new_state);
+                ggml_set_output(next_ids);
+                ggml_build_forward_expand(gfb, new_state);
+                ggml_build_forward_expand(gfb, next_ids);
+            }
             if (!ggml_backend_sched_alloc_graph(balbal->sched, gfb)) {
                 ggml_free(pctx);
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to alloc Balbal refiner subgraph B");
             }
             ggml_backend_tensor_set(rec_in, recalled_host.data(), 0, recalled_host.size() * sizeof(float));
             ggml_backend_tensor_set(mem_in, memory_host.data(), 0, memory_host.size() * sizeof(float));
-            ggml_backend_tensor_set(st_in, state_host.data(), 0, state_host.size() * sizeof(float));
+            ggml_backend_tensor_set(st_in, input_state.data(), 0, input_state.size() * sizeof(float));
             ggml_backend_tensor_set(blp_in, base_lp_host.data(), 0, base_lp_host.size() * sizeof(float));
             if (has_pkm) {
                 if (use_mmap_pkm) {
@@ -684,13 +728,18 @@ avf_status_t avf_balbal_transcribe_ex(
                 ggml_free(pctx);
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Balbal refiner subgraph B compute failed");
             }
-            ggml_backend_tensor_get(new_state, state_host.data(), 0, state_host.size() * sizeof(float));
-            ggml_backend_tensor_get(new_probs, probs_host.data(), 0, probs_host.size() * sizeof(float));
+            if (next_ids) {
+                ggml_backend_tensor_get(new_state, state_host.data(), 0, state_host.size() * sizeof(float));
+                ggml_backend_tensor_get(next_ids, prediction_ids.data(), 0, prediction_ids.size() * sizeof(int32_t));
+            }
+            if (last_pass || check_stability) {
+                probs_host.resize(base_lp_host.size());
+                ggml_backend_tensor_get(new_probs, probs_host.data(), 0, probs_host.size() * sizeof(float));
+            }
             ggml_backend_sched_reset(balbal->sched);
             ggml_free(pctx);
         }
-        if (adaptive_final && effective_loops >= 3 &&
-            (pass == effective_loops - 3 || pass == effective_loops - 2)) {
+        if (check_stability) {
             bool high_margin = false;
             auto candidate = decode_ctc_greedy(*balbal, probs_host.data(), T_enc, &high_margin);
             if (high_margin && candidate == previous_text) {
@@ -701,13 +750,33 @@ avf_status_t avf_balbal_transcribe_ex(
         }
     }
 
-    std::string text = stable_text.empty() ? decode_ctc_greedy(*balbal, probs_host.data(), T_enc)
-                                           : std::move(stable_text);
-    if (balbal->itn) {
+    const auto & output_probs = effective_loops == 0 ? base_lp_host : probs_host;
+    // Only final, uncertain English results use the bounded CTC search. Partial
+    // hypotheses and high-margin final results stay on the deterministic greedy path.
+    const bool try_alternative = max_refiner_loops < 0 && stable_text.empty() && T_enc <= 4000;
+    bool high_margin = false;
+    std::string text = stable_text.empty()
+        ? decode_ctc_greedy(*balbal, output_probs.data(), T_enc, try_alternative ? &high_margin : nullptr)
+        : std::move(stable_text);
+    const char * output_language = balbal_output_language(requested_language, text);
+    if (try_alternative && !high_margin && !text.empty() && std::strcmp(output_language, "en") == 0) {
+        std::string alternative = decode_ctc_prefix(*balbal, output_probs.data(), T_enc);
+        const auto letters = [](const std::string & value) {
+            return std::count_if(value.begin(), value.end(),
+                [](unsigned char c) { return std::isalnum(c) || c >= 0x80; });
+        };
+        const auto before = letters(text);
+        const auto after = letters(alternative);
+        // Prefer alternate spellings and boundaries while guarding against dropping spoken words.
+        if (after > 0 && after >= before - 1 && after <= before + (before >= 16 ? before / 8 : 2)) {
+            text = std::move(alternative);
+        }
+    }
+    if (balbal->itn && std::strcmp(output_language, "tr") == 0) {
         text = apply_turkish_itn(text);
     }
     out_result->text = dup_cstr(text);
-    std::snprintf(out_result->language, sizeof(out_result->language), "tr");
+    std::snprintf(out_result->language, sizeof(out_result->language), "%s", output_language);
     if (balbal->low_memory_idle && balbal->pkm_mmap.is_open() && balbal->pkm_mmap_len > 0) {
         balbal->pkm_mmap.release_range(balbal->pkm_mmap_off, balbal->pkm_mmap_len);
     }

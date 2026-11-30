@@ -109,8 +109,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         auto * handle = new avf_stt();
         handle->engine = avf_stt::Engine::Balbal;
         handle->balbal = balbal;
-        handle->language = (config->language && config->language[0]) ? config->language : "tr";
-        if (handle->language == "auto") handle->language = "tr";
+        handle->language = (config->language && config->language[0]) ? config->language : "auto";
         handle->threads = bcfg.threads;
         handle->temperature = bcfg.temperature;
         const char * be = avf_balbal_active_backend(balbal);
@@ -203,9 +202,6 @@ avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_
     }
     if (options->language) {
         stt->language = options->language[0] ? options->language : "auto";
-        if (stt->engine == avf_stt::Engine::Balbal && stt->language == "auto") {
-            stt->language = "tr";
-        }
     }
     if (options->temperature >= 0.0f) {
         stt->temperature = (stt->engine == avf_stt::Engine::Balbal && options->temperature == 0.0f)
@@ -247,7 +243,8 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or out_result");
     }
     if (stt->engine == avf_stt::Engine::Balbal) {
-        return avf_balbal_transcribe(stt->balbal, samples_16k_f32, n_samples, out_result);
+        return avf_balbal_transcribe_ex(stt->balbal, samples_16k_f32, n_samples, -1, out_result,
+                                       false, stt->language.c_str());
     }
     if (!samples_16k_f32 && n_samples > 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM pointer is null for a non-empty input");

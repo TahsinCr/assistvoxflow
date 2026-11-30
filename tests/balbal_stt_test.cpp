@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -48,6 +49,14 @@ int main() {
         CHECK(res.text != nullptr && std::strlen(res.text) > 0);
         std::printf("BalbalSTT [%s]: %s\n", be, res.text);
         CHECK(std::string(res.text).find("Merhaba") != std::string::npos);
+        CHECK(std::strcmp(res.language, "tr") == 0);
+        avf_stt_result_free(&res);
+
+        CHECK(wav.n_samples > 0 && wav.n_samples <= 16000 * 60);
+        std::vector<float> padded(wav.n_samples + 32000, 0.0f);
+        std::memcpy(padded.data() + 16000, wav.samples, wav.n_samples * sizeof(float));
+        CHECK(avf_balbal_transcribe(handle, padded.data(), padded.size(), &res) == AVF_OK);
+        CHECK(res.text != nullptr && std::string(res.text).find("Merhaba") != std::string::npos);
         avf_stt_result_free(&res);
 
         // Exercise public Level-1 STT wrapper + runtime options + adaptive final streaming
@@ -79,8 +88,31 @@ int main() {
         CHECK(avf_stt_stream_flush(stream, &res_adapt) == AVF_OK);
         CHECK(res_adapt.text != nullptr && std::strlen(res_adapt.text) > 0);
         CHECK(std::string(res_adapt.text).find("Merhaba") != std::string::npos);
+        CHECK(std::strcmp(res_adapt.language, "tr") == 0);
         avf_stt_result_free(&res_adapt);
         avf_stt_stream_free(stream);
+
+        ropts.language = "en-US";
+        CHECK(avf_stt_set_options(stt, &ropts) == AVF_OK);
+        const std::vector<float> silence(32000);
+        CHECK(avf_stt_transcribe_pcm(stt, silence.data(), silence.size(), &res) == AVF_OK);
+        CHECK(res.text != nullptr && res.text[0] == '\0');
+        CHECK(std::strcmp(res.language, "en") == 0);
+        avf_stt_result_free(&res);
+
+        if (std::filesystem::exists(AVF_BALBAL_TEST_WAV_EN)) {
+            avf_audio_buffer_t english{};
+            CHECK(avf_audio_load_file(AVF_BALBAL_TEST_WAV_EN, 16000, 1, &english) == AVF_OK);
+            for (const char * language : {"en-US", "auto"}) {
+                ropts.language = language;
+                CHECK(avf_stt_set_options(stt, &ropts) == AVF_OK);
+                CHECK(avf_stt_transcribe_pcm(stt, english.samples, english.n_samples, &res) == AVF_OK);
+                CHECK(res.text != nullptr && std::strstr(res.text, "voice") != nullptr);
+                CHECK(std::strcmp(res.language, "en") == 0);
+                avf_stt_result_free(&res);
+            }
+            avf_audio_buffer_free(&english);
+        }
         avf_stt_free(stt);
 
         avf_audio_buffer_free(&wav);

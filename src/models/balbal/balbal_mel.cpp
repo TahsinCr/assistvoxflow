@@ -15,11 +15,13 @@ void build_sin_pos_emb(int64_t T, int32_t d_model, std::vector<float> & out) {
     const int64_t L = 2 * T - 1;
     out.resize(static_cast<size_t>(L * d_model));
     const double scale = -std::log(10000.0) / static_cast<double>(d_model);
+    std::vector<double> frequencies(static_cast<size_t>((d_model + 1) / 2));
+    for (size_t k = 0; k < frequencies.size(); ++k) frequencies[k] = std::exp(2.0 * k * scale);
     for (int64_t i = 0; i < L; ++i) {
         const double pos = static_cast<double>((T - 1) - i);
         float * row = out.data() + i * d_model;
         for (int32_t k = 0; k < d_model; k += 2) {
-            const double div = std::exp(static_cast<double>(k) * scale);
+            const double div = frequencies[k / 2];
             row[k] = static_cast<float>(std::sin(pos * div));
             if (k + 1 < d_model) {
                 row[k + 1] = static_cast<float>(std::cos(pos * div));
@@ -31,11 +33,13 @@ void build_sin_pos_emb(int64_t T, int32_t d_model, std::vector<float> & out) {
 void build_refiner_pos_emb(int64_t T, int32_t width, std::vector<float> & out) {
     out.resize(static_cast<size_t>(T * width));
     const double scale = -std::log(10000.0) / static_cast<double>(width);
+    std::vector<double> frequencies(static_cast<size_t>((width + 1) / 2));
+    for (size_t k = 0; k < frequencies.size(); ++k) frequencies[k] = std::exp(2.0 * k * scale);
     for (int64_t i = 0; i < T; ++i) {
         const double pos = static_cast<double>(i);
         float * row = out.data() + i * width;
         for (int32_t k = 0; k < width; k += 2) {
-            const double div = std::exp(static_cast<double>(k) * scale);
+            const double div = frequencies[k / 2];
             row[k] = static_cast<float>(std::sin(pos * div));
             if (k + 1 < width) {
                 row[k + 1] = static_cast<float>(std::cos(pos * div));
@@ -147,186 +151,34 @@ void compute_balbal_mel(
         }
     }
 
-    // Utterance-level per-mel normalization
+    // Accumulate per-band statistics in frame order over contiguous mel rows.
+    std::vector<double> means(n_mels), variances(n_mels);
+    for (int64_t t = 0; t < out_frames; ++t) {
+        const float * row = out_mel.data() + t * n_mels;
+        for (int32_t m = 0; m < n_mels; ++m) means[m] += row[m];
+    }
+    for (double & mean : means) mean /= static_cast<double>(out_frames);
+    for (int64_t t = 0; t < out_frames; ++t) {
+        const float * row = out_mel.data() + t * n_mels;
+        for (int32_t m = 0; m < n_mels; ++m) {
+            const double d = row[m] - means[m];
+            variances[m] += d * d;
+        }
+    }
+    std::vector<float> mean_f32(n_mels), inv_std(n_mels);
     for (int32_t m = 0; m < n_mels; ++m) {
-        double sum = 0.0;
-        for (int64_t t = 0; t < out_frames; ++t) sum += out_mel[static_cast<size_t>(t) * n_mels + m];
-        const double mean = sum / static_cast<double>(out_frames);
-        double var = 0.0;
-        for (int64_t t = 0; t < out_frames; ++t) {
-            const double d = out_mel[static_cast<size_t>(t) * n_mels + m] - mean;
-            var += d * d;
-        }
-        const float inv_std = 1.0f / std::sqrt(static_cast<float>(var / std::max<int64_t>(1, out_frames - 1)) + 1e-5f);
-        for (int64_t t = 0; t < out_frames; ++t) {
-            float & v = out_mel[static_cast<size_t>(t) * n_mels + m];
-            v = (v - static_cast<float>(mean)) * inv_std;
-        }
+        mean_f32[m] = static_cast<float>(means[m]);
+        inv_std[m] = 1.0f / std::sqrt(static_cast<float>(
+            variances[m] / std::max<int64_t>(1, out_frames - 1)) + 1e-5f);
+    }
+    for (int64_t t = 0; t < out_frames; ++t) {
+        float * row = out_mel.data() + t * n_mels;
+        for (int32_t m = 0; m < n_mels; ++m) row[m] = (row[m] - mean_f32[m]) * inv_std[m];
     }
     if (out_frames > 1) {
         out_frames -= 1;
         out_mel.resize(static_cast<size_t>(out_frames * n_mels));
     }
-}
-
-std::string decode_ctc_greedy(
-    const avf_balbal & b,
-    const float * log_probs, // [V+1, T]
-    int64_t T,
-    bool * high_margin) {
-    const int32_t V = b.hp.vocab_size;
-    const int32_t stride = V + 1;
-    int32_t prev = -1;
-    bool confident = true;
-    std::string text;
-    for (int64_t t = 0; t < T; ++t) {
-        const float * row = log_probs + t * stride;
-        int32_t best_id = 0;
-        float best_val = -std::numeric_limits<float>::infinity();
-        float runner_up = best_val;
-        for (int32_t c = 0; c < stride; ++c) {
-            float v = row[c] / std::max(0.05f, b.temperature);
-            if (c == V) v += b.blank_bias;
-            if (v > best_val) {
-                if (high_margin) runner_up = best_val;
-                best_val = v;
-                best_id = c;
-            } else if (high_margin && v > runner_up) {
-                runner_up = v;
-            }
-        }
-        if (best_id != V && best_id != prev && best_id >= 0 && static_cast<size_t>(best_id) < b.tokens.size()) {
-            if (high_margin && !(best_val - runner_up >= 1.25f)) confident = false;
-            const std::string & p = b.tokens[best_id];
-            // SentencePiece U+2581 (\xe2\x96\x81) -> space
-            size_t pos = 0;
-            while (pos < p.size()) {
-                if (pos + 2 < p.size() &&
-                    static_cast<unsigned char>(p[pos]) == 0xE2 &&
-                    static_cast<unsigned char>(p[pos + 1]) == 0x96 &&
-                    static_cast<unsigned char>(p[pos + 2]) == 0x81) {
-                    if (!text.empty()) text.push_back(' ');
-                    pos += 3;
-                } else {
-                    text.push_back(p[pos]);
-                    ++pos;
-                }
-            }
-        }
-        prev = best_id;
-    }
-    if (high_margin) *high_margin = confident && !text.empty();
-    return text;
-}
-
-std::string apply_turkish_itn(const std::string & input) {
-    if (input.empty()) return input;
-    static const std::unordered_map<std::string, int64_t> ones = {
-        {"sıfır", 0}, {"bir", 1}, {"iki", 2}, {"üç", 3}, {"dört", 4},
-        {"beş", 5}, {"altı", 6}, {"yedi", 7}, {"sekiz", 8}, {"dokuz", 9}
-    };
-    static const std::unordered_map<std::string, int64_t> tens = {
-        {"on", 10}, {"yirmi", 20}, {"otuz", 30}, {"kırk", 40}, {"elli", 50},
-        {"altmış", 60}, {"yetmiş", 70}, {"seksen", 80}, {"doksan", 90}
-    };
-    static const std::unordered_map<std::string, int64_t> scales = {
-        {"bin", 1000}, {"milyon", 1000000}, {"milyar", 1000000000}
-    };
-
-    auto tr_lower = [](const std::string & s) {
-        std::string out;
-        out.reserve(s.size());
-        for (size_t i = 0; i < s.size(); ++i) {
-            unsigned char c = static_cast<unsigned char>(s[i]);
-            if (c < 0x80) {
-                out.push_back(static_cast<char>(std::tolower(c)));
-            } else if (i + 1 < s.size() && c == 0xC4 && static_cast<unsigned char>(s[i + 1]) == 0xB0) {
-                out.push_back('i'); ++i; // İ -> i
-            } else if (i + 1 < s.size() && c == 0xC3 && static_cast<unsigned char>(s[i + 1]) == 0x87) {
-                out.append("\xC3\xA7"); ++i; // Ç -> ç
-            } else if (i + 1 < s.size() && c == 0xC4 && static_cast<unsigned char>(s[i + 1]) == 0x9E) {
-                out.append("\xC4\x9F"); ++i; // Ğ -> ğ
-            } else if (i + 1 < s.size() && c == 0xC3 && static_cast<unsigned char>(s[i + 1]) == 0x96) {
-                out.append("\xC3\xB6"); ++i; // Ö -> ö
-            } else if (i + 1 < s.size() && c == 0xC5 && static_cast<unsigned char>(s[i + 1]) == 0x9E) {
-                out.append("\xC5\x9F"); ++i; // Ş -> ş
-            } else if (i + 1 < s.size() && c == 0xC3 && static_cast<unsigned char>(s[i + 1]) == 0x9C) {
-                out.append("\xC3\xBC"); ++i; // Ü -> ü
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
-        }
-        return out;
-    };
-
-    std::vector<std::string> words;
-    size_t pos = 0;
-    while (pos < input.size()) {
-        while (pos < input.size() && input[pos] == ' ') ++pos;
-        if (pos >= input.size()) break;
-        size_t end = pos;
-        while (end < input.size() && input[end] != ' ') ++end;
-        words.push_back(input.substr(pos, end - pos));
-        pos = end;
-    }
-
-    std::vector<std::string> out;
-    for (size_t i = 0; i < words.size();) {
-        // Parse maximal sequence of Turkish number words (only convert if >= 2 words or >= 100 or preceded by yüzde)
-        bool is_pct = (tr_lower(words[i]) == "yüzde" && i + 1 < words.size());
-        size_t start = is_pct ? i + 1 : i;
-        size_t j = start;
-        int64_t total = 0;
-        int64_t cur = 0;
-        bool has_num = false;
-        std::string trail;
-        while (j < words.size()) {
-            std::string w = words[j];
-            std::string p;
-            while (!w.empty() && (w.back() == '.' || w.back() == ',' || w.back() == '!' || w.back() == '?' || w.back() == ':' || w.back() == ';')) {
-                p.insert(p.begin(), w.back());
-                w.pop_back();
-            }
-            std::string lw = tr_lower(w);
-            if (auto it = ones.find(lw); it != ones.end()) {
-                cur += it->second;
-                has_num = true;
-            } else if (auto it2 = tens.find(lw); it2 != tens.end()) {
-                cur += it2->second;
-                has_num = true;
-            } else if (lw == "yüz") {
-                cur = (cur == 0 ? 1 : cur) * 100;
-                has_num = true;
-            } else if (auto it3 = scales.find(lw); it3 != scales.end()) {
-                total += (cur == 0 ? 1 : cur) * it3->second;
-                cur = 0;
-                has_num = true;
-            } else {
-                break;
-            }
-            ++j;
-            if (!p.empty()) {
-                trail = p;
-                break;
-            }
-        }
-        const int64_t val = total + cur;
-        const size_t n_words = j - start;
-        if (has_num && (is_pct || n_words >= 2 || val >= 100)) {
-            out.push_back((is_pct ? "%" : "") + std::to_string(val) + trail);
-            i = j;
-        } else {
-            out.push_back(words[i]);
-            ++i;
-        }
-    }
-
-    std::string joined;
-    for (size_t i = 0; i < out.size(); ++i) {
-        if (i > 0) joined.push_back(' ');
-        joined += out[i];
-    }
-    return joined;
 }
 
 } // namespace assistvoxflow::balbal::detail

@@ -11,6 +11,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -55,6 +56,43 @@ void apply_local_agreement(const std::string & hyp_text,
     }
     out_partial = join_words(cur_words, lcp, cur_words.size());
     prev_words = std::move(cur_words);
+}
+
+bool same_balbal_word(std::string_view a, std::string_view b) {
+    const auto trim = [](std::string_view word) {
+        while (!word.empty() && std::string_view(".,!?;:").find(word.back()) != std::string_view::npos) {
+            word.remove_suffix(1);
+        }
+        return word;
+    };
+    a = trim(a);
+    b = trim(b);
+    if (a.size() != b.size()) return false;
+    const auto ascii_lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+    return std::equal(a.begin(), a.end(), b.begin(),
+                      [&](char x, char y) { return ascii_lower(x) == ascii_lower(y); });
+}
+
+size_t apply_balbal_agreement(std::vector<std::string> words,
+                              bool is_final,
+                              std::vector<std::string> & previous,
+                              std::string & confirmed,
+                              std::string & partial) {
+    if (is_final) {
+        confirmed = join_words(words, 0, words.size());
+        previous.clear();
+        return words.size();
+    }
+
+    // CTC can change the rightmost word as the next PCM chunk arrives.
+    // Keep it provisional even if it matches the preceding partial decode.
+    const size_t limit = words.empty() ? 0 : std::min(previous.size(), words.size() - 1);
+    size_t agreed = 0;
+    while (agreed < limit && same_balbal_word(words[agreed], previous[agreed])) ++agreed;
+    confirmed = join_words(words, 0, agreed);
+    partial = join_words(words, agreed, words.size());
+    previous = std::move(words);
+    return agreed;
 }
 
 avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_step_ms) {
@@ -156,8 +194,9 @@ struct avf_stt_stream {
         if (is_balbal) {
             const int32_t max_loops = is_final ? -1 : (is_cpu ? 1 : 2);
             avf_stt_result_t bres{};
-            const auto status = avf_balbal_transcribe_ex(stt->balbal, window_data(), wsize, max_loops, &bres,
-                                                        is_final && adaptive_final_refinement);
+            const auto status = avf_balbal_transcribe_ex(
+                stt->balbal, window_data(), wsize, max_loops, &bres,
+                is_final && adaptive_final_refinement, stt->language.c_str());
             if (status != AVF_OK) {
                 avf_stt_result_free(&bres);
                 return status;
@@ -168,10 +207,9 @@ struct avf_stt_stream {
 
             auto raw_words = split_words(hyp_text);
             const size_t skip = overlap_prefix_len(committed_words, raw_words);
-            std::vector<std::string> trimmed_words(raw_words.begin() + static_cast<ptrdiff_t>(skip), raw_words.end());
-            const std::string adj_hyp = join_words(trimmed_words, 0, trimmed_words.size());
-            apply_local_agreement(adj_hyp, is_final, prev_words, newly_committed, trailing_partial);
-            step_committed_count = split_words(newly_committed).size();
+            raw_words.erase(raw_words.begin(), raw_words.begin() + static_cast<ptrdiff_t>(skip));
+            step_committed_count = apply_balbal_agreement(
+                std::move(raw_words), is_final, prev_words, newly_committed, trailing_partial);
         } else {
             const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
             struct whisper_full_params wparams = whisper_full_default_params(

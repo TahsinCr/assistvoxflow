@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reorganize `src/models/` into clean per-model modules (`balbal/`, `whisper/`, `supertonic/`, `gtcrn/`), migrating pruned `whisper.cpp` and `gtcrn` sources directly under `src/models/` on the shared `QVAC GGML` engine.
 - Improve Supertonic TTS streaming quality and naturalness: conjunction-aware chunk breaks (`scan_for_conjunction`), punctuation-aware pause preservation (300 ms sentence end, 160 ms clause, ~28 ms crossfade on mid-sentence splits), punctuation-aware median speech-rate stabilization (`utterance_ref_spl`) with single-sentence adaptive ceiling (160–170 chars), and stateful studio EQ (`+0.9 dB @ 220 Hz`, `+1.4 dB @ 3.2 kHz`, `-0.8 dB @ 6.8 kHz`).
 - Optimize Balbal mel-filter edge skipping, denoiser streaming FFT buffer reuse, Workbench WAV chunk encoding, and browser capture resampler phase continuity.
+- Trim only digital silence around Balbal utterances, transfer token IDs between refiner stages, and use a bounded CTC search for uncertain English final results.
 
 ### Fixed
 
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compare benchmark rows only when their model, backend and input match. Keep Workbench catalog responses consistent when model files disappear during listing.
 
 - Return the decoder language in streaming STT results and wait for native TTS cancellation before Python stream cleanup completes.
+- Honor explicit Balbal language requests, preserve ambiguous Turkish number phrases, and keep the unfinished rightmost word provisional during streaming.
 - Preserve numeric precision when writing model and runtime JSON, and scope Workbench file operations to temporary audio files or local model filenames.
 - Reuse Supertonic duration previews and enforce the adaptive chunk ceiling on both cold and busy devices.
 - Wait for the asynchronous STT worker in end-to-end tests and timestamp the actual session callback in benchmarks.
