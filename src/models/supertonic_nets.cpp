@@ -1143,9 +1143,6 @@ static bool duration_fit_impl(const supertonic_model & m, int L,
 
 #include "ggml-alloc.h"
 
-#ifdef TTS_CPP_USE_COREML
-#endif
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -3082,9 +3079,6 @@ static bool text_encoder_fit_impl(const supertonic_model & m, int L,
 // === Source: supertonic_vector_estimator.cpp ===
 
 #include "ggml-alloc.h"
-
-#ifdef TTS_CPP_USE_COREML
-#endif
 
 #if defined(TTS_CPP_USE_ACCELERATE)
 #include <Accelerate/Accelerate.h>
@@ -9034,9 +9028,6 @@ void release_vector_estimator_thread_local_caches() {
 // === Source: supertonic_vocoder.cpp ===
 
 #include "ggml-alloc.h"
-
-#ifdef TTS_CPP_USE_COREML
-#endif
 
 #if defined(TTS_CPP_USE_ACCELERATE)
 #include <Accelerate/Accelerate.h>

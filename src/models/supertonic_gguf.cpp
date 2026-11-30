@@ -1157,30 +1157,11 @@ ggml_tensor * attention_for_backend(ggml_context * ctx, ggml_backend_t backend, 
 
 // === Source: supertonic_gguf.cpp ===
 
-#include "ggml-cpu.h"
-#include "gguf.h"
-
-#ifdef TTS_CPP_USE_COREML
-#endif
-
-// The per-backend `#include "ggml-{cuda,metal,vulkan,opencl}.h"`
-// blocks gated on `GGML_USE_<X>` that used to live here are gone:
-// `init_supertonic_backend` below forwards to `backend_selection`'s
-// registry walk, which reaches every backend through
-// `ggml_backend_dev_*` without linking the per-backend static init
-// symbols. Same shape as parakeet-cpp.
-
-#include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <map>
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <stdexcept>
