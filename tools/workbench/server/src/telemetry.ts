@@ -98,59 +98,70 @@ function sampleCpuPct(cpus: os.CpuInfo[]): { procPct: number | null; procPctNorm
   return { procPct, procPctNorm, sysPct };
 }
 
-export async function queryGpus(extraPids: number[] = []): Promise<{ gpus: GpuUsage[]; procVramMb: number | null }> {
+function metric(value: string | undefined): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function queryGpuDevices(): Promise<GpuUsage[]> {
+  const { stdout } = await execFileAsync(
+    'nvidia-smi',
+    ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw', '--format=csv,noheader,nounits'],
+    { timeout: 1200 },
+  );
   const gpus: GpuUsage[] = [];
-  let procVramMb: number | null = null;
-  try {
-    const { stdout } = await execFileAsync(
-      'nvidia-smi',
-      ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw', '--format=csv,noheader,nounits'],
-      { timeout: 1200 },
-    );
-    for (const line of stdout.trim().split('\n')) {
-      if (!line.trim()) continue;
-      const p = line.split(',').map((s) => s.trim());
-      if (p.length >= 7) {
-        const num = (v: string): number | null => {
-          const x = Number(v);
-          return Number.isFinite(x) ? x : null;
-        };
-        gpus.push({
-          index: Number(p[0]) || 0,
-          name: p[1],
-          mem_used_mb: num(p[2]),
-          mem_total_mb: num(p[3]),
-          util_pct: num(p[4]),
-          temp_c: num(p[5]),
-          power_w: num(p[6]),
-        });
-      }
-    }
-    const pidSet = new Set<number>([process.pid, ...extraPids.filter((p) => Number.isFinite(p) && p > 0)]);
-    const { stdout: appOut } = await execFileAsync(
-      'nvidia-smi',
-      ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'],
-      { timeout: 1200 },
-    );
-    let sum = 0;
-    let found = false;
-    for (const line of appOut.trim().split('\n')) {
-      const [pidStr, memStr] = line.split(',').map((s) => s.trim());
-      if (pidSet.has(Number(pidStr))) {
-        sum += Number(memStr) || 0;
-        found = true;
-      }
-    }
-    if (found) procVramMb = Math.round(sum * 10) / 10;
-  } catch {
-    // nvidia-smi unavailable
+  for (const line of stdout.split('\n')) {
+    const [rawIndex, name, used, total, util, temp, power] = line.split(',').map((value) => value.trim());
+    const index = metric(rawIndex);
+    if (index === null || !Number.isInteger(index) || index < 0 || !name || power === undefined) continue;
+    gpus.push({
+      index,
+      name,
+      mem_used_mb: metric(used),
+      mem_total_mb: metric(total),
+      util_pct: metric(util),
+      temp_c: metric(temp),
+      power_w: metric(power),
+    });
   }
-  return { gpus, procVramMb };
+  return gpus;
+}
+
+async function queryGpuProcessMemory(): Promise<Map<number, number>> {
+  const { stdout } = await execFileAsync(
+    'nvidia-smi',
+    ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'],
+    { timeout: 1200 },
+  );
+  const memory = new Map<number, number>();
+  for (const line of stdout.split('\n')) {
+    const [rawPid, rawUsed] = line.split(',').map((value) => value.trim());
+    const pid = metric(rawPid);
+    const used = metric(rawUsed);
+    if (pid === null || !Number.isInteger(pid) || pid <= 0 || used === null || used < 0) continue;
+    memory.set(pid, (memory.get(pid) ?? 0) + used);
+  }
+  return memory;
+}
+
+export async function queryGpus(extraPids: number[] = []): Promise<{ gpus: GpuUsage[]; procVramMb: number | null }> {
+  const [gpus, memory] = await Promise.all([
+    queryGpuDevices().catch(() => []),
+    queryGpuProcessMemory().catch(() => null),
+  ]);
+  let sum: number | null = null;
+  for (const pid of new Set([process.pid, ...extraPids])) {
+    const used = memory?.get(pid);
+    if (used !== undefined) sum = (sum ?? 0) + used;
+  }
+  return { gpus, procVramMb: sum === null ? null : Math.round(sum * 10) / 10 };
 }
 
 export async function memSnapshot(): Promise<MemSnapshot> {
-  const { procVramMb } = await queryGpus();
-  return { rssMb: readProcessRssMb(), vramMb: procVramMb };
+  const memory = await queryGpuProcessMemory().catch(() => null);
+  const used = memory?.get(process.pid);
+  return { rssMb: readProcessRssMb(), vramMb: used === undefined ? null : Math.round(used * 10) / 10 };
 }
 
 export function memDelta(before: MemSnapshot, after: MemSnapshot): { ram_mb: number; vram_mb: number | null } {

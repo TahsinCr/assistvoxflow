@@ -311,43 +311,61 @@ function readCatalog(): any[] {
   }
 }
 
-function listLocalModels() {
-  const entries = fs.existsSync(MODELS_DIR) ? fs.readdirSync(MODELS_DIR, { withFileTypes: true }) : [];
-  const files = entries
-    .filter((e) => e.isFile())
-    .map((e) => {
-      const p = path.join(MODELS_DIR, e.name);
-      return {
-        filename: e.name,
-        path: p,
-        size_mb: Math.round((fs.statSync(p).size / (1024 * 1024)) * 100) / 100,
-      };
-    })
-    .sort((a, b) => a.filename.localeCompare(b.filename));
+type LocalModelKind = 'stt' | 'tts' | 'vad' | 'denoiser';
 
-  return {
-    stt: files.filter(
-      (f) =>
-        (f.filename.startsWith('ggml-') && f.filename.endsWith('.bin') && !f.filename.includes('silero')) ||
-        (f.filename.startsWith('balbal-') && f.filename.endsWith('.gguf')),
-    ),
-    tts: files.filter((f) => f.filename.endsWith('.gguf') && !f.filename.startsWith('balbal-')),
-    vad: files.filter((f) => f.filename.includes('silero') && f.filename.endsWith('.bin')),
-    denoiser: files.filter((f) => f.filename.includes('gtcrn') && f.filename.endsWith('.safetensors')),
-  };
+function localModelKind(filename: string): LocalModelKind | null {
+  if (filename.endsWith('.bin')) {
+    if (filename.includes('silero')) return 'vad';
+    if (filename.startsWith('ggml-')) return 'stt';
+  }
+  if (filename.endsWith('.gguf')) return filename.startsWith('balbal-') ? 'stt' : 'tts';
+  if (filename.includes('gtcrn') && filename.endsWith('.safetensors')) return 'denoiser';
+  return null;
 }
 
-function catalogWithStatus() {
-  return readCatalog().map((m) => {
-    const p = path.join(MODELS_DIR, m.filename);
-    const exists = fs.existsSync(p) && fs.statSync(p).isFile();
-    return {
-      ...m,
-      downloaded: exists,
-      size_mb: exists ? Math.round((fs.statSync(p).size / (1024 * 1024)) * 100) / 100 : null,
-      download_state: downloadStates.get(m.filename) || null,
-    };
-  });
+function ignoreMissingModel<T>(err: NodeJS.ErrnoException, fallback: T): T {
+  if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return fallback;
+  throw err;
+}
+
+async function modelInventory() {
+  const catalog = readCatalog();
+  const catalogNames = new Set(catalog.map((model) => model.filename));
+  const entries = await fs.promises.readdir(MODELS_DIR, { withFileTypes: true })
+    .catch((err) => ignoreMissingModel(err, []));
+  type LocalModel = { filename: string; path: string; size_mb: number };
+  const models: Record<LocalModelKind, LocalModel[]> = {
+    stt: [], tts: [], vad: [], denoiser: [],
+  };
+  const sizes = new Map<string, number>();
+
+  const stats = await Promise.all(entries.map(async (entry) => {
+    const kind = entry.isFile() ? localModelKind(entry.name) : null;
+    if (!kind && !catalogNames.has(entry.name)) return null;
+
+    const modelPath = path.join(MODELS_DIR, entry.name);
+    const stat = await fs.promises.stat(modelPath).catch((err) => ignoreMissingModel(err, null));
+    if (!stat?.isFile()) return null;
+    const size_mb = Math.round((stat.size / (1024 * 1024)) * 100) / 100;
+    return { kind, model: { filename: entry.name, path: modelPath, size_mb } };
+  }));
+  for (const entry of stats) {
+    if (!entry) continue;
+    sizes.set(entry.model.filename, entry.model.size_mb);
+    if (entry.kind) models[entry.kind].push(entry.model);
+  }
+  for (const files of Object.values(models)) {
+    files.sort((a, b) => a.filename.localeCompare(b.filename));
+  }
+  return {
+    models,
+    catalog: catalog.map((model) => ({
+      ...model,
+      downloaded: sizes.has(model.filename),
+      size_mb: sizes.get(model.filename) ?? null,
+      download_state: downloadStates.get(model.filename) ?? null,
+    })),
+  };
 }
 
 function resolveDownloadUrl(m: any): string | null {
@@ -465,8 +483,7 @@ app.get('/api/info', async (_req: Request, res: Response) => {
     res.json({
       ...staticData,
       loaded_models,
-      models: listLocalModels(),
-      catalog: catalogWithStatus(),
+      ...await modelInventory(),
       options: {
         backends: ['auto', 'vulkan', 'gpu', 'cpu'],
         stt_stream_modes: ['none', 'auto', 'local_agreement', 'align_att'],
@@ -510,8 +527,12 @@ app.post('/api/config', (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/models/catalog', (_req: Request, res: Response) => {
-  res.json({ catalog: catalogWithStatus(), models: listLocalModels() });
+app.get('/api/models/catalog', async (_req: Request, res: Response, next) => {
+  try {
+    res.json(await modelInventory());
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.post('/api/models/load', async (req: Request, res: Response) => {
