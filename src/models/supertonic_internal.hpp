@@ -416,7 +416,7 @@ struct EngineOptions {
 // Throwing from this callback aborts synthesis (the exception propagates
 // out of synthesize()).
 using StreamCallback = std::function<void(
-    const float * pcm, std::size_t samples, int chunk_index, bool is_last)>;
+    const float * pcm, std::size_t samples, int sample_rate, int chunk_index, bool is_last)>;
 
 struct SynthesisResult {
     std::vector<float> pcm;
@@ -454,16 +454,10 @@ public:
     // on failure.  Empty `text` is rejected.
     //
     // Not safe to call concurrently on the same Engine instance.
-    SynthesisResult synthesize(const std::string & text);
-
-    // Same as above, but when `options().stream_chunk_tokens > 0` and
-    // `on_chunk` is non-empty, runs the chunked pipeline and invokes
-    // `on_chunk` with each chunk's PCM in order.  The returned
-    // SynthesisResult.pcm still contains the concatenated audio (the
-    // callback is an *addition*, not a replacement).  Falls through to
-    // the batch path when either condition is false.
+    // With a callback, deliver PCM in order without retaining the full audio.
+    // When chunking is disabled the callback receives a single chunk.
     SynthesisResult synthesize(const std::string & text,
-                               const StreamCallback & on_chunk);
+                               const StreamCallback & on_chunk = {});
 
     // Synthesize one caller-selected sentence or clause without splitting it.
     // Non-terminated clauses retain continuation intonation instead of gaining
@@ -1562,7 +1556,7 @@ public:
     OutputResampler(int native_sr, int target_sr);
 
     // Append `native_chunk` and return the newly-stable output samples.
-    std::vector<float> process(const std::vector<float> & native_chunk);
+    std::vector<float> process(std::vector<float> native_chunk);
 
     // Flush the remaining (right-edge) output samples.  Call once, after the
     // last process(); further process()/finish() calls return nothing new.

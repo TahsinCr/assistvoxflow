@@ -16,7 +16,6 @@
 
 struct avf_tts {
     std::unique_ptr<assistvoxflow::tts::TtsEngine> engine;
-    int32_t stream_chunk_tokens = 80;
     std::string active_backend;
 };
 
@@ -65,13 +64,9 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
 
     try {
         auto eng = assistvoxflow::tts::create_supertonic_engine(*config, dev);
-        if (config->prewarm && dev.use_gpu) {
-            (void)eng->synthesize("Merhaba.");
-        }
 
         auto * handle = new avf_tts();
         handle->engine = std::move(eng);
-        handle->stream_chunk_tokens = config->stream_chunk_tokens > 0 ? config->stream_chunk_tokens : 0;
         handle->active_backend = dev.backend_label;
 
         assistvoxflow::core::clear_last_error();
@@ -102,13 +97,7 @@ avf_status_t avf_tts_synthesize(avf_tts_t * tts,
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
     try {
-        assistvoxflow::tts::TtsSynthesis res;
-        if (tts->stream_chunk_tokens > 0) {
-            // Invoke chunked path with lightweight callback so long texts never saturate duration_predictor
-            res = tts->engine->synthesize_stream(text, [](const float *, size_t, int32_t, int32_t, bool) {});
-        } else {
-            res = tts->engine->synthesize(text);
-        }
+        auto res = tts->engine->synthesize(text);
 
         const size_t bytes = res.pcm.size() * sizeof(float);
         float * buf = bytes > 0 ? static_cast<float *>(std::malloc(bytes)) : nullptr;
@@ -121,7 +110,9 @@ avf_status_t avf_tts_synthesize(avf_tts_t * tts,
         out_audio->n_samples = res.pcm.size();
         out_audio->sample_rate = res.sample_rate;
         out_audio->channels = 1;
-        out_audio->duration_s = res.duration_s;
+        out_audio->duration_s = res.sample_rate > 0
+            ? static_cast<float>(out_audio->n_samples) / static_cast<float>(res.sample_rate)
+            : 0.0f;
 
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
@@ -138,18 +129,13 @@ avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts, text, or callback");
     }
     try {
-        if (tts->stream_chunk_tokens > 0) {
-            (void)tts->engine->synthesize_stream(text, [&](const float * pcm,
-                                                             size_t samples,
-                                                             int32_t sr,
-                                                             int32_t chunk_index,
-                                                             bool is_last) {
-                callback(pcm, samples, sr, chunk_index, is_last, user_data);
-            });
-        } else {
-            auto res = tts->engine->synthesize(text);
-            callback(res.pcm.data(), res.pcm.size(), res.sample_rate, 0, true, user_data);
-        }
+        tts->engine->synthesize_stream(text, [&](const float * pcm,
+                                                 size_t samples,
+                                                 int32_t sr,
+                                                 int32_t chunk_index,
+                                                 bool is_last) {
+            callback(pcm, samples, sr, chunk_index, is_last, user_data);
+        });
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const std::exception & e) {
@@ -186,9 +172,6 @@ avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_
     }
     try {
         tts->engine->set_options(*options);
-        if (options->stream_chunk_tokens >= 0) {
-            tts->stream_chunk_tokens = options->stream_chunk_tokens;
-        }
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const std::exception & e) {
