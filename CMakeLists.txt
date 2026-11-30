@@ -85,6 +85,7 @@ if (AVF_ENABLE_STT)
         src/models/stt_stream.cpp
         src/models/balbal/balbal_gguf.cpp
         src/models/balbal/balbal_mel.cpp
+        src/models/balbal/balbal_decode.cpp
         src/models/balbal/balbal.cpp
     )
 endif()
@@ -217,6 +218,7 @@ if (AVF_ENABLE_TESTS)
         target_compile_definitions(avf_balbal_stt_test PRIVATE
             AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
             AVF_BALBAL_TEST_WAV="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_tr_16k.wav"
+            AVF_BALBAL_TEST_WAV_EN="${CMAKE_CURRENT_SOURCE_DIR}/data/audio/tts_supertonic-3-f16_cpu_en_16k.wav"
         )
         add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
 

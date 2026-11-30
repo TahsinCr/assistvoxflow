@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -108,6 +109,8 @@ std::string decode_ctc_greedy(
     const float * log_probs,
     int64_t T,
     bool * high_margin = nullptr);
+std::string decode_ctc_prefix(const avf_balbal & b, const float * log_probs, int64_t frames);
+const char * balbal_output_language(std::string_view requested, std::string_view text);
 std::string apply_turkish_itn(const std::string & input);
 
 } // namespace assistvoxflow::balbal::detail
