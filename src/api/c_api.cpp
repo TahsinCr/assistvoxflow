@@ -214,10 +214,12 @@ avf_status_t avf_recommend_model(avf_model_kind_t kind,
     const bool auto_model = req_model.empty() || req_model == "auto";
     const bool auto_quant = req_quant.empty() || req_quant == "auto";
 
-    avf_hardware_profile_t hw{};
-    hw.struct_size = sizeof(hw);
-    const avf_status_t st = avf_get_hardware_profile(&hw);
-    if (st != AVF_OK) return st;
+    // Only probe GPU/Vulkan hardware when auto-selection actually depends on it.
+    auto probe_hw = [&](avf_hardware_profile_t & hw) -> avf_status_t {
+        hw = avf_hardware_profile_t{};
+        hw.struct_size = sizeof(hw);
+        return avf_get_hardware_profile(&hw);
+    };
 
     if (kind == AVF_MODEL_STT) {
         if (!auto_model) {
@@ -251,6 +253,10 @@ avf_status_t avf_recommend_model(avf_model_kind_t kind,
                                              std::string("Unknown STT model: ") + preferred_model);
         }
 
+        avf_hardware_profile_t hw{};
+        const avf_status_t st = probe_hw(hw);
+        if (st != AVF_OK) return st;
+
         if ((hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
             (hw.vram_mb == 0 || hw.vram_mb >= 4096)) {
             fill_spec(*out_spec, kind, "large-v3-turbo", "q5_0", "ggml-large-v3-turbo-q5_0.bin");
@@ -270,8 +276,14 @@ avf_status_t avf_recommend_model(avf_model_kind_t kind,
             return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
                                              std::string("Unknown TTS model: ") + preferred_model);
         }
-        const bool prefer_f16 = (hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
-                                (hw.vram_mb == 0 || hw.vram_mb >= 2048);
+        bool prefer_f16 = false;
+        if (auto_quant) {
+            avf_hardware_profile_t hw{};
+            const avf_status_t st = probe_hw(hw);
+            if (st != AVF_OK) return st;
+            prefer_f16 = (hw.best_device == AVF_DEVICE_GPU || hw.best_device == AVF_DEVICE_NPU) &&
+                         (hw.vram_mb == 0 || hw.vram_mb >= 2048);
+        }
         const char * q = !auto_quant ? req_quant.c_str() : (prefer_f16 ? "f16" : "q8_0");
         if (std::string(q) == "f16") {
             fill_spec(*out_spec, kind, "supertonic-3", "f16", "supertonic-3-f16.gguf");
