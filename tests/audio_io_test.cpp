@@ -113,6 +113,14 @@ int main() {
     AVF_CHECK(loaded.channels == 1);
     AVF_CHECK(loaded.n_samples == out_written);
     avf_audio_buffer_free(&loaded);
+
+    avf_audio_buffer_t incomplete = save_buf;
+    incomplete.channels = 2;
+    incomplete.n_samples = 3;
+    AVF_CHECK(avf_audio_save_wav(tmp_wav, &incomplete) == AVF_ERR_INVALID_ARG);
+    AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_OK);
+    AVF_CHECK(loaded.n_samples == out_written);
+    avf_audio_buffer_free(&loaded);
     std::remove(tmp_wav);
 
     // 5. Real-time Duplex Stream create / write_playback / start / stop / clear_playback

@@ -412,7 +412,8 @@ avf_status_t avf_audio_load_file(const char * path,
 avf_status_t avf_audio_save_wav(const char * path,
                                 const avf_audio_buffer_t * audio) {
     if (!path || !audio || (!audio->samples && audio->n_samples > 0) ||
-        audio->sample_rate <= 0 || audio->channels <= 0) {
+        audio->sample_rate <= 0 || audio->channels <= 0 ||
+        audio->n_samples % static_cast<size_t>(audio->channels) != 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_audio_save_wav");
     }
     assistvoxflow::core::clear_last_error();

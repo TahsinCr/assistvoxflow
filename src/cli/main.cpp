@@ -186,18 +186,35 @@ int cmd_tts(int argc, char ** argv) {
         scfg.playback_channels = audio.channels;
         avf_audio_stream_t * stream = nullptr;
         avf::check(avf_audio_stream_create(&scfg, &stream));
+        std::unique_ptr<avf_audio_stream_t, decltype(&avf_audio_stream_free)> playback(
+            stream, avf_audio_stream_free);
+        const size_t capacity = avf_audio_stream_playback_available(stream);
         avf::check(avf_audio_stream_start(stream));
-        size_t off = 0;
-        while (off < audio.samples.size()) {
+        const size_t channels = static_cast<size_t>(audio.channels);
+        const size_t frames = audio.samples.size() / channels;
+        size_t queued = 0;
+        const auto stall_timeout = std::chrono::milliseconds(scfg.ring_buffer_ms + 1000);
+        auto deadline = std::chrono::steady_clock::now() + stall_timeout;
+        while (queued < frames) {
             size_t written = 0;
             avf::check(avf_audio_stream_write_playback(
-                stream, audio.samples.data() + off, audio.samples.size() - off, &written));
-            off += written;
-            if (off < audio.samples.size()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                stream, audio.samples.data() + queued * channels, frames - queued, &written));
+            queued += written;
+            if (written > 0) deadline = std::chrono::steady_clock::now() + stall_timeout;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                throw std::runtime_error("Audio playback stopped consuming frames");
+            }
+            if (queued < frames) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
+        while (avf_audio_stream_playback_available(stream) < capacity) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                throw std::runtime_error("Audio playback did not drain");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        // The endpoint can still have frames after the software ring is empty.
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        avf_audio_stream_stop(stream);
-        avf_audio_stream_free(stream);
+        avf::check(avf_audio_stream_stop(stream));
     }
     return 0;
 }
