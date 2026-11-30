@@ -18,12 +18,10 @@ namespace {
 
 // See `release_duration_thread_local_caches` below.  Mirrors the
 // registry in supertonic_vector_estimator.cpp.
-thread_local std::vector<std::function<void()>> g_tl_release_thunks_s17;
-
 struct tl_register_once_s17 {
     template <typename F>
     explicit tl_register_once_s17(F && f) {
-        g_tl_release_thunks_s17.push_back(std::forward<F>(f));
+        register_supertonic_tl_thunk(std::forward<F>(f));
     }
 };
 
@@ -1100,10 +1098,7 @@ bool supertonic_duration_forward_ggml(const supertonic_model & model,
 }
 
 void release_duration_thread_local_caches() {
-    // See `release_vector_estimator_thread_local_caches` for the contract.
-    for (auto & fn : g_tl_release_thunks_s17) {
-        if (fn) fn();
-    }
+    release_all_supertonic_thread_local_caches();
 }
 
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
@@ -1166,10 +1161,8 @@ namespace {
 
 // See `release_text_encoder_thread_local_caches` below for the
 // contract.  Mirrors the registry in supertonic_vector_estimator.cpp.
-thread_local std::vector<std::function<void()>> g_tl_release_thunks_s18;
-
 inline void supertonic_register_tl_cache_s18(std::function<void()> fn) {
-    g_tl_release_thunks_s18.push_back(std::move(fn));
+    register_supertonic_tl_thunk(std::move(fn));
 }
 
 struct tl_register_once_s18 {
@@ -2968,7 +2961,7 @@ bool supertonic_text_encoder_trace_ggml(const supertonic_model & model,
 
         constexpr int MAX_NODES = 768;
         static size_t buf_size = ggml_tensor_overhead() * MAX_NODES + ggml_graph_overhead_custom(MAX_NODES, false);
-        thread_local std::vector<uint8_t> buf(buf_size);
+        std::vector<uint8_t> buf(buf_size);
         ggml_init_params gp = { buf_size, buf.data(), true };
         ggml_context * ctx = ggml_init(gp);
         ggml_cgraph * gf = ggml_new_graph_custom(ctx, MAX_NODES, false);
@@ -3044,10 +3037,7 @@ bool supertonic_text_encoder_trace_ggml(const supertonic_model & model,
 }
 
 void release_text_encoder_thread_local_caches() {
-    // See `release_vector_estimator_thread_local_caches` for the contract.
-    for (auto & fn : g_tl_release_thunks_s18) {
-        if (fn) fn();
-    }
+    release_all_supertonic_thread_local_caches();
 }
 
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
@@ -3124,10 +3114,8 @@ namespace {
 // path against the still-live backend — instead of leaving the
 // gallocr's internal hash tables / per-leaf records resident under
 // the dead-backend skip in `supertonic_safe_gallocr_free`.
-thread_local std::vector<std::function<void()>> g_tl_release_thunks_s19;
-
 inline void supertonic_register_tl_cache_s19(std::function<void()> fn) {
-    g_tl_release_thunks_s19.push_back(std::move(fn));
+    register_supertonic_tl_thunk(std::move(fn));
 }
 
 // Sentinel: a `thread_local` instance of this struct constructed
@@ -9031,19 +9019,7 @@ bool supertonic_vector_step_ggml(const supertonic_model & model,
 }
 
 void release_vector_estimator_thread_local_caches() {
-    // Walk every registered release thunk on the calling thread.  DO NOT
-    // `clear()` the registry afterwards — each `thread_local tl_register_once_s19`
-    // sentinel only constructs once per thread (on first reach of its host
-    // function), so a clear here would leave the registry empty for every
-    // subsequent engine cycle, re-leaking the gallocrs.  The thunks
-    // themselves are cheap (one `std::function` slot each, ~64 bytes) and
-    // safe to re-invoke: each `free_*_cache` is idempotent (cache = {}
-    // after the first call, and the gallocr/ctx are nullptr-guarded), so
-    // a second invocation on the same registry entry from a later engine
-    // cycle's destructor finds an already-empty cache and no-ops.
-    for (auto & fn : g_tl_release_thunks_s19) {
-        if (fn) fn();
-    }
+    release_all_supertonic_thread_local_caches();
 }
 
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
@@ -9086,12 +9062,10 @@ constexpr int kVocoderDilations[10] = {1, 2, 4, 1, 2, 4, 1, 1, 1, 1};
 
 // See `release_vocoder_thread_local_caches` below.  Mirrors the
 // registry in supertonic_vector_estimator.cpp / supertonic_text_encoder.cpp.
-thread_local std::vector<std::function<void()>> g_tl_release_thunks_s20;
-
 struct tl_register_once_s20 {
     template <typename F>
     explicit tl_register_once_s20(F && f) {
-        g_tl_release_thunks_s20.push_back(std::forward<F>(f));
+        register_supertonic_tl_thunk(std::forward<F>(f));
     }
 };
 
@@ -10192,10 +10166,7 @@ bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
 }
 
 void release_vocoder_thread_local_caches() {
-    // See `release_vector_estimator_thread_local_caches` for the contract.
-    for (auto & fn : g_tl_release_thunks_s20) {
-        if (fn) fn();
-    }
+    release_all_supertonic_thread_local_caches();
 }
 
 } // namespace tts_cpp::supertonic::detail
