@@ -192,6 +192,7 @@ def ensure_test_audio_16k(custom_wav: str | None) -> tuple[np.ndarray, np.ndarra
 
 def bench_tts(args: argparse.Namespace) -> list[dict]:
     models = resolve_model_candidates("tts", args.tts_models)
+    input_text = TR_TEXT if args.tts_lang.lower() == "tr" else EN_TEXT
     results: list[dict] = []
     for label, mpath in models:
         for backend in args.backends:
@@ -212,14 +213,14 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
                 active_be = tts.active_backend
 
                 for _ in range(args.warmup):
-                    _ = tts.synthesize(EN_TEXT)
+                    _ = tts.synthesize(input_text)
 
                 batch_ms: list[float] = []
                 audio_dur_s = 0.0
                 sample_rate = 44100
                 for _ in range(args.runs):
                     t1 = time.perf_counter()
-                    res = tts.synthesize(EN_TEXT)
+                    res = tts.synthesize(input_text)
                     batch_ms.append((time.perf_counter() - t1) * 1000.0)
                     audio_dur_s = res.duration_s
                     sample_rate = res.sample_rate
@@ -231,7 +232,7 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
                     ts0 = time.perf_counter()
                     ttfa = None
                     cnt = 0
-                    for _chunk in tts.stream(EN_TEXT):
+                    for _chunk in tts.stream(input_text):
                         if ttfa is None:
                             ttfa = (time.perf_counter() - ts0) * 1000.0
                         cnt += 1
@@ -247,6 +248,7 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
                     "backend_requested": backend,
                     "backend_active": active_be,
                     "language": args.tts_lang,
+                    "input_text": input_text,
                     "voice": args.tts_voice,
                     "steps": args.tts_steps,
                     "sample_rate": sample_rate,
@@ -306,7 +308,7 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
 
                 stats = summarize_latencies(lat_ms)
                 rtf = round((stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
-                sim = similarity(ref, last_text)
+                sim = None if args.audio_file else similarity(ref, last_text)
                 entry = {
                     "model": label,
                     "engine": eng_name,
@@ -323,7 +325,7 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                 results.append(entry)
                 print(
                     f"[STT] {label} ({eng_name}) | {active_be} | mean={stats['mean']} ms "
-                    f"(p95={stats['p95']} ms, rtf={rtf}x) | sim={sim}",
+                    f"(p95={stats['p95']} ms, rtf={rtf}x) | sim={sim if sim is not None else 'n/a'}",
                     flush=True,
                 )
     return results
@@ -436,7 +438,13 @@ def compare_with_previous(current: dict, prev_path: Path) -> None:
     print(f"\n=== Comparison vs {prev_path.name} (schema v{prev.get('schema_version', 1)}) ===", flush=True)
     prev_tts = prev.get("tts") or prev.get("results", {}).get("tts") or []
     for cur in current["results"].get("tts", []):
-        match = next((p for p in prev_tts if cur["model"] in str(p.get("model", ""))), None)
+        match = next((
+            p for p in prev_tts
+            if cur["model"] in str(p.get("model", ""))
+            and p.get("input_text", EN_TEXT) == cur["input_text"]
+            and p.get("language", cur["language"]) == cur["language"]
+            and p.get("backend_requested", cur["backend_requested"]) == cur["backend_requested"]
+        ), None)
         if match:
             old_ms = match.get("batch_ms") or match.get("batch_latency_ms", {}).get("mean")
             new_ms = cur["batch_latency_ms"]["mean"]
@@ -517,10 +525,11 @@ def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
         for r in report["results"]["stt"]:
             lat = r["latency_ms"]
             txt = (r.get("text") or "").replace("|", "\\|").strip()
+            sim = r.get("similarity")
             md.append(
                 f"| `{r['model']}` | `{r['engine']}` | `{r['backend_requested']}` | `{r['backend_active']}` | `{r['language']}` | "
                 f"{r['audio_duration_s']} | {r['cold_load_ms']} | {lat['min']} | **{lat['mean']}** | {lat['p50']} | {lat['p95']} | {lat['max']} | "
-                f"**{r['rtf']}x** | {r['similarity']} | {txt} |"
+                f"**{r['rtf']}x** | {sim if sim is not None else 'n/a'} | {txt} |"
             )
         md.append("")
     if report["results"].get("vad") or report["results"].get("denoiser") or report["results"].get("audio_processor"):
