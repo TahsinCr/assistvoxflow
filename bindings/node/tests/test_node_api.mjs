@@ -88,6 +88,7 @@ async function main() {
 
   // VoiceSession (headless capture + thread-safe callback)
   const events = [];
+  const errors = [];
   const session = await VoiceSession.create({
     sttModel: null,
     ttsModel: null,
@@ -97,6 +98,7 @@ async function main() {
     audioIo: false,
     endSilenceMs: 250,
     onSpeechState: (speaking) => events.push(speaking),
+    onError: (status, message) => errors.push({ status, message }),
   });
   session.start();
   const chunk = new Float32Array(160);
@@ -122,6 +124,7 @@ async function main() {
   session.close();
   console.log('Node VoiceSession VAD events:', events);
   assert.ok(events.includes(true) && events.includes(false));
+  assert.deepEqual(errors, []);
   console.log('Node.js N-API + ModelRegistry tests PASSED.');
 }
 
