@@ -32,7 +32,7 @@ public:
     };
 
     using Array  = std::vector<JsonValue>;
-    using Object = std::map<std::string, JsonValue>;
+    using Object = std::map<std::string, JsonValue, std::less<>>;
 
     JsonValue() : data_(std::monostate{}) {}
     JsonValue(std::nullptr_t) : data_(std::monostate{}) {}
@@ -129,7 +129,7 @@ public:
         return std::get<Object>(data_);
     }
 
-    const JsonValue * find(const std::string & key) const noexcept {
+    const JsonValue * find(std::string_view key) const noexcept {
         if (auto * obj = std::get_if<Object>(&data_)) {
             auto it = obj->find(key);
             return it != obj->end() ? &it->second : nullptr;
@@ -137,13 +137,13 @@ public:
         return nullptr;
     }
 
-    bool contains(const std::string & key) const noexcept {
+    bool contains(std::string_view key) const noexcept {
         return find(key) != nullptr;
     }
 
-    const JsonValue & at(const std::string & key) const {
+    const JsonValue & at(std::string_view key) const {
         const JsonValue * v = find(key);
-        if (!v) throw std::runtime_error("JSON object missing key: " + key);
+        if (!v) throw std::runtime_error("JSON object missing key: " + std::string(key));
         return *v;
     }
 
@@ -164,13 +164,13 @@ public:
         return arr[idx];
     }
 
-    double value_double(const std::string & key, double def) const noexcept {
+    double value_double(std::string_view key, double def) const noexcept {
         const JsonValue * v = find(key);
         if (!v || !v->is_number()) return def;
         return v->as_double();
     }
 
-    int value_int(const std::string & key, int def) const noexcept {
+    int value_int(std::string_view key, int def) const noexcept {
         const JsonValue * v = find(key);
         if (!v || !v->is_integer()) return def;
         try {
@@ -261,8 +261,10 @@ private:
                 const double d = std::get<double>(data_);
                 if (!std::isfinite(d)) {
                     oss << "null";
+                } else if (d == 0.0 && std::signbit(d)) {
+                    oss << "-0.0";
                 } else {
-                    oss << std::setprecision(15) << d;
+                    oss << std::setprecision(std::numeric_limits<double>::max_digits10) << d;
                 }
                 break;
             }

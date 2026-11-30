@@ -75,6 +75,10 @@ int main() {
     CHECK(reparsed.value_int("samples", 0) == 7);
     CHECK(std::fabs(reparsed.value_double("rtf_ema", 0.0) - 0.215) < 1e-9);
     CHECK(reparsed.at("note").as_string() == "line1\n\"quoted\"");
+    const double neighbor = std::nextafter(1.0, 2.0);
+    CHECK(JsonValue::parse(JsonValue(neighbor).dump()).as_double() == neighbor);
+    CHECK(std::signbit(JsonValue::parse(JsonValue(-0.0).dump()).as_double()));
+    CHECK(v.find(std::string_view("arr")) == &v.at("arr"));
 
     // 3. Reject malformed JSON inputs cleanly
     CHECK_THROWS(JsonValue::parse(""));
