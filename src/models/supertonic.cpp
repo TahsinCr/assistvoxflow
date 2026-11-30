@@ -851,7 +851,8 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
                              size_t start,
                              int target_this,
                              int min_chunk,
-                             int tol_pct) {
+                             int tol_pct,
+                             bool is_first_chunk = false) {
     const size_t total = cps.size();
     if (start >= total) return total;
 
@@ -861,7 +862,11 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
     norm_hi_rel     = std::max(norm_hi_rel, norm_lo_rel);
 
     int sent_lo_rel = std::max(1, target_this / 2);
-    int sent_hi_rel = target_this * 2;
+    // Keep the very first chunk tightly bounded (~1.4x target) for low TTFA instead of
+    // stretching across 2x-length sentences; later chunks keep the wider sentence window.
+    int sent_hi_rel = is_first_chunk
+        ? std::max(norm_hi_rel, target_this + target_this * 40 / 100)
+        : target_this * 2;
     sent_lo_rel     = std::max(sent_lo_rel, min_chunk);
     sent_hi_rel     = std::max(sent_hi_rel, sent_lo_rel);
 
@@ -870,7 +875,8 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
     const size_t sent_lo = std::min(start + static_cast<size_t>(sent_lo_rel), total);
     const size_t sent_hi = std::min(start + static_cast<size_t>(sent_hi_rel), total);
 
-    if (norm_hi <= start + 1 || total - start <= static_cast<size_t>(norm_hi_rel)) {
+    const size_t stop_cap = is_first_chunk ? static_cast<size_t>(sent_hi_rel) : static_cast<size_t>(norm_hi_rel);
+    if (norm_hi <= start + 1 || total - start <= stop_cap) {
         return total;
     }
     const size_t target_abs = std::min(start + static_cast<size_t>(target_this), total);
@@ -2275,7 +2281,8 @@ struct Engine::Impl {
             } else {
                 while (cp_pos < total_cps) {
                     const int target_this = next_adaptive_target(k);
-                    const size_t brk = detail::pick_next_chunk_break(cps, cp_pos, target_this, min_chunk, tol_pct);
+                    const size_t brk = detail::pick_next_chunk_break(
+                        cps, cp_pos, target_this, min_chunk, tol_pct, /*is_first_chunk=*/(k == 0));
                     chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
                     cp_pos = brk;
                     if (!chunk_text.empty()) break;
@@ -2473,7 +2480,15 @@ void Engine::release_thread_resources() noexcept {
 void Engine::warm_up(const std::string & text) {
     if (text.empty()) return;
     if (!pimpl_->wants_warm_up()) return;
-    pimpl_->synthesize(text);  // discard result
+    const int saved_steps = pimpl_->opts.steps;
+    pimpl_->opts.steps = 1;
+    try {
+        (void)pimpl_->run_single_chunk(text, pimpl_->opts.seed, /*is_continuation=*/false);
+    } catch (...) {
+        pimpl_->opts.steps = saved_steps;
+        throw;
+    }
+    pimpl_->opts.steps = saved_steps;
 }
 
 const EngineOptions & Engine::options() const {
@@ -2625,11 +2640,8 @@ public:
         opts.stream_adaptive = config.stream_adaptive;
         // CPU has no GPU shader pipelines to compile; running dummy synthesis during
         // CPU load would only inflate load time and transient RSS. On GPU, run a
-        // concise single-sentence warm-up to compile all 4 stage pipelines cleanly.
-        const std::string warm_text =
-            (opts.language == "tr")
-                ? "Merhaba, sistem hazır."
-                : "Hello, system ready.";
+        // concise 1-step warm-up to compile all 4 stage pipelines quickly without affecting quality.
+        const std::string warm_text = (opts.language == "tr") ? "Merhaba dünya." : "Hello world.";
         if (config.prewarm && dev.use_gpu && opts.stream_chunk_tokens == 0) {
             opts.prewarm_text = warm_text;
         }
@@ -2637,7 +2649,7 @@ public:
         engine_ = std::make_unique<tts_cpp::supertonic::Engine>(opts);
         if (config.prewarm && opts.stream_chunk_tokens > 0 &&
             engine_->backend_device() != tts_cpp::BackendDevice::CPU) {
-            (void)engine_->synthesize(warm_text, [](const float *, std::size_t, int, bool) {});
+            engine_->warm_up(warm_text);
         }
         // Probe native sample rate via a lightweight metadata check or default 44100;
         // Supertonic GGUF stores 44100 Hz (updated on first synthesis if different).
