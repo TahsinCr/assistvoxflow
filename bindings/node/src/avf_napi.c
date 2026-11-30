@@ -1323,14 +1323,22 @@ static void c_on_partial(const char * confirmed, const char * partial, bool is_f
     napi_call_threadsafe_function(w->tsfn_partial, ev, napi_tsfn_nonblocking);
 }
 
-static void free_session_wrap(NodeSessionWrap * w) {
+static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_function_release_mode mode) {
     if (!w) return;
     if (w->handle) { avf_session_free(w->handle); w->handle = NULL; }
-    if (w->tsfn_speech) { napi_release_threadsafe_function(w->tsfn_speech, napi_tsfn_release); w->tsfn_speech = NULL; }
-    if (w->tsfn_utterance) { napi_release_threadsafe_function(w->tsfn_utterance, napi_tsfn_release); w->tsfn_utterance = NULL; }
-    if (w->tsfn_partial) { napi_release_threadsafe_function(w->tsfn_partial, napi_tsfn_release); w->tsfn_partial = NULL; }
-    if (w->tsfn_vad) { napi_release_threadsafe_function(w->tsfn_vad, napi_tsfn_release); w->tsfn_vad = NULL; }
-    if (w->tsfn_error) { napi_release_threadsafe_function(w->tsfn_error, napi_tsfn_release); w->tsfn_error = NULL; }
+    napi_threadsafe_function * callbacks[] = {
+        &w->tsfn_speech, &w->tsfn_utterance, &w->tsfn_partial, &w->tsfn_vad, &w->tsfn_error,
+    };
+    for (size_t i = 0; i < sizeof(callbacks) / sizeof(callbacks[0]); ++i) {
+        if (*callbacks[i]) {
+            napi_release_threadsafe_function(*callbacks[i], mode);
+            *callbacks[i] = NULL;
+        }
+    }
+}
+
+static void free_session_wrap(NodeSessionWrap * w) {
+    release_session_resources(w, napi_tsfn_release);
     free(w);
 }
 
@@ -1501,15 +1509,10 @@ static napi_value js_session_interrupt(napi_env env, napi_callback_info info) {
 
 static napi_value js_session_close(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 1) return NULL;
     void * data = NULL;
     if (napi_get_value_external(env, argv[0], &data) == napi_ok && data) {
-        NodeSessionWrap * w = (NodeSessionWrap *)data;
-        if (w->handle) { avf_session_free(w->handle); w->handle = NULL; }
-        if (w->tsfn_speech) { napi_release_threadsafe_function(w->tsfn_speech, napi_tsfn_abort); w->tsfn_speech = NULL; }
-        if (w->tsfn_utterance) { napi_release_threadsafe_function(w->tsfn_utterance, napi_tsfn_abort); w->tsfn_utterance = NULL; }
-        if (w->tsfn_partial) { napi_release_threadsafe_function(w->tsfn_partial, napi_tsfn_abort); w->tsfn_partial = NULL; }
-        if (w->tsfn_vad) { napi_release_threadsafe_function(w->tsfn_vad, napi_tsfn_abort); w->tsfn_vad = NULL; }
+        release_session_resources((NodeSessionWrap *)data, napi_tsfn_abort);
     }
     return NULL;
 }
