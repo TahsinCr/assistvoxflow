@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -51,28 +52,37 @@ def download_file(url: str, dest: Path, expected_sha256: str | None) -> None:
             print(f"[SKIP] {dest.name} ({mb:.2f} MB, sha256={digest[:12]}...)", flush=True)
             return
 
-    tmp = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "AssistVoxFlow-Downloader/0.1"})
     print(f"[GET ] {dest.name} <- {url}", flush=True)
-    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last_pct = -10
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            if total > 0:
-                pct = int((done * 100) / total)
-                if pct >= last_pct + 20 or done == total:
-                    print(f"       {dest.name}: {pct}% ({done / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MB)", flush=True)
-                    last_pct = pct
-    tmp.replace(dest)
-    digest = sha256_file(dest)
-    if expected_sha256 and digest.lower() != expected_sha256.lower():
-        raise RuntimeError(f"SHA256 mismatch for {dest.name}: {digest} != {expected_sha256}")
+    tmp = None
+    sha256 = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp, tempfile.NamedTemporaryFile(
+            dir=dest.parent, suffix=".part", delete=False
+        ) as out:
+            tmp = Path(out.name)
+            content_length = resp.headers.get("Content-Length")
+            total = int(content_length) if content_length is not None else None
+            done = 0
+            last_pct = -10
+            for chunk in iter(lambda: resp.read(1024 * 1024), b""):
+                out.write(chunk)
+                sha256.update(chunk)
+                done += len(chunk)
+                if total is not None and total > 0:
+                    pct = (done * 100) // total
+                    if pct >= last_pct + 20 or done == total:
+                        print(f"       {dest.name}: {pct}% ({done / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MB)", flush=True)
+                        last_pct = pct
+            if total is not None and done != total:
+                raise RuntimeError(f"Incomplete download for {dest.name}: received {done} of {total} bytes")
+        digest = sha256.hexdigest()
+        if expected_sha256 and digest != expected_sha256.lower():
+            raise RuntimeError(f"SHA256 mismatch for {dest.name}: {digest} != {expected_sha256}")
+        tmp.replace(dest)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     print(f"[OK  ] {dest.name} (sha256={digest[:12]}...)", flush=True)
 
 
