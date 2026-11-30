@@ -16,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace tts_cpp::controls {
 
@@ -766,116 +767,103 @@ bool is_clause_end_cp(uint32_t cp) {
     }
 }
 
-// Scan for the first index in (lo, hi] where pred(cps[idx-1].cp) is true.
-// Right-first sweep from `target`, then leftward — chunks that end ON
-// the punctuation/space read more naturally than chunks that end one
-// character before it.  Returns SIZE_MAX if no match.
-size_t scan_for(const std::vector<cp_at> & cps,
-                size_t target,
-                size_t lo,
-                size_t hi,
-                bool (*pred)(uint32_t),
-                bool nearest)
-{
-    if (hi <= lo + 1) return SIZE_MAX;
-    const size_t t = std::clamp(target, lo + 1, hi);
-    const auto matches = [&](size_t boundary) {
-        const auto cp = cps[boundary - 1].cp;
-        if (!pred(cp)) return false;
-        if ((cp == '.' || cp == ',') && boundary >= 2 && boundary < cps.size()) {
-            const auto digit = [](uint32_t c) { return c >= '0' && c <= '9'; };
-            if (digit(cps[boundary - 2].cp) && digit(cps[boundary].cp)) return false;
-        }
-        return true;
-    };
-    size_t after = SIZE_MAX;
-    for (size_t r = t; r <= hi; ++r) {
-        if (matches(r)) { after = r; break; }
-    }
-    if (!nearest && after != SIZE_MAX) return after;
-    for (size_t r = t; r > lo + 1; --r) {
-        if (matches(r - 1)) {
-            return after == SIZE_MAX || t - (r - 1) <= after - t ? r - 1 : after;
-        }
-    }
-    return after;
+bool is_digit_cp(uint32_t cp) {
+    return cp >= '0' && cp <= '9';
 }
 
-// Find the best boundary index for splitting.  Two windows:
-//
-//   `sent_lo..sent_hi`  — wide window for sentence-end punctuation.
-//                          Sentence prosody dominates audio quality on
-//                          this model (the duration predictor and
-//                          attention run per-chunk, so chunk-aligned
-//                          sentence breaks let the model phrase
-//                          naturally), so sentence search reaches
-//                          much further than clause/whitespace.
-//
-//   `norm_lo..norm_hi`  — tight user-controlled window for clause and
-//                          whitespace fallbacks when no sentence is in
-//                          reach.  Hard-cut at `norm_hi` as last
-//                          resort.  Continuation flag in the engine
-//                          makes the resulting mid-clause chunk audio
-//                          tolerable; the bigger seam artifacts (small
-//                          pauses, rate shifts) are inherent to
-//                          per-chunk synthesis on a non-streaming-
-//                          trained model and can't be removed at this
-//                          layer.
-//
-// Returns the index AFTER the break (chunk = cps[start..break)).
-size_t scan_for_conjunction(const std::vector<cp_at> & cps,
-                            size_t target,
-                            size_t lo,
-                            size_t hi,
-                            bool nearest) {
-    if (hi <= lo + 1) return SIZE_MAX;
-    const size_t t = std::clamp(target, lo + 1, hi);
-    auto is_conj_at = [&](size_t boundary) -> bool {
-        if (boundary == 0 || boundary >= cps.size()) return false;
-        if (!is_space_cp_s12(cps[boundary - 1].cp)) return false;
-        // Read the next lowercase ASCII/UTF-8 word starting at boundary
-        std::string word;
-        for (size_t i = boundary; i < cps.size() && word.size() < 12; ++i) {
-            const uint32_t c = cps[i].cp;
-            if (is_space_cp_s12(c) || c == ',' || c == ';' || c == ':' || c == '.') break;
-            if (c >= 'A' && c <= 'Z') word.push_back(static_cast<char>(c + 32));
-            else if (c < 0x80) word.push_back(static_cast<char>(c));
-            else if (c == 0x00E7 || c == 0x00C7) word += "\xc3\xa7"; // ç
-            else if (c == 0x00FC || c == 0x00DC) word += "\xc3\xbc"; // ü
-            else return false;
-        }
-        return word == "ve" || word == "ama" || word == "fakat" || word == "ancak" ||
-               word == "veya" || word == "\xc3\xa7\xc3\xbcnk\xc3\xbc" || word == "i\xc3\xa7in" ||
-               word == "and" || word == "but" || word == "because" || word == "or" ||
-               word == "so" || word == "while" || word == "when" || word == "with";
-    };
-    size_t after = SIZE_MAX;
-    for (size_t r = t; r <= hi; ++r) {
-        if (is_conj_at(r)) { after = r; break; }
-    }
-    if (!nearest && after != SIZE_MAX) return after;
-    for (size_t r = t; r > lo + 1; --r) {
-        if (is_conj_at(r - 1)) {
-            return after == SIZE_MAX || t - (r - 1) <= after - t ? r - 1 : after;
-        }
-    }
-    return after;
+bool is_closing_cp(uint32_t cp) {
+    return cp == '"' || cp == '\'' || cp == ')' || cp == ']' || cp == '}' ||
+           cp == 0x2019 || cp == 0x201D || cp == 0x00BB || cp == 0x300D ||
+           cp == 0x300F || cp == 0xFF09;
 }
 
-size_t pick_break(const std::vector<cp_at> & cps,
-                  size_t target,
-                  size_t sent_lo, size_t sent_hi,
-                  size_t norm_lo, size_t norm_hi, bool nearest)
-{
-    if (size_t b = scan_for(cps, target, sent_lo, sent_hi, is_sentence_end_cp, nearest);
-        b != SIZE_MAX) return b;
-    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_clause_end_cp, nearest);
-        b != SIZE_MAX) return b;
-    if (size_t b = scan_for_conjunction(cps, target, norm_lo, norm_hi, nearest);
-        b != SIZE_MAX) return b;
-    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_space_cp_s12, nearest);
-        b != SIZE_MAX) return b;
-    return norm_hi;  // hard cut
+bool is_sentence_boundary(const std::vector<cp_at> & cps, size_t end) {
+    const uint32_t cp = cps[end - 1].cp;
+    if (!is_sentence_end_cp(cp)) return false;
+    if (end < cps.size() && is_sentence_end_cp(cps[end].cp)) return false;
+    size_t after_closing = end;
+    while (after_closing < cps.size() && is_closing_cp(cps[after_closing].cp)) ++after_closing;
+    if (after_closing > end) {
+        size_t next = after_closing;
+        while (next < cps.size() && is_space_cp_s12(cps[next].cp)) ++next;
+        // Keep reporting clauses such as “Ready?” she asked and “Hazır mı?” diye sordu together.
+        if (next < cps.size() && cps[next].cp >= 'a' && cps[next].cp <= 'z') return false;
+    }
+    if (cp != '.') return true;
+    if (end >= 2 && end < cps.size() && is_digit_cp(cps[end - 2].cp) && is_digit_cp(cps[end].cp)) {
+        return false;
+    }
+
+    size_t next = end;
+    while (next < cps.size() && is_space_cp_s12(cps[next].cp)) ++next;
+    if (next == cps.size() || is_closing_cp(cps[next].cp)) return true;
+
+    const auto is_ascii_letter = [](uint32_t c) { return (c | 32u) >= 'a' && (c | 32u) <= 'z'; };
+    if (next == end && is_ascii_letter(cps[next].cp)) return false;
+
+    char word[5]{};
+    size_t start = end - 1;
+    while (start > 0 && is_ascii_letter(cps[start - 1].cp)) --start;
+    const size_t len = end - 1 - start;
+    if (len == 0 || len >= sizeof(word)) return true;
+    if (len == 1 && cps[start].cp >= 'A' && cps[start].cp <= 'Z' &&
+        cps[next].cp >= 'A' && cps[next].cp <= 'Z') return false;
+    for (size_t i = 0; i < len; ++i) word[i] = static_cast<char>(cps[start + i].cp | 32u);
+    const std::string_view previous(word, len);
+    return previous != "dr" && previous != "mr" && previous != "mrs" &&
+           previous != "ms" && previous != "prof" && previous != "av" &&
+           previous != "st" && previous != "vs";
+}
+
+template <class Predicate>
+size_t nearest_boundary(size_t target, size_t lo, size_t hi, const Predicate & matches) {
+    if (hi < lo) return SIZE_MAX;
+    const size_t t = std::clamp(target, lo, hi);
+    size_t after = t;
+    while (after <= hi && !matches(after)) ++after;
+    const size_t after_distance = after <= hi ? after - t : SIZE_MAX;
+    for (size_t r = t; r > lo && t - (r - 1) <= after_distance; --r) {
+        if (matches(r - 1)) return r - 1;
+    }
+    return after <= hi ? after : SIZE_MAX;
+}
+
+bool is_clause_boundary(const std::vector<cp_at> & cps, size_t end) {
+    const uint32_t cp = cps[end - 1].cp;
+    if (!is_clause_end_cp(cp)) return false;
+    return !((cp == ',' || cp == ':') && end >= 2 && end < cps.size() &&
+             is_digit_cp(cps[end - 2].cp) && is_digit_cp(cps[end].cp));
+}
+
+bool is_word_boundary(const std::vector<cp_at> & cps, size_t end) {
+    if (!is_space_cp_s12(cps[end - 1].cp)) return false;
+    size_t prev = end - 1;
+    while (prev > 0 && is_space_cp_s12(cps[prev - 1].cp)) --prev;
+    return prev == 0 || cps[prev - 1].cp != '.' || is_sentence_boundary(cps, prev);
+}
+
+bool is_conjunction_boundary(const std::vector<cp_at> & cps, size_t boundary) {
+    if (boundary >= cps.size() || !is_word_boundary(cps, boundary)) return false;
+    // Read the next lowercase ASCII/UTF-8 word starting at boundary
+    std::string word;
+    for (size_t i = boundary; i < cps.size() && word.size() < 12; ++i) {
+        const uint32_t c = cps[i].cp;
+        if (is_space_cp_s12(c) || c == ',' || c == ';' || c == ':' || c == '.') break;
+        if (c >= 'A' && c <= 'Z') word.push_back(static_cast<char>(c + 32));
+        else if (c < 0x80) word.push_back(static_cast<char>(c));
+        else if (c == 0x00E7 || c == 0x00C7) word += "\xc3\xa7"; // ç
+        else if (c == 0x00FC || c == 0x00DC) word += "\xc3\xbc"; // ü
+        else return false;
+    }
+    return word == "ve" || word == "ama" || word == "fakat" || word == "ancak" ||
+           word == "veya" || word == "\xc3\xa7\xc3\xbcnk\xc3\xbc" || word == "i\xc3\xa7in" ||
+           word == "and" || word == "but" || word == "because" || word == "or" ||
+           word == "so" || word == "while" || word == "when" || word == "with";
+}
+
+size_t include_closing(const std::vector<cp_at> & cps, size_t end) {
+    while (end < cps.size() && is_closing_cp(cps[end].cp)) ++end;
+    return end;
 }
 
 std::string slice_to_string(const std::vector<cp_at> & cps,
@@ -924,7 +912,8 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
     int64_t sent_hi_rel = is_first_chunk
         ? std::max(norm_hi_rel, target + target * 40 / 100)
         : std::min<int64_t>(target * 2, ceiling);
-    sent_lo_rel     = std::max<int64_t>(sent_lo_rel, min_chunk);
+    const int first_sentence_min = std::min(min_chunk, std::max(12, 2 * (min_chunk / 3)));
+    sent_lo_rel = std::max<int64_t>(sent_lo_rel, is_first_chunk ? first_sentence_min : min_chunk);
     sent_hi_rel     = std::max(sent_hi_rel, sent_lo_rel);
 
     const size_t norm_lo = std::min(start + static_cast<size_t>(norm_lo_rel), total);
@@ -937,7 +926,27 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
         return total;
     }
     const size_t target_abs = std::min(start + static_cast<size_t>(target_this), total);
-    return pick_break(cps, target_abs, sent_lo, sent_hi, norm_lo, norm_hi, true);
+    const auto finish = [&](size_t boundary) {
+        const size_t end = is_space_cp_s12(cps[boundary - 1].cp) ? boundary : include_closing(cps, boundary);
+        const size_t limit = is_first_chunk ? sent_hi : std::min(total, start + static_cast<size_t>(ceiling));
+        const size_t min_tail = static_cast<size_t>(std::min(30, min_chunk));
+        if (!is_first_chunk && total <= limit && total - end < min_tail) return total;
+        return end;
+    };
+
+    if (const size_t b = nearest_boundary(target_abs, sent_lo, sent_hi,
+        [&](size_t end) { return is_sentence_boundary(cps, end); }); b != SIZE_MAX) return finish(b);
+    if (const size_t b = nearest_boundary(target_abs, norm_lo, norm_hi,
+        [&](size_t end) { return is_clause_boundary(cps, end); }); b != SIZE_MAX) return finish(b);
+    if (const size_t b = nearest_boundary(target_abs, norm_lo, norm_hi,
+        [&](size_t end) { return is_conjunction_boundary(cps, end); }); b != SIZE_MAX) return finish(b);
+
+    // Widen the fallback on both sides before cutting a spoken word.
+    const size_t word_lo = start + static_cast<size_t>(std::max(1, min_chunk / 2));
+    const size_t word_hi = std::max(norm_hi, std::min(sent_hi, norm_hi + 12));
+    if (const size_t b = nearest_boundary(target_abs, word_lo, word_hi,
+        [&](size_t end) { return is_word_boundary(cps, end); }); b != SIZE_MAX) return finish(b);
+    return norm_hi;
 }
 
 std::filesystem::path hw_profile_cache_path() {
@@ -1068,6 +1077,8 @@ struct ChunkAudioMaster {
     float dc_prev_x = 0.0f;
     float dc_prev_y = 0.0f;
     int configured_sr = 0;
+    float previous_gain = 1.0f;
+    bool has_previous_level = false;
     BiquadState warmth_shelf;
     BiquadState presence_peak;
     BiquadState deess_shelf;
@@ -1102,13 +1113,21 @@ struct ChunkAudioMaster {
                     ++active;
                 }
             }
+            float gain = previous_gain;
             if (active >= 512) {
                 const float cur_rms = static_cast<float>(std::sqrt(sq_sum / static_cast<double>(active)));
                 if (cur_rms > 0.02f) {
-                    const float gain = std::clamp(0.125f / cur_rms, 0.75f, 1.35f);
-                    for (float & s : pcm) s *= gain;
+                    gain = std::clamp(0.125f / cur_rms, 0.75f, 1.35f);
                 }
             }
+            const float initial_gain = has_previous_level ? previous_gain : gain;
+            const size_t ramp = std::min(pcm.size(), static_cast<size_t>(std::max(sr, 1)) * 35 / 1000);
+            for (size_t i = 0; i < ramp; ++i) {
+                pcm[i] *= initial_gain + (gain - initial_gain) * (static_cast<float>(i + 1) / ramp);
+            }
+            for (size_t i = ramp; i < pcm.size(); ++i) pcm[i] *= gain;
+            previous_gain = gain;
+            has_previous_level = true;
         }
         // 3. Smooth -1 dBFS soft limiter eliminates hard clipping
         constexpr float kThr = 0.85f;
@@ -1139,6 +1158,7 @@ bool is_sentence_end_cp(uint32_t cp) {
         case 0x002E: // .
         case 0x003F: // ?
         case 0x0021: // !
+        case 0x061F: // ؟ Arabic question mark
         case 0x3002: // 。  CJK ideographic full stop
         case 0xFF1F: // ？ fullwidth question mark
         case 0xFF01: // ！ fullwidth exclamation mark
@@ -1769,37 +1789,17 @@ private:
     }
 };
 
-// Heuristic: does this chunk end at a natural sentence terminator?
-// Used by streaming to decide whether to skip the auto-appended period
-// (continuation chunks) or keep it (complete-sentence chunks).  Commas
-// and other clause punctuation are NOT counted here — chunks ending in
-// a comma still want is_continuation=true so the model hears them as
-// a continuation, not a mini-sentence.
-//
-// Trims trailing whitespace, then decodes the final UTF-8 code point
-// and delegates to the chunker's `is_sentence_end_cp` so the
-// terminator table is defined in exactly one place (see
-// supertonic_chunker.cpp).
-bool chunk_ends_with_sentence_term(const std::string & s) {
-    size_t i = s.size();
-    while (i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t' ||
-                     s[i - 1] == '\n' || s[i - 1] == '\r')) --i;
-    if (i == 0) return false;
-    // Walk back to the leading byte of the final UTF-8 sequence.
-    size_t pos = i - 1;
-    while (pos > 0 && ((uint8_t) s[pos] & 0xC0) == 0x80) --pos;
-    const size_t bytes = i - pos;
-    uint32_t cp = 0;
-    if      (bytes == 1) cp = (uint8_t) s[pos];
-    else if (bytes == 2) cp = ((s[pos] & 0x1F) << 6) | (s[pos + 1] & 0x3F);
-    else if (bytes == 3) cp = ((s[pos] & 0x0F) << 12) |
-                              ((s[pos + 1] & 0x3F) << 6) |
-                              (s[pos + 2] & 0x3F);
-    else if (bytes == 4) cp = ((s[pos] & 0x07) << 18) |
-                              ((s[pos + 1] & 0x3F) << 12) |
-                              ((s[pos + 2] & 0x3F) << 6) |
-                              (s[pos + 3] & 0x3F);
-    return detail::is_sentence_end_cp(cp);
+uint32_t chunk_terminal_punctuation(std::string_view text) {
+    while (!text.empty()) {
+        size_t start = text.size() - 1;
+        while (start > 0 && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) --start;
+        size_t pos = start;
+        uint32_t cp = 0;
+        if (!detail::utf8_decode_s12(text.data(), text.size(), pos, cp)) return 0;
+        if (!detail::is_space_cp_s12(cp) && !detail::is_closing_cp(cp)) return cp;
+        text.remove_suffix(text.size() - start);
+    }
+    return 0;
 }
 
 } // namespace
@@ -2081,12 +2081,6 @@ struct Engine::Impl {
     Impl(const Impl &)             = delete;
     Impl & operator=(const Impl &) = delete;
 
-    // Single-chunk synthesis worker.  Runs the full Supertonic pipeline
-    // (preprocess → duration → noise → text encoder → vector estimator
-    // CFM loop → vocoder) on `text` with the given seed.  When
-    // `is_continuation` is true the preprocess skips the auto-appended
-    // terminal period — used by streaming for mid-utterance chunks so
-    // the model isn't told "this is a complete sentence" when it isn't.
     struct ChunkTimingFeatures {
         size_t n_letters = 0;
         size_t n_int_sent = 0;
@@ -2124,48 +2118,42 @@ struct Engine::Impl {
                 continue;
             }
             if (cps[i].byte_pos < punct_end) {
-                if (detail::is_sentence_end_cp(cp)) {
-                    // Ignore decimal dots between digits (e.g. 3.14)
-                    const bool prev_d = (i > 0 && cps[i - 1].cp >= '0' && cps[i - 1].cp <= '9');
-                    const bool next_d = (i + 1 < cps.size() && cps[i + 1].cp >= '0' && cps[i + 1].cp <= '9');
-                    if (!(prev_d && next_d)) ++f.n_int_sent;
-                } else if (cp == ',' || cp == ';' || cp == ':') {
-                    const bool prev_d = (i > 0 && cps[i - 1].cp >= '0' && cps[i - 1].cp <= '9');
-                    const bool next_d = (i + 1 < cps.size() && cps[i + 1].cp >= '0' && cps[i + 1].cp <= '9');
-                    if (!(prev_d && next_d)) ++f.n_int_clause;
-                }
+                if (detail::is_sentence_boundary(cps, i + 1)) ++f.n_int_sent;
+                else if (!detail::is_closing_cp(cp) && detail::is_clause_boundary(cps, i + 1)) ++f.n_int_clause;
             }
         }
         return f;
     }
 
-    float predict_chunk_pure_spl(const std::string & text,
-                                 const float * style_dp,
-                                 bool is_continuation,
-                                 float & dur_raw) const {
-        const auto f = analyze_chunk_timing(text);
-        if (f.n_letters < 10u || !style_dp) return 0.0f;
-        std::vector<int32_t> ids_i32;
-        std::string norm, err;
-        if (!supertonic_text_to_ids(model, text, opts.language, ids_i32, &norm, &err, is_continuation)) {
-            return 0.0f;
+    struct SpeechRate {
+        float seconds_per_letter = 0.0f;
+
+        float stabilize(float duration, const ChunkTimingFeatures & f, bool expressive_end) {
+            if (f.n_letters < 10 || !std::isfinite(duration)) return duration;
+            const float pause = 1.05f + 0.36f * static_cast<float>(f.n_int_sent) +
+                                0.15f * static_cast<float>(f.n_int_clause);
+            const float speech = duration - pause;
+            if (speech <= 0.25f) return duration;
+
+            const float rate = speech / static_cast<float>(f.n_letters);
+            const float reference = seconds_per_letter;
+            const float sample = std::clamp(rate, 0.030f, 0.120f);
+            if (f.n_letters >= 24) {
+                seconds_per_letter = reference > 0.0f
+                    ? reference + 0.22f * (std::clamp(sample, reference * 0.80f, reference * 1.20f) - reference)
+                    : sample;
+            }
+            if (reference <= 0.0f) return duration;
+            const float strength = expressive_end || f.n_letters < 24 ? 0.38f : 0.70f;
+            const float ratio = std::clamp(1.0f + strength * (reference / rate - 1.0f), 0.84f, 1.19f);
+            return duration + speech * (ratio - 1.0f);
         }
-        std::vector<int64_t> ids(ids_i32.begin(), ids_i32.end());
-        detail::SupertonicSynthSlotLock synth_slot_lock;
-        if (!supertonic_duration_forward_ggml(model, ids.data(), static_cast<int>(ids.size()),
-                                              style_dp, dur_raw, &err)) {
-            return 0.0f;
-        }
-        const float fixed_sil_s = 1.05f + 0.36f * static_cast<float>(f.n_int_sent) +
-                                  0.15f * static_cast<float>(f.n_int_clause);
-        const float speech_s = std::max(0.25f, dur_raw - fixed_sil_s);
-        return std::clamp(speech_s / static_cast<float>(f.n_letters), 0.030f, 0.120f);
-    }
+    };
 
     SynthesisResult run_single_chunk(const std::string & text, int seed,
                                      bool is_continuation = false,
-                                     float ref_spl = 0.0f,
-                                     float preview_duration = 0.0f) {
+                                     SpeechRate * speech_rate = nullptr,
+                                     bool expressive_end = false) {
         detail::SupertonicSynthSlotLock synth_slot_lock;
         const int   steps = opts.steps > 0 ? opts.steps : model.hparams.default_steps;
         const float speed =
@@ -2206,10 +2194,9 @@ struct Engine::Impl {
         }
 
         std::vector<int32_t> text_ids_i32;
-        std::string normalized;
         std::string error;
         if (!supertonic_text_to_ids(model, text, opts.language, text_ids_i32,
-                                    &normalized, &error, is_continuation)) {
+                                    nullptr, &error, is_continuation)) {
             throw std::runtime_error("Supertonic Engine: text preprocessing failed: " + error);
         }
         std::vector<int64_t> text_ids(text_ids_i32.begin(), text_ids_i32.end());
@@ -2218,27 +2205,13 @@ struct Engine::Impl {
             throw std::runtime_error("Supertonic Engine: cancelled before duration");
         }
 
-        float duration_raw = preview_duration;
-        if (!(duration_raw > 0.0f) &&
-            !supertonic_duration_forward_ggml(model, text_ids.data(), (int) text_ids.size(),
+        float duration_raw = 0.0f;
+        if (!supertonic_duration_forward_ggml(model, text_ids.data(), static_cast<int>(text_ids.size()),
                                               style_dp, duration_raw, &error)) {
             throw std::runtime_error("Supertonic Engine: duration failed: " + error);
         }
-        // Stabilize pure speaking rate across all chunks using the utterance's precomputed
-        // median seconds-per-letter (`ref_spl`). Subtracting vocoder silence + internal
-        // punctuation pauses prevents punctuation density from distorting speech speed.
-        if (ref_spl > 0.0f) {
-            const auto f = analyze_chunk_timing(text);
-            if (f.n_letters >= 6u) {
-                const float fixed_sil_s = 1.05f + 0.36f * static_cast<float>(f.n_int_sent) +
-                                          0.15f * static_cast<float>(f.n_int_clause);
-                const float pred_speech_s = std::max(0.25f, duration_raw - fixed_sil_s);
-                const float pred_spl = pred_speech_s / static_cast<float>(f.n_letters);
-                // Pull 85% toward utterance median rate, keeping 15% natural micro-variation
-                const float target_spl = 0.15f * pred_spl + 0.85f * ref_spl;
-                const float ratio = std::clamp(target_spl / std::max(0.02f, pred_spl), 0.78f, 1.28f);
-                duration_raw = fixed_sil_s + pred_speech_s * ratio;
-            }
+        if (speech_rate) {
+            duration_raw = speech_rate->stabilize(duration_raw, analyze_chunk_timing(text), expressive_end);
         }
         const float duration_s  = duration_raw / speed;
         const int   sample_rate = model.hparams.sample_rate;
@@ -2347,20 +2320,14 @@ struct Engine::Impl {
     }
 
     SynthesisResult synthesize_streaming(const std::string & text,
-                                         const StreamCallback & on_chunk,
-                                         bool preserve_segment = false) {
+                                         const StreamCallback & on_chunk) {
         if (text.empty()) {
             throw std::runtime_error("Supertonic Engine: text is empty");
         }
 
-        std::string proc_text = preserve_segment
-            ? text
-            : assistvoxflow::text::normalize_for_tts(text, opts.language);
+        std::string proc_text = assistvoxflow::text::normalize_for_tts(text, opts.language);
         if (proc_text.empty()) proc_text = text;
-
-        const std::vector<detail::cp_at> cps = preserve_segment
-            ? std::vector<detail::cp_at>{}
-            : detail::decode_with_byte_offsets(proc_text);
+        const auto cps = detail::decode_with_byte_offsets(proc_text);
 
         const int native_sr = model.hparams.sample_rate;
         const int out_sr    = opts.output_sample_rate > 0
@@ -2368,8 +2335,8 @@ struct Engine::Impl {
         OutputResampler out_resampler(native_sr, opts.output_sample_rate);
         detail::ChunkAudioMaster master;
 
-        const std::string profile_key = backend_name() + "|" + model.hparams.ftype;
-        double rtf_ema = detail::load_hw_rtf_ema(profile_key);
+        const std::string profile_key = opts.stream_adaptive ? backend_name() + "|" + model.hparams.ftype : "";
+        double rtf_ema = opts.stream_adaptive ? detail::load_hw_rtf_ema(profile_key) : 0.0;
 
         const int min_chunk = std::max(1, opts.stream_min_chunk_tokens > 0 ? opts.stream_min_chunk_tokens : 30);
         const int base_target = std::max(min_chunk, opts.stream_chunk_tokens);
@@ -2387,8 +2354,9 @@ struct Engine::Impl {
         SynthesisResult full;
         full.duration_s  = 0.0f;
         full.sample_rate = out_sr;
-        const bool collect_pcm = !on_chunk || preserve_segment;
+        const bool collect_pcm = !on_chunk;
         auto deliver = [&](std::vector<float> & pcm, int index, bool is_last) {
+            full.duration_s += static_cast<float>(pcm.size()) / static_cast<float>(out_sr);
             if (on_chunk) on_chunk(pcm.data(), pcm.size(), out_sr, index, is_last);
             if (collect_pcm) {
                 if (full.pcm.empty()) full.pcm = std::move(pcm);
@@ -2400,6 +2368,7 @@ struct Engine::Impl {
         const size_t total_cps = cps.size();
         size_t cp_pos = 0;
         int k = 0;
+        int previous_target = 0;
 
         auto trim_chunk_silence = [](std::vector<float> & pcm, int sr,
                                      size_t keep_head_ms, size_t keep_tail_ms) {
@@ -2459,54 +2428,7 @@ struct Engine::Impl {
             ? std::min(effective_ceiling, std::max(min_chunk, 170))
             : effective_ceiling;
 
-        // Reuse the preview duration when its text range matches the synthesized chunk.
-        struct Preview { size_t begin = 0; size_t end = 0; float duration = 0.0f; };
-        std::array<Preview, 5> previews{};
-        const std::string preview_voice = opts.voice;
-        const std::string preview_language = opts.language;
-        const size_t first_break = !preserve_segment && total_cps > 0
-            ? detail::pick_next_chunk_break(cps, 0, next_adaptive_target(0), min_chunk, tol_pct, chunk_ceiling, true)
-            : total_cps;
-        float utterance_ref_spl = 0.0f;
-        if (first_break < total_cps) {
-            const float * dp_ptr = nullptr;
-            if (use_external_voice) {
-                dp_ptr = ext_style_dp.data();
-            } else {
-                const std::string v = opts.voice.empty() ? model.hparams.default_voice : opts.voice;
-                auto vit = model.voices.find(v);
-                if (vit != model.voices.end()) {
-                    dp_ptr = voices_host.get_or_load(v, vit->second.ttl, vit->second.dp).dp.data();
-                }
-            }
-            if (dp_ptr) {
-                std::array<float, 5> sample_spls{};
-                size_t count = 0;
-                size_t p_pos = 0;
-                for (size_t pk = 0; pk < previews.size() && p_pos < total_cps; ++pk) {
-                    if (cancel_flag.load(std::memory_order_acquire)) break;
-                    const size_t begin = p_pos;
-                    const int tgt = next_adaptive_target(static_cast<int>(pk));
-                    const size_t brk = pk == 0 ? first_break : detail::pick_next_chunk_break(
-                        cps, p_pos, tgt, min_chunk, tol_pct, chunk_ceiling, false);
-                    const std::string slice = detail::slice_to_string(cps, p_pos, brk, proc_text);
-                    p_pos = brk;
-                    if (slice.empty()) continue;
-                    float raw = 0.0f;
-                    const float spl = predict_chunk_pure_spl(
-                        slice, dp_ptr, !chunk_ends_with_sentence_term(slice), raw);
-                    if (spl > 0.0f && std::isfinite(spl)) {
-                        sample_spls[count++] = spl;
-                        if (raw > 0.0f && std::isfinite(raw)) previews[pk] = {begin, brk, raw};
-                    }
-                }
-                if (count >= 2) {
-                    const size_t begin = count >= 3 ? 1 : 0;
-                    std::sort(sample_spls.begin() + begin, sample_spls.begin() + count);
-                    utterance_ref_spl = sample_spls[begin + (count - begin) / 2];
-                }
-            }
-        }
+        SpeechRate speech_rate;
 
         for (;;) {
             if (cancel_flag.load(std::memory_order_acquire)) {
@@ -2515,112 +2437,89 @@ struct Engine::Impl {
             }
 
             std::string chunk_text;
-            size_t chunk_begin = cp_pos;
-            bool is_last = false;
-            if (preserve_segment) {
-                if (k > 0) break;
-                chunk_text = proc_text;
-                is_last = true;
-            } else {
-                while (cp_pos < total_cps) {
-                    chunk_begin = cp_pos;
-                    const int target_this = next_adaptive_target(k);
-                    const size_t brk = detail::pick_next_chunk_break(
-                        cps, cp_pos, target_this, min_chunk, tol_pct, chunk_ceiling, k == 0);
-                    chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
-                    cp_pos = brk;
-                    if (!chunk_text.empty()) break;
+            while (cp_pos < total_cps) {
+                int target_this = next_adaptive_target(k);
+                if (opts.stream_adaptive && k >= 2) {
+                    const int64_t delta = static_cast<int64_t>(target_this) - previous_target;
+                    target_this = previous_target + static_cast<int>(std::clamp<int64_t>(delta, -24, 24));
                 }
-                if (chunk_text.empty()) {
-                    // Flush any held overlap if trailing whitespace produced empty slice
-                    if (!pending_overlap.empty()) {
-                        std::vector<float> emit = out_resampler.process(std::move(pending_overlap));
-                        pending_overlap.clear();
-                        std::vector<float> tail = out_resampler.finish();
-                        emit.insert(emit.end(), tail.begin(), tail.end());
-                        deliver(emit, k, true);
-                    }
-                    break;
-                }
-                // Check if only whitespace remains after cp_pos
-                size_t probe = cp_pos;
-                while (probe < total_cps &&
-                       (cps[probe].cp == ' ' || cps[probe].cp == '\t' ||
-                        cps[probe].cp == '\n' || cps[probe].cp == '\r')) {
-                    ++probe;
-                }
-                is_last = (probe >= total_cps);
+                previous_target = target_this;
+                const size_t brk = detail::pick_next_chunk_break(
+                    cps, cp_pos, target_this, min_chunk, tol_pct, chunk_ceiling, k == 0);
+                chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
+                cp_pos = brk;
+                if (!chunk_text.empty()) break;
             }
-
-            const bool ends_sent = chunk_ends_with_sentence_term(chunk_text);
-            size_t trimmed_end = chunk_text.size();
-            while (trimmed_end > 0 &&
-                   (chunk_text[trimmed_end - 1] == ' ' || chunk_text[trimmed_end - 1] == '\t' ||
-                    chunk_text[trimmed_end - 1] == '\n' || chunk_text[trimmed_end - 1] == '\r')) {
-                --trimmed_end;
-            }
-            const uint32_t last_cp = trimmed_end > 0
-                ? static_cast<unsigned char>(chunk_text[trimmed_end - 1])
-                : 0u;
-            const bool ends_clause = !ends_sent &&
-                (last_cp == ',' || last_cp == ';' || last_cp == ':');
-            const bool is_continuation = !ends_sent;
-            float duration = 0.0f;
-            if (opts.voice == preview_voice && opts.language == preview_language) {
-                for (const auto & p : previews) {
-                    if (p.begin == chunk_begin && p.end == cp_pos) {
-                        duration = p.duration;
-                        break;
-                    }
+            if (chunk_text.empty()) {
+                // Flush any held overlap if trailing whitespace produced empty slice
+                if (!pending_overlap.empty()) {
+                    std::vector<float> emit = out_resampler.process(std::move(pending_overlap));
+                    pending_overlap.clear();
+                    std::vector<float> tail = out_resampler.finish();
+                    emit.insert(emit.end(), tail.begin(), tail.end());
+                    deliver(emit, k, true);
                 }
+                break;
             }
+            // Check if only whitespace remains after cp_pos
+            size_t probe = cp_pos;
+            while (probe < total_cps &&
+                   (cps[probe].cp == ' ' || cps[probe].cp == '\t' ||
+                    cps[probe].cp == '\n' || cps[probe].cp == '\r')) {
+                ++probe;
+            }
+            const bool is_last = probe >= total_cps;
+            const uint32_t last_cp = chunk_terminal_punctuation(chunk_text);
+            const bool ends_sent = detail::is_sentence_end_cp(last_cp);
+            const bool ends_clause = !ends_sent && detail::is_clause_end_cp(last_cp);
+            const bool is_continuation = !ends_sent && !is_last;
+            const bool expressive_end = last_cp == '?' || last_cp == '!' || last_cp == 0x061F ||
+                                        last_cp == 0xFF1F || last_cp == 0xFF01 ||
+                                        (last_cp >= 0x2047 && last_cp <= 0x2049) || last_cp == 0x203C;
 
             const auto t0 = std::chrono::steady_clock::now();
             SynthesisResult chunk_res = run_single_chunk(
                 chunk_text, opts.seed, is_continuation,
-                utterance_ref_spl, duration);
+                (k > 0 || !is_last) ? &speech_rate : nullptr,
+                expressive_end);
             const double wall_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
-            const double audio_ms = std::max(1.0, static_cast<double>(chunk_res.duration_s) * 1000.0);
-            const double inst_rtf = wall_ms / audio_ms;
-            rtf_ema = (rtf_ema <= 0.0) ? inst_rtf : (0.65 * rtf_ema + 0.35 * inst_rtf);
 
             const int sr = chunk_res.sample_rate;
             master.process(chunk_res.pcm, /*level_rms=*/true, sr);
-            if (!preserve_segment) {
-                const size_t keep_head_ms = (k == 0) ? 40u : 20u;
-                const size_t keep_tail_ms = is_last
-                    ? 80u
-                    : (ends_sent ? 280u : (ends_clause ? 140u : 20u));
-                trim_chunk_silence(chunk_res.pcm, sr, keep_head_ms, keep_tail_ms);
-                // If the vocoder ended abruptly right at a punctuation mark with less
-                // trailing silence than requested, pad up to keep_tail_ms so sentence
-                // and comma pauses remain consistent.
-                if (!is_last && (ends_sent || ends_clause)) {
-                    constexpr float kThr = 0.004f;
-                    size_t trail = 0;
-                    while (trail < chunk_res.pcm.size() &&
-                           std::abs(chunk_res.pcm[chunk_res.pcm.size() - 1 - trail]) < kThr) {
-                        ++trail;
-                    }
-                    const size_t target_trail = static_cast<size_t>(sr) * keep_tail_ms / 1000u;
-                    if (trail < target_trail) {
-                        chunk_res.pcm.resize(chunk_res.pcm.size() + (target_trail - trail), 0.0f);
-                    }
+            const size_t keep_head_ms = (k == 0) ? 40u : 20u;
+            size_t keep_tail_ms = 20;
+            if (is_last) keep_tail_ms = 80;
+            else if (ends_sent) keep_tail_ms = expressive_end ? 260 : 280;
+            else if (ends_clause) keep_tail_ms = last_cp == ',' ? 110 : 150;
+            trim_chunk_silence(chunk_res.pcm, sr, keep_head_ms, keep_tail_ms);
+            // If the vocoder ended abruptly right at a punctuation mark with less
+            // trailing silence than requested, pad up to keep_tail_ms so sentence
+            // and comma pauses remain consistent.
+            if (!is_last && (ends_sent || ends_clause)) {
+                constexpr float kThr = 0.004f;
+                size_t trail = 0;
+                while (trail < chunk_res.pcm.size() &&
+                       std::abs(chunk_res.pcm[chunk_res.pcm.size() - 1 - trail]) < kThr) {
+                    ++trail;
+                }
+                const size_t target_trail = static_cast<size_t>(sr) * keep_tail_ms / 1000u;
+                if (trail < target_trail) {
+                    chunk_res.pcm.resize(chunk_res.pcm.size() + (target_trail - trail), 0.0f);
                 }
             }
             if (!pending_overlap.empty()) {
                 const size_t ov = std::min(pending_overlap.size(), chunk_res.pcm.size());
+                const size_t prefix = pending_overlap.size() - ov;
                 for (size_t i = 0; i < ov; ++i) {
                     const float t = static_cast<float>(i + 1) / static_cast<float>(ov + 1);
                     const float w_in = 0.5f * (1.0f - std::cos(static_cast<float>(M_PI) * t));
                     const float w_out = 1.0f - w_in;
-                    chunk_res.pcm[i] = pending_overlap[i] * w_out + chunk_res.pcm[i] * w_in;
+                    chunk_res.pcm[i] = pending_overlap[prefix + i] * w_out + chunk_res.pcm[i] * w_in;
                 }
-                if (pending_overlap.size() > ov) {
-                    chunk_res.pcm.insert(chunk_res.pcm.begin(),
-                                         pending_overlap.begin() + static_cast<ptrdiff_t>(ov),
-                                         pending_overlap.end());
+                if (prefix > 0) {
+                    chunk_res.pcm.insert(chunk_res.pcm.begin(), pending_overlap.begin(),
+                                         pending_overlap.begin() + static_cast<ptrdiff_t>(prefix));
                 }
                 pending_overlap.clear();
             }
@@ -2641,8 +2540,12 @@ struct Engine::Impl {
                 std::vector<float> tail = out_resampler.finish();
                 emit.insert(emit.end(), tail.begin(), tail.end());
             }
+            if (opts.stream_adaptive) {
+                const double synthesized_ms = std::max(1.0, static_cast<double>(chunk_res.duration_s) * 1000.0);
+                const double inst_rtf = wall_ms / synthesized_ms;
+                rtf_ema = rtf_ema <= 0.0 ? inst_rtf : (0.65 * rtf_ema + 0.35 * inst_rtf);
+            }
             deliver(emit, k, is_last);
-            full.duration_s += chunk_res.duration_s;
             if (k == 0) full.vector_estimator_synthesis_backend = std::move(chunk_res.vector_estimator_synthesis_backend);
             else if (full.vector_estimator_synthesis_backend != chunk_res.vector_estimator_synthesis_backend)
                 full.vector_estimator_synthesis_backend = "mixed";
@@ -2659,7 +2562,7 @@ struct Engine::Impl {
             if (is_last) break;
         }
 
-        if (!preserve_segment && k > 0 && rtf_ema > 0.0) {
+        if (opts.stream_adaptive && k > 0 && rtf_ema > 0.0) {
             detail::save_hw_rtf_ema(profile_key, rtf_ema);
         }
 
@@ -2714,12 +2617,6 @@ SynthesisResult Engine::synthesize(const std::string & text,
         return res;
     }
     return pimpl_->synthesize_streaming(text, on_chunk);
-}
-
-SynthesisResult Engine::synthesize_segment(const std::string & text,
-                                          const StreamCallback & on_chunk) {
-    pimpl_->cancel_flag.store(false, std::memory_order_release);
-    return pimpl_->synthesize_streaming(text, on_chunk, true);
 }
 
 void Engine::cancel() {

@@ -459,13 +459,6 @@ public:
     SynthesisResult synthesize(const std::string & text,
                                const StreamCallback & on_chunk = {});
 
-    // Synthesize one caller-selected sentence or clause without splitting it.
-    // Non-terminated clauses retain continuation intonation instead of gaining
-    // an implicit terminal period. The optional callback receives one PCM chunk.
-    // Resampling, cancellation, and returned PCM follow the streaming API above.
-    SynthesisResult synthesize_segment(const std::string & text,
-                                      const StreamCallback & on_chunk = {});
-
     // Best-effort cancel of an in-flight synthesize() call on another
     // thread. The flag is checked at synthesis stage and chunk boundaries.
     // An active vector-estimator loop can run to completion before the next
