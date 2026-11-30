@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return the decoder language in streaming STT results and wait for native TTS cancellation before Python stream cleanup completes.
+- Preserve numeric precision when writing model and runtime JSON, and scope Workbench file operations to temporary audio files or local model filenames.
+- Reuse Supertonic duration previews and enforce the adaptive chunk ceiling on both cold and busy devices.
+- Wait for the asynchronous STT worker in end-to-end tests and timestamp the actual session callback in benchmarks.
+
 - Start `stt_worker` asynchronously in `avf_session_start` (`src/pipeline/session.cpp`) even when `enable_audio_io` is false, preventing synchronous Whisper inference from blocking WebSocket capture frames, freezing VAD at 100%, and stalling live transcription.
 - Disable destructive `-42 dB` `trimChunkTail` override on streaming TTS chunks in Workbench (`tools/workbench/server/src/worker.ts` and `tools/workbench/web/src/App.tsx`) so C++ punctuation pauses are preserved.
 - Preserve resampling and live STT stream boundaries across session resets and benchmark language selection.

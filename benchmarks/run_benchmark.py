@@ -11,6 +11,7 @@ import platform
 import re
 import statistics
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -400,14 +401,22 @@ def bench_session(args: argparse.Namespace, pcm: np.ndarray) -> list[dict]:
             vad_model="auto",
             backend=backend,
             device_index=args.device_index,
+            stt_threads=args.threads,
             audio_io=False,
             aec3=False,
             agc2=False,
             end_silence_ms=250,
         ) as sess:
             cold_load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            utts: list[str] = []
-            sess.on_utterance(lambda r: utts.append(r.text))
+            first: list[tuple[str, float]] = []
+            ready = threading.Event()
+
+            def on_utterance(result: avf.SttResult) -> None:
+                if not first:
+                    first.append((result.text, time.perf_counter()))
+                    ready.set()
+
+            sess.on_utterance(on_utterance)
             t1 = time.perf_counter()
             for off in range(0, pcm.size, 160):
                 chunk = pcm[off : off + 160]
@@ -415,18 +424,17 @@ def bench_session(args: argparse.Namespace, pcm: np.ndarray) -> list[dict]:
                     sess.push_capture_pcm(chunk)
                 time.sleep(0.002)
             sess.push_capture_pcm(np.zeros(9600, dtype=np.float32))
-            deadline = time.time() + 10.0
-            while not utts and time.time() < deadline:
-                time.sleep(0.05)
-            e2e_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+            passed = ready.wait(10.0)
+            transcript, finished_at = first[0] if passed else ("", time.perf_counter())
+            e2e_ms = round((finished_at - t1) * 1000.0, 2)
             results.append({
                 "backend": backend,
                 "cold_load_ms": cold_load_ms,
                 "utterance_e2e_ms": e2e_ms,
-                "transcribed": utts[0] if utts else "",
-                "passed": bool(utts),
+                "transcribed": transcript,
+                "passed": passed,
             })
-            print(f"[Session] {backend} | load={cold_load_ms} ms | utt={e2e_ms} ms | text={utts[0] if utts else 'NONE'}", flush=True)
+            print(f"[Session] {backend} | load={cold_load_ms} ms | utt={e2e_ms} ms | text={transcript if passed else 'NONE'}", flush=True)
     return results
 
 

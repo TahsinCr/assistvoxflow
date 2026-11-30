@@ -67,6 +67,8 @@ def test_python_pipeline() -> None:
     print("[PASS] Denoiser (GTCRN)", flush=True)
 
     # 5. VoiceSession (headless VAD + STT utterance)
+    utts: list[str] = []
+    errors: list[tuple[int, str]] = []
     with avf.VoiceSession(
         stt_model="auto",
         tts_model=None,
@@ -76,18 +78,17 @@ def test_python_pipeline() -> None:
         agc2=False,
         end_silence_ms=250,
     ) as sess:
-        utts: list[str] = []
         sess.on_utterance(lambda r: utts.append(r.text))
+        sess.on_error(lambda status, message: errors.append((status, message)))
         for off in range(0, pcm_16k.size, 160):
             chunk = pcm_16k[off : off + 160]
             if chunk.size == 160:
                 sess.push_capture_pcm(chunk)
             time.sleep(0.002)
         sess.push_capture_pcm(np.zeros(9600, dtype=np.float32))
-        deadline = time.time() + 10.0
-        while not utts and time.time() < deadline:
-            time.sleep(0.05)
-        assert utts, "VoiceSession did not emit utterance"
+    # Closing drains the native STT queue before checking its results.
+    assert not errors, f"VoiceSession errors: {errors}"
+    assert utts, "VoiceSession did not emit utterance"
     print(f"[PASS] VoiceSession: {utts[0]!r}", flush=True)
 
 
