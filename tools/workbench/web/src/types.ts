@@ -67,7 +67,7 @@ export interface WorkbenchInfo {
   };
 }
 
-export type TabId = 'stt' | 'tts' | 'denoise' | 'audiolab' | 'duplex' | 'models' | 'resources';
+export type TabId = 'stt' | 'tts' | 'audiolab' | 'benchmark' | 'duplex' | 'models' | 'resources';
 
 export type ModelKind = 'stt' | 'tts' | 'vad' | 'denoiser';
 

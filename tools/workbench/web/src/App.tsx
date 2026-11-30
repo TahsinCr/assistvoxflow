@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Cpu,
   Download,
+  Gauge,
   HardDrive,
   Mic,
   PanelLeftClose,
@@ -33,6 +34,7 @@ import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from 
 
 import { ResourcesTab } from './components/ResourcesTab';
 import { ModelsTab } from './components/ModelsTab';
+import { BenchmarkTab } from './components/BenchmarkTab';
 import { LogEntry, UsageBar, b64ToAudioUrl, fmtMb, fmtUptime } from './components/shared';
 
 export default function App() {
@@ -174,7 +176,7 @@ export default function App() {
   const [ttsActive, setTtsActive] = useState(false);
   const [micRms, setMicRms] = useState(0);
   const [duplexSpeakText, setDuplexSpeakText] = useState(
-    'Hello, I am speaking continuously via Supertonic 3 so you can test echo cancellation and barge-in interruption strategies.',
+    'Hello, I am speaking continuously via AssistVoxFlow TTS so you can test echo cancellation and barge-in interruption strategies.',
   );
   const [bargeBenchBusy, setBargeBenchBusy] = useState(false);
   const [bargeBenchRows, setBargeBenchRows] = useState<any[]>([]);
@@ -239,7 +241,7 @@ export default function App() {
       .then(([d, rawCfg]) => {
         const cfg = rawCfg as Record<string, any>;
         if (cfg && typeof cfg === 'object') {
-          if (cfg.tab) setTab(cfg.tab);
+          if (cfg.tab) setTab(cfg.tab === 'denoise' ? 'audiolab' : cfg.tab);
           if (typeof cfg.logCollapsed === 'boolean') setLogCollapsed(cfg.logCollapsed);
           if (typeof cfg.inspectorOpen === 'boolean') setInspectorOpen(cfg.inspectorOpen);
           if (typeof cfg.inspectorWidth === 'number') setInspectorWidth(cfg.inspectorWidth);
@@ -1199,11 +1201,11 @@ export default function App() {
           <button className={`tab-btn ${tab === 'tts' ? 'active' : ''}`} onClick={() => setTab('tts')}>
             <Volume2 size={14} /> TTS
           </button>
-          <button className={`tab-btn ${tab === 'denoise' ? 'active' : ''}`} onClick={() => setTab('denoise')}>
-            <AudioWaveform size={14} /> Denoise &amp; VAD
-          </button>
           <button className={`tab-btn ${tab === 'audiolab' ? 'active' : ''}`} onClick={() => setTab('audiolab')}>
             <Sliders size={14} /> Audio Lab
+          </button>
+          <button className={`tab-btn ${tab === 'benchmark' ? 'active' : ''}`} onClick={() => setTab('benchmark')}>
+            <Gauge size={14} /> Audio Benchmark
           </button>
           <button className={`tab-btn ${tab === 'duplex' ? 'active' : ''}`} onClick={() => setTab('duplex')}>
             <Radio size={14} /> Duplex &amp; Barge-in
@@ -1259,7 +1261,7 @@ export default function App() {
               <aside className="inspector" style={{ width: inspectorWidth }}>
               {tab === 'stt' && renderLoadBar('stt')}
               {tab === 'tts' && renderLoadBar('tts')}
-              {(tab === 'denoise' || tab === 'audiolab') && (
+              {tab === 'audiolab' && (
                 <>
                   {renderLoadBar('denoiser')}
                   {renderLoadBar('vad')}
@@ -1294,7 +1296,7 @@ export default function App() {
                 </div>
                 <div className="row-2">
                   <div className="field">
-                    <label>Device Index (-1=auto)</label>
+                    <label>Device (-1=auto)</label>
                     <input type="number" value={deviceIndex} onChange={(e) => setDeviceIndex(Number(e.target.value))} />
                   </div>
                   <div className="field">
@@ -1395,104 +1397,118 @@ export default function App() {
               )}
 
               {(tab === 'tts' || tab === 'duplex') && (
-                <div className="section">
-                  <div className="section-hdr">
-                    <span><Volume2 size={11} style={{ verticalAlign: -2, marginRight: 4 }} />Supertonic 3 Quality</span>
-                  </div>
-                  <div className="field">
-                    <label>Model</label>
-                    <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
-                      <option value="auto">
-                        {info?.resolved_defaults?.tts_model ? `auto (${info.resolved_defaults.tts_model})` : 'auto (policy)'}
-                      </option>
-                      {info?.models.tts.map((m) => (
-                        <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="row-2">
+                <>
+                  <div className="section">
+                    <div className="section-hdr">
+                      <span><Volume2 size={11} style={{ verticalAlign: -2, marginRight: 4 }} />TTS Quality</span>
+                    </div>
                     <div className="field">
-                      <label>Language</label>
-                      <select value={ttsLang} onChange={(e) => setTtsLang(e.target.value)}>
-                        {['tr', 'en', 'de', 'fr', 'es', 'ja', 'ko'].map((l) => (
-                          <option key={l} value={l}>{l}</option>
+                      <label>Model</label>
+                      <select value={ttsModel} onChange={(e) => setTtsModel(e.target.value)}>
+                        <option value="auto">
+                          {info?.resolved_defaults?.tts_model ? `auto (${info.resolved_defaults.tts_model})` : 'auto (policy)'}
+                        </option>
+                        {info?.models.tts.map((m) => (
+                          <option key={m.filename} value={m.filename}>{m.filename} ({m.size_mb} MB)</option>
                         ))}
                       </select>
                     </div>
-                    <div className="field">
-                      <label>Voice</label>
-                      <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
-                        {(info?.options.tts_voices || ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5']).map((v) => (
-                          <option key={v} value={v}>{v || 'default'}</option>
-                        ))}
-                      </select>
+                    <div className="row-2">
+                      <div className="field">
+                        <label>Language</label>
+                        <select value={ttsLang} onChange={(e) => setTtsLang(e.target.value)}>
+                          {['tr', 'en', 'de', 'fr', 'es', 'ja', 'ko'].map((l) => (
+                            <option key={l} value={l}>{l}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Voice</label>
+                        <select value={ttsVoice} onChange={(e) => setTtsVoice(e.target.value)}>
+                          {(info?.options.tts_voices || ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5']).map((v) => (
+                            <option key={v} value={v}>{v || 'default'}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="row-2">
+                      <div className="field">
+                        <label>Diffusion Steps (0=auto)</label>
+                        <input type="number" min={0} max={32} value={ttsSteps} onChange={(e) => setTtsSteps(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label>Speed <span className="val">{ttsSpeed.toFixed(2)}</span></label>
+                        <input type="range" min={0} max={2} step={0.05} value={ttsSpeed} onChange={(e) => setTtsSpeed(Number(e.target.value))} />
+                      </div>
+                    </div>
+                    <div className="row-2">
+                      <div className="field">
+                        <label>Seed</label>
+                        <input type="number" value={ttsSeed} onChange={(e) => setTtsSeed(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label>Tail Trim dB (0=off)</label>
+                        <input type="number" min={-80} max={0} step={2} value={ttsTailTrimDb} onChange={(e) => setTtsTailTrimDb(Number(e.target.value))} />
+                      </div>
+                    </div>
+                    <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
+                  </div>
+
+                  <div className="section">
+                    <div className="section-hdr section-hdr-row">
+                      <span><Zap size={11} style={{ verticalAlign: -2, marginRight: 4 }} />TTS Chunk &amp; Streaming</span>
+                      <label className="toggle-switch" title="Auto adaptive chunking by hardware RTF">
+                        <input type="checkbox" checked={ttsAdaptiveChunk} onChange={(e) => setTtsAdaptiveChunk(e.target.checked)} />
+                        <span className="toggle-slider" />
+                        <span className="toggle-text">Auto</span>
+                      </label>
+                    </div>
+                    {ttsAdaptiveChunk && (
+                      <div className="hint-banner">
+                        Adaptive hardware chunking active — chunk sizes tune automatically by RTF.
+                      </div>
+                    )}
+                    <div className={ttsAdaptiveChunk ? 'field-group-disabled' : undefined}>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Chunk Tokens (80)</label>
+                          <input type="number" min={0} step={10} value={ttsChunkTokens} disabled={ttsAdaptiveChunk} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>First Chunk (45)</label>
+                          <input type="number" min={0} step={5} value={ttsFirstChunkTokens} disabled={ttsAdaptiveChunk} onChange={(e) => setTtsFirstChunkTokens(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="row-2">
+                        <div className="field">
+                          <label>Min Chunk (30)</label>
+                          <input type="number" min={0} step={5} value={ttsMinChunkTokens} disabled={ttsAdaptiveChunk} onChange={(e) => setTtsMinChunkTokens(Number(e.target.value))} />
+                        </div>
+                        <div className="field">
+                          <label>Tolerance % (30)</label>
+                          <input type="number" min={0} max={100} step={5} value={ttsTolerancePct} disabled={ttsAdaptiveChunk} onChange={(e) => setTtsTolerancePct(Number(e.target.value))} />
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>Max Ceiling (240)</label>
+                        <input type="number" min={30} max={1000} step={10} value={ttsMaxChunkTokens} disabled={ttsAdaptiveChunk} onChange={(e) => setTtsMaxChunkTokens(Number(e.target.value))} />
+                      </div>
+                    </div>
+                    <div className="row-2">
+                      <div className="field">
+                        <label>Stream Pacing</label>
+                        <select value={ttsPaceMode} onChange={(e) => setTtsPaceMode(e.target.value as any)}>
+                          <option value="just_in_time">Just-in-Time (Low CPU/GPU)</option>
+                          <option value="burst">Burst (Max Throughput)</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Safety Buffer (s)</label>
+                        <input type="number" min={0} max={10} step={0.1} value={ttsLookaheadSec} onChange={(e) => setTtsLookaheadSec(Number(e.target.value))} />
+                      </div>
                     </div>
                   </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Diffusion Steps (0=auto)</label>
-                      <input type="number" min={0} max={32} value={ttsSteps} onChange={(e) => setTtsSteps(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Speed <span className="val">{ttsSpeed.toFixed(2)}</span></label>
-                      <input type="range" min={0} max={2} step={0.05} value={ttsSpeed} onChange={(e) => setTtsSpeed(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Seed</label>
-                      <input type="number" value={ttsSeed} onChange={(e) => setTtsSeed(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Chunk Tokens (80)</label>
-                      <input type="number" min={0} step={10} value={ttsChunkTokens} onChange={(e) => setTtsChunkTokens(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>First Chunk (45)</label>
-                      <input type="number" min={0} step={5} value={ttsFirstChunkTokens} onChange={(e) => setTtsFirstChunkTokens(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Min Chunk (30)</label>
-                      <input type="number" min={0} step={5} value={ttsMinChunkTokens} onChange={(e) => setTtsMinChunkTokens(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Tolerance % (30)</label>
-                      <input type="number" min={0} max={100} step={5} value={ttsTolerancePct} onChange={(e) => setTtsTolerancePct(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Max Ceiling (240)</label>
-                      <input type="number" min={30} max={1000} step={10} value={ttsMaxChunkTokens} onChange={(e) => setTtsMaxChunkTokens(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 18 }}>
-                      <input id="ttsAdaptiveChk" type="checkbox" checked={ttsAdaptiveChunk} onChange={(e) => setTtsAdaptiveChunk(e.target.checked)} />
-                      <label htmlFor="ttsAdaptiveChk" style={{ margin: 0 }}>Adaptive Chunk (Auto RTF)</label>
-                    </div>
-                    <div className="field">
-                      <label>Stream Pacing</label>
-                      <select value={ttsPaceMode} onChange={(e) => setTtsPaceMode(e.target.value as any)}>
-                        <option value="just_in_time">Just-in-Time (Low CPU/GPU)</option>
-                        <option value="burst">Burst (Max Throughput)</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="row-2">
-                    <div className="field">
-                      <label>Tail Trim dB (0=off)</label>
-                      <input type="number" min={-80} max={0} step={2} value={ttsTailTrimDb} onChange={(e) => setTtsTailTrimDb(Number(e.target.value))} />
-                    </div>
-                    <div className="field">
-                      <label>Safety Buffer (s)</label>
-                      <input type="number" min={0} max={10} step={0.1} value={ttsLookaheadSec} onChange={(e) => setTtsLookaheadSec(Number(e.target.value))} />
-                    </div>
-                  </div>
-                  <div className="check-row"><span>Prewarm Shader/Graph</span><input type="checkbox" checked={ttsPrewarm} onChange={(e) => setTtsPrewarm(e.target.checked)} /></div>
-                </div>
+                </>
               )}
 
               {tab === 'stt' && (
@@ -1514,7 +1530,7 @@ export default function App() {
                 </div>
               )}
 
-              {(tab === 'denoise' || tab === 'duplex') && (
+              {(tab === 'audiolab' || tab === 'duplex') && (
                 <div className="section">
                   <div className="section-hdr">
                     <span><Activity size={11} style={{ verticalAlign: -2, marginRight: 4 }} />VAD, GTCRN &amp; WebRTC AP</span>
@@ -1662,7 +1678,7 @@ export default function App() {
               <>
                 <div className="panel">
                   <div className="panel-title">
-                    <span>Supertonic 3 Text-to-Speech — Normal &amp; Live Audio Streaming</span>
+                    <span>TTS — Normal &amp; Live Audio Streaming</span>
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                       <button
                         className="btn sm"
@@ -1677,7 +1693,7 @@ export default function App() {
                         className="btn sm"
                         onClick={() => {
                           setTtsLang('en');
-                          setTtsText('Hello, this is AssistVoxFlow running offline with hardware-accelerated Supertonic 3 synthesis.');
+                          setTtsText('Hello, this is AssistVoxFlow running offline with hardware-accelerated neural TTS synthesis.');
                         }}
                       >
                         EN Sample
@@ -1781,43 +1797,6 @@ export default function App() {
                   <div className="panel">
                     <div className="panel-title"><span>Synthesized Audio Replay</span></div>
                     <audio controls src={ttsAudioUrl} />
-                  </div>
-                )}
-              </>
-            )}
-
-            {tab === 'denoise' && (
-              <>
-                <div className="panel">
-                  <div className="panel-title"><span>GTCRN Neural Denoiser A/B Tester</span></div>
-                  <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <label className="btn" style={{ cursor: 'pointer' }}>
-                      <Upload size={13} /> {denFile ? denFile.name : 'Choose WAV File'}
-                      <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setDenFile(e.target.files?.[0] || null)} />
-                    </label>
-                    <div style={{ width: 230 }}>
-                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#a1a1aa' }}>
-                        <span>Inject Synthetic Noise</span>
-                        <span style={{ fontFamily: 'var(--mono)', color: 'var(--text)' }}>{addNoise.toFixed(2)}</span>
-                      </label>
-                      <input type="range" min={0} max={0.8} step={0.05} value={addNoise} onChange={(e) => setAddNoise(Number(e.target.value))} />
-                    </div>
-                    <button className="btn primary" disabled={!denFile || denBusy} onClick={runDenoise}>
-                      <AudioWaveform size={13} /> {denBusy ? 'Processing...' : 'Run GTCRN Denoise'}
-                    </button>
-                  </div>
-                </div>
-
-                {denRes && (
-                  <div className="row-2">
-                    <div className="panel">
-                      <div className="panel-title"><span>Input (Noisy) Audio</span></div>
-                      {denInUrl && <audio controls src={denInUrl} />}
-                    </div>
-                    <div className="panel">
-                      <div className="panel-title"><span>Denoised Output ({denRes.wall_ms} ms | RTF {denRes.rtf})</span></div>
-                      {denOutUrl && <audio controls src={denOutUrl} />}
-                    </div>
                   </div>
                 )}
               </>
@@ -1993,163 +1972,70 @@ export default function App() {
                 )}
 
                 <div className="panel">
-                  <div className="panel-title">
-                    <span>Multi-Model &amp; DSP Matrix Benchmark</span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button className="btn sm" onClick={() => setLabBenchModels((info?.models.stt || []).map((m) => m.filename))}>Tümünü Seç</button>
-                      <button className="btn sm" onClick={() => setLabBenchModels([])}>Temizle</button>
+                  <div className="panel-title"><span>GTCRN Neural Denoiser A/B Tester (Synthetic Noise &amp; Denoise)</span></div>
+                  <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <label className="btn" style={{ cursor: 'pointer' }}>
+                      <Upload size={13} /> {denFile ? denFile.name : 'Choose WAV File'}
+                      <input type="file" accept=".wav,audio/wav" hidden onChange={(e) => setDenFile(e.target.files?.[0] || null)} />
+                    </label>
+                    <div style={{ width: 230 }}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#a1a1aa' }}>
+                        <span>Inject Synthetic Noise</span>
+                        <span style={{ fontFamily: 'var(--mono)', color: 'var(--text)' }}>{addNoise.toFixed(2)}</span>
+                      </label>
+                      <input type="range" min={0} max={0.8} step={0.05} value={addNoise} onChange={(e) => setAddNoise(Number(e.target.value))} />
                     </div>
+                    <button className="btn primary" disabled={!denFile || denBusy} onClick={runDenoise}>
+                      <AudioWaveform size={13} /> {denBusy ? 'Processing...' : 'Run GTCRN Denoise'}
+                    </button>
                   </div>
-
-                  <div style={{ marginBottom: 10 }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>1. Karşılaştırılacak STT Modelleri ({labBenchModels.length} seçili):</div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {(info?.models.stt || []).map((m) => {
-                        const checked = labBenchModels.includes(m.filename);
-                        return (
-                          <label
-                            key={m.filename}
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
-                              borderRadius: 6, border: `1px solid ${checked ? 'var(--accent)' : 'var(--border)'}`,
-                              background: checked ? 'rgba(99,102,241,0.12)' : 'var(--bg)', cursor: 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => setLabBenchModels((prev) => e.target.checked ? [...prev, m.filename] : prev.filter((x) => x !== m.filename))}
-                            />
-                            <span>{m.filename}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div style={{ marginBottom: 12 }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>2. Ses İyileştirme Kombinasyonları ({labBenchPresets.length} seçili):</div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {['RAW', 'HPF', 'HPF+AGC2', 'HPF+GTCRN', 'AGC2+GTCRN', 'HPF+AGC2+GTCRN'].map((pName) => {
-                        const checked = labBenchPresets.includes(pName);
-                        return (
-                          <label
-                            key={pName}
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
-                              borderRadius: 6, border: `1px solid ${checked ? 'var(--ok)' : 'var(--border)'}`,
-                              background: checked ? 'rgba(34,197,94,0.12)' : 'var(--bg)', cursor: 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => setLabBenchPresets((prev) => e.target.checked ? [...prev, pName] : prev.filter((x) => x !== pName))}
-                            />
-                            <span>{pName}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div style={{ marginBottom: 12 }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>3. Çalışma Modu (Normal Offline vs Live Streaming Sim):</div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {['Normal', 'Live'].map((mLabel) => {
-                        const checked = labBenchModes.includes(mLabel);
-                        return (
-                          <label
-                            key={mLabel}
-                            style={{
-                              display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, padding: '4px 8px',
-                              borderRadius: 6, border: `1px solid ${checked ? 'var(--warn)' : 'var(--border)'}`,
-                              background: checked ? 'rgba(245,158,11,0.12)' : 'var(--bg)', cursor: 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => setLabBenchModes((prev) => e.target.checked ? [...prev, mLabel] : prev.filter((x) => x !== mLabel))}
-                            />
-                            <span>{mLabel === 'Normal' ? 'Normal (Offline WAV)' : 'Live (Streaming Sim)'}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <button
-                    className="btn primary"
-                    disabled={!labBlob || labBenchBusy || labRecording || labBenchModels.length === 0 || labBenchPresets.length === 0 || labBenchModes.length === 0}
-                    onClick={runAudioLabBench}
-                  >
-                    <Play size={13} /> {labBenchBusy ? 'Running Sequential Benchmark...' : `Run Benchmark (${labBenchModels.length} × ${labBenchPresets.length} × ${labBenchModes.length} = ${labBenchModels.length * labBenchPresets.length * labBenchModes.length} tests)`}
-                  </button>
-
-                  {labBenchRes && (
-                    <div style={{ marginTop: 14, overflowX: 'auto' }}>
-                      <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>
-                        Audio: {labBenchRes.audio_sec}s · Raw RMS {labBenchRes.in_rms_db} dB · Peak {labBenchRes.in_peak_db} dB
-                      </div>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                        <thead>
-                          <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--muted)' }}>
-                            <th style={{ padding: '6px 8px' }}>#</th>
-                            <th style={{ padding: '6px 8px' }}>Model</th>
-                            <th style={{ padding: '6px 8px' }}>Mod</th>
-                            <th style={{ padding: '6px 8px' }}>DSP</th>
-                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>Doğruluk</th>}
-                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>WER / CER</th>}
-                            {labBenchRes.has_reference && <th style={{ padding: '6px 8px' }}>S / D / I</th>}
-                            <th style={{ padding: '6px 8px' }}>STT ms (RTF)</th>
-                            <th style={{ padding: '6px 8px' }}>Backend</th>
-                            <th style={{ padding: '6px 8px' }}>Transkript</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(labBenchRes.results || []).map((r: any, idx: number) => (
-                            <tr
-                              key={`${r.model}-${r.mode}-${r.preset}-${idx}`}
-                              style={{
-                                borderBottom: '1px solid var(--border)',
-                                background: idx === 0 && !r.error ? 'rgba(34,197,94,0.08)' : undefined,
-                              }}
-                            >
-                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>{idx + 1}</td>
-                              <td style={{ padding: '6px 8px', fontWeight: idx === 0 ? 600 : 400 }}>{r.model}</td>
-                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>{r.mode}</td>
-                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>{r.preset}</td>
-                              {labBenchRes.has_reference && (
-                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', color: idx === 0 ? 'var(--ok)' : undefined, fontWeight: 600 }}>
-                                  {r.accuracy_pct !== undefined ? `${r.accuracy_pct}%` : '-'}
-                                </td>
-                              )}
-                              {labBenchRes.has_reference && (
-                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>
-                                  {r.wer_pct !== undefined ? `${r.wer_pct}% / ${r.cer_pct}%` : '-'}
-                                </td>
-                              )}
-                              {labBenchRes.has_reference && (
-                                <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)', fontSize: 11 }}>
-                                  {r.subs !== undefined ? `${r.subs} / ${r.dels} / ${r.ins}` : '-'}
-                                </td>
-                              )}
-                              <td style={{ padding: '6px 8px', fontFamily: 'var(--mono)' }}>
-                                {r.error ? 'ERR' : `${r.stt_ms} (${r.rtf})`}
-                              </td>
-                              <td style={{ padding: '6px 8px', fontSize: 11, color: 'var(--muted)' }}>{r.active_backend || '-'}</td>
-                              <td style={{ padding: '6px 8px', maxWidth: 340 }}>
-                                {r.error ? <span style={{ color: 'var(--err)' }}>{r.error}</span> : (r.text || <span style={{ color: 'var(--muted)' }}>(boş)</span>)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
                 </div>
+
+                {denRes && (
+                  <div className="row-2">
+                    <div className="panel">
+                      <div className="panel-title"><span>Input (Noisy) Audio</span></div>
+                      {denInUrl && <audio controls src={denInUrl} />}
+                    </div>
+                    <div className="panel">
+                      <div className="panel-title"><span>Denoised Output ({denRes.wall_ms} ms | RTF {denRes.rtf})</span></div>
+                      {denOutUrl && <audio controls src={denOutUrl} />}
+                    </div>
+                  </div>
+                )}
               </>
+            )}
+
+            {tab === 'benchmark' && (
+              <BenchmarkTab
+                info={info}
+                deviceIndex={deviceIndex}
+                threads={threads}
+                ttsLang={ttsLang}
+                language={language}
+                addLog={addLog}
+                labBlob={labBlob}
+                labRecording={labRecording}
+                micRms={micRms}
+                toggleLabRecord={toggleLabRecord}
+                onUploadLabWav={(f) => {
+                  setLabBlob(f);
+                  if (labRawUrl) URL.revokeObjectURL(labRawUrl);
+                  setLabRawUrl(URL.createObjectURL(f));
+                  setLabRes(null);
+                }}
+                labRefText={labRefText}
+                setLabRefText={setLabRefText}
+                labBenchModels={labBenchModels}
+                setLabBenchModels={setLabBenchModels}
+                labBenchPresets={labBenchPresets}
+                setLabBenchPresets={setLabBenchPresets}
+                labBenchModes={labBenchModes}
+                setLabBenchModes={setLabBenchModes}
+                labBenchBusy={labBenchBusy}
+                labBenchRes={labBenchRes}
+                runAudioLabBench={runAudioLabBench}
+              />
             )}
 
             {tab === 'duplex' && (
