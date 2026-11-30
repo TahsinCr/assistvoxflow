@@ -14,20 +14,29 @@ export function pcm16ToFloat32(buf: ArrayBuffer): Float32Array {
 export function float32ToPcm16(samples: Float32Array): Int16Array {
   const out = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    out[i] = toPcm16Sample(samples[i]);
   }
   return out;
 }
 
+function toPcm16Sample(sample: number): number {
+  const s = Math.max(-1, Math.min(1, sample));
+  return Math.round(s * (s < 0 ? 32768 : 32767));
+}
+
 export function encodeWav16k(samples: Float32Array, sampleRate = 16000): Blob {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  return encodeWavChunks([samples], sampleRate);
+}
+
+function encodeWavChunks(chunks: readonly Float32Array[], sampleRate: number): Blob {
+  const bytes = chunks.reduce((sum, chunk) => sum + chunk.length * 2, 0);
+  const buffer = new ArrayBuffer(44 + bytes);
   const view = new DataView(buffer);
   const writeStr = (off: number, s: string) => {
     for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
   };
   writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
+  view.setUint32(4, 36 + bytes, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
@@ -38,13 +47,14 @@ export function encodeWav16k(samples: Float32Array, sampleRate = 16000): Blob {
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeStr(36, 'data');
-  view.setUint32(40, samples.length * 2, true);
+  view.setUint32(40, bytes, true);
 
   let off = 44;
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-    off += 2;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      view.setInt16(off, toPcm16Sample(chunk[i]), true);
+      off += 2;
+    }
   }
   return new Blob([buffer], { type: 'audio/wav' });
 }
@@ -212,14 +222,7 @@ export class LivePcmPlayer {
 
   getCombinedWavBlob(): Blob | null {
     if (this.collected.length === 0) return null;
-    const total = this.collected.reduce((a, b) => a + b.length, 0);
-    const out = new Float32Array(total);
-    let off = 0;
-    for (const c of this.collected) {
-      out.set(c, off);
-      off += c.length;
-    }
-    return encodeWav16k(out, this.sampleRate);
+    return encodeWavChunks(this.collected, this.sampleRate);
   }
 
   private stopSources(): void {
