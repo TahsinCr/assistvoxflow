@@ -1,0 +1,147 @@
+#include "assistvoxflow/assistvoxflow.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <vector>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        std::abort(); \
+    } \
+} while (0)
+
+namespace {
+
+bool all_finite(const float * data, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(data[i])) return false;
+    }
+    return true;
+}
+
+double rms_dbfs(const float * data, size_t n) {
+    double sum = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        sum += static_cast<double>(data[i]) * static_cast<double>(data[i]);
+    }
+    const double rms = std::sqrt(sum / static_cast<double>(n > 0 ? n : 1));
+    return 20.0 * std::log10(rms > 1e-9 ? rms : 1e-9);
+}
+
+} // namespace
+
+int main() {
+    avf_tts_config_t cfg = avf_tts_config_default();
+    CHECK(cfg.struct_size == sizeof(avf_tts_config_t));
+    CHECK(cfg.stream_chunk_tokens > 0);
+    CHECK(cfg.stream_first_chunk_tokens > 0);
+    CHECK(cfg.stream_min_chunk_tokens > 0);
+
+    avf_tts_t * tts = nullptr;
+    CHECK(avf_tts_create(nullptr, &tts) == AVF_ERR_INVALID_ARG);
+    CHECK(avf_tts_create(&cfg, nullptr) == AVF_ERR_INVALID_ARG);
+    CHECK(avf_tts_create(&cfg, &tts) == AVF_ERR_INVALID_ARG);
+
+    cfg.model_path = "/tmp/nonexistent_supertonic_model.gguf";
+    CHECK(avf_tts_create(&cfg, &tts) == AVF_ERR_NOT_FOUND);
+    CHECK(tts == nullptr);
+
+#ifdef AVF_SUPERTONIC_TEST_MODEL
+    if (std::filesystem::exists(AVF_SUPERTONIC_TEST_MODEL)) {
+        cfg = avf_tts_config_default();
+        cfg.model_path = AVF_SUPERTONIC_TEST_MODEL;
+        cfg.language = "tr";
+        cfg.voice = "F4";
+        cfg.steps = 5;
+        cfg.speed = 1.05f;
+        cfg.backend = AVF_BACKEND_CPU;
+        cfg.threads = 4;
+        cfg.stream_first_chunk_tokens = 40;
+        cfg.stream_chunk_tokens = 80;
+        cfg.stream_min_chunk_tokens = 25;
+        cfg.stream_adaptive = true;
+        cfg.prewarm = true;
+
+        CHECK(avf_tts_create(&cfg, &tts) == AVF_OK);
+        CHECK(tts != nullptr);
+        const char * be = avf_tts_active_backend(tts);
+        CHECK(be != nullptr && std::strlen(be) > 0);
+
+        // 1. Batch synthesis
+        avf_audio_buffer_t batch{};
+        CHECK(avf_tts_synthesize(tts, "Merhaba dünya, yerel ses testi.", &batch) == AVF_OK);
+        CHECK(batch.sample_rate > 0);
+        CHECK(batch.n_samples > 0);
+        CHECK(batch.duration_s > 0.3f);
+        CHECK(all_finite(batch.samples, batch.n_samples));
+        const double batch_db = rms_dbfs(batch.samples, batch.n_samples);
+        std::printf("SupertonicTTS batch [%s]: %.2fs @ %d Hz | RMS=%.1f dBFS\n",
+                    be, batch.duration_s, batch.sample_rate, batch_db);
+        CHECK(batch_db > -45.0);
+        avf_audio_buffer_free(&batch);
+
+        // 2. Multi-chunk streaming synthesis
+        struct StreamCtx {
+            int chunks = 0;
+            int expected_idx = 0;
+            bool saw_last = false;
+            size_t total_samples = 0;
+            avf_tts_t * handle = nullptr;
+            bool cancel_on_first = false;
+        } sctx;
+        sctx.handle = tts;
+
+        const char * multi_text =
+            "Bugün hava çok güzel görünüyor, bu yüzden dışarı çıkacağız. "
+            "Ardından yeni ses sentez motorunun akış performansını kontrol edeceğiz.";
+        auto cb = [](const float * samples, size_t n_samples, int32_t sr,
+                     int32_t chunk_index, bool is_last, void * ud) {
+            auto * ctx = static_cast<StreamCtx *>(ud);
+            CHECK(sr > 0);
+            CHECK(samples != nullptr && n_samples > 0);
+            CHECK(all_finite(samples, n_samples));
+            CHECK(chunk_index == ctx->expected_idx);
+            ctx->expected_idx += 1;
+            ctx->chunks += 1;
+            ctx->total_samples += n_samples;
+            if (is_last) ctx->saw_last = true;
+            if (ctx->cancel_on_first && chunk_index == 0 && ctx->handle) {
+                avf_tts_cancel(ctx->handle);
+            }
+        };
+
+        CHECK(avf_tts_synthesize_stream(tts, multi_text, cb, &sctx) == AVF_OK);
+        std::printf("SupertonicTTS stream: chunks=%d samples=%zu\n", sctx.chunks, sctx.total_samples);
+        CHECK(sctx.chunks >= 2);
+        CHECK(sctx.saw_last);
+        CHECK(sctx.total_samples > 20000);
+
+        // 3. Runtime options mutation (zero reload)
+        avf_tts_runtime_options_t ropts = avf_tts_runtime_options_default();
+        ropts.speed = 1.15f;
+        ropts.steps = 4;
+        CHECK(avf_tts_set_options(tts, &ropts) == AVF_OK);
+        avf_audio_buffer_t fast{};
+        CHECK(avf_tts_synthesize(tts, "Hızlı mod testi.", &fast) == AVF_OK);
+        CHECK(fast.n_samples > 0 && all_finite(fast.samples, fast.n_samples));
+        avf_audio_buffer_free(&fast);
+
+        // 4. Mid-stream cancellation should stop after chunk 0 without crashing
+        StreamCtx cctx;
+        cctx.handle = tts;
+        cctx.cancel_on_first = true;
+        const avf_status_t cst = avf_tts_synthesize_stream(tts, multi_text, cb, &cctx);
+        CHECK(cst == AVF_ERR_RUNTIME || cst == AVF_OK);
+        CHECK(cctx.chunks == 1);
+
+        avf_tts_free(tts);
+    }
+#endif
+
+    std::printf("Supertonic TTS C99 tests PASSED.\n");
+    return 0;
+}

@@ -29,15 +29,21 @@ function readProcessRssMb(): number {
   return Math.round((process.memoryUsage.rss() / (1024 * 1024)) * 10) / 10;
 }
 
-function readProcessThreads(): number {
+function readPidStatus(pid: number): { rssMb: number; threads: number } | null {
   try {
-    const status = fs.readFileSync('/proc/self/status', 'utf8');
-    const m = status.match(/^Threads:\s+(\d+)/m);
-    if (m) return Number(m[1]);
+    const status = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+    const rssM = status.match(/^VmRSS:\s+(\d+)\s+kB/m);
+    const thM = status.match(/^Threads:\s+(\d+)/m);
+    const rssMb = rssM ? Math.round((Number(rssM[1]) / 1024) * 10) / 10 : 0;
+    const threads = thM ? Number(thM[1]) : 1;
+    return { rssMb, threads };
   } catch {
-    // non-Linux fallback
+    return null;
   }
-  return 1;
+}
+
+function readProcessThreads(): number {
+  return readPidStatus(process.pid)?.threads ?? 1;
 }
 
 function readSystemMem(): { usedMb: number; totalMb: number } {
@@ -92,7 +98,7 @@ function sampleCpuPct(cpus: os.CpuInfo[]): { procPct: number | null; procPctNorm
   return { procPct, procPctNorm, sysPct };
 }
 
-export async function queryGpus(): Promise<{ gpus: GpuUsage[]; procVramMb: number | null }> {
+export async function queryGpus(extraPids: number[] = []): Promise<{ gpus: GpuUsage[]; procVramMb: number | null }> {
   const gpus: GpuUsage[] = [];
   let procVramMb: number | null = null;
   try {
@@ -120,6 +126,7 @@ export async function queryGpus(): Promise<{ gpus: GpuUsage[]; procVramMb: numbe
         });
       }
     }
+    const pidSet = new Set<number>([process.pid, ...extraPids.filter((p) => Number.isFinite(p) && p > 0)]);
     const { stdout: appOut } = await execFileAsync(
       'nvidia-smi',
       ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'],
@@ -129,7 +136,7 @@ export async function queryGpus(): Promise<{ gpus: GpuUsage[]; procVramMb: numbe
     let found = false;
     for (const line of appOut.trim().split('\n')) {
       const [pidStr, memStr] = line.split(',').map((s) => s.trim());
-      if (Number(pidStr) === process.pid) {
+      if (pidSet.has(Number(pidStr))) {
         sum += Number(memStr) || 0;
         found = true;
       }
@@ -156,18 +163,26 @@ export function memDelta(before: MemSnapshot, after: MemSnapshot): { ram_mb: num
   };
 }
 
-export async function getSystemStats() {
+export async function getSystemStats(workerPid: number | null = null) {
   const cpus = os.cpus();
   const cpu = sampleCpuPct(cpus);
   const sysMem = readSystemMem();
-  const { gpus, procVramMb } = await queryGpus();
+  const serverRssMb = readProcessRssMb();
+  const serverThreads = readProcessThreads();
+  const workerStat = workerPid && workerPid > 0 ? readPidStatus(workerPid) : null;
+  const workerRssMb = workerStat ? workerStat.rssMb : 0;
+  const workerThreads = workerStat ? workerStat.threads : 0;
+  const { gpus, procVramMb } = await queryGpus(workerPid && workerPid > 0 ? [workerPid] : []);
   return {
     process: {
       pid: process.pid,
-      rss_mb: readProcessRssMb(),
+      worker_pid: workerStat ? workerPid : null,
+      rss_mb: Math.round((serverRssMb + workerRssMb) * 10) / 10,
+      server_rss_mb: serverRssMb,
+      worker_rss_mb: workerRssMb,
       cpu_pct: cpu.procPct,
       cpu_pct_norm: cpu.procPctNorm,
-      threads: readProcessThreads(),
+      threads: serverThreads + workerThreads,
       vram_mb: procVramMb,
     },
     system: {

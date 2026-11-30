@@ -1,10 +1,9 @@
 import express, { Request, Response } from 'express';
-import { spawn } from 'node:child_process';
+import { ChildProcess, fork, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
 import multer from 'multer';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createHash } from 'node:crypto';
@@ -26,19 +25,28 @@ const WEB_DIST_DIR = path.join(ROOT, 'tools', 'workbench', 'web', 'dist');
 fs.mkdirSync(MODELS_DIR, { recursive: true });
 
 // ---------------------------------------------------------------------------
-// Dedicated Inference Worker (keeps HTTP + WS event loop non-blocking)
+// Dedicated Inference Child Process + Thread Host
+// (non-blocking chunk streaming via worker_threads, 100% OS RAM/VRAM reclaim on unload)
 // ---------------------------------------------------------------------------
 
-const ttsCancelSab = new SharedArrayBuffer(4);
-const ttsCancelView = new Int32Array(ttsCancelSab);
+const EMPTY_MODELS = { stt: null, tts: null, vad: null, denoiser: null };
 
-const worker = new Worker(path.join(__dirname, 'worker.js'), {
-  workerData: { root: ROOT, ttsCancelSab },
-});
+let worker: ChildProcess | null = null;
+let workerStopPromise: Promise<void> | null = null;
+let activeLoads = 0;
+
+interface StaticInfo {
+  capabilities: any;
+  compute_devices: any[];
+  audio_devices: any;
+  resolved_defaults: any;
+}
+
+let cachedStaticInfo: StaticInfo | null = null;
+let staticInfoPromise: Promise<StaticInfo> | null = null;
 
 let nextReqId = 1;
-const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-let workerFailure: Error | undefined;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; owner: ChildProcess }>();
 const wsClients = new Map<string, WebSocket>();
 let activeTtsWsId: string | null = null;
 let activeTtsRun: Promise<any> | null = null;
@@ -89,13 +97,125 @@ function waitCancellable(
   });
 }
 
-function callWorker<T = any>(cmd: string, payload: any = {}, transfer: ArrayBuffer[] = []): Promise<T> {
-  if (workerFailure) return Promise.reject(workerFailure);
+function rejectPendingForWorker(owner: ChildProcess, err: Error): void {
+  for (const [id, entry] of pending.entries()) {
+    if (entry.owner === owner) {
+      pending.delete(id);
+      entry.reject(err);
+    }
+  }
+}
+
+function handleWorkerMessage(msg: any): void {
+  if (typeof msg.id === 'number') {
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    if (msg.ok) entry.resolve(msg.result);
+    else entry.reject(new Error(msg.error || 'Worker error'));
+    return;
+  }
+
+  const ws = msg.wsId ? wsClients.get(msg.wsId) : undefined;
+  if (!ws) return;
+
+  if (msg.event === 'tts_chunk') {
+    const st = wsTtsStreams.get(msg.wsId);
+    if (st && !st.stopped) {
+      st.queue.push(msg);
+      void pumpTtsQueue(msg.wsId);
+    }
+  } else if (msg.event === 'duplex') {
+    sendJson(ws, msg.msg);
+  } else if (msg.event === 'duplex_audio') {
+    const samples: Float32Array = msg.samples instanceof Float32Array ? msg.samples : new Float32Array(msg.samples);
+    sendJson(ws, {
+      type: 'tts_chunk',
+      chunk_index: msg.chunk_index,
+      is_last: msg.is_last,
+      sample_rate: msg.sample_rate,
+    });
+    if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16Bytes(samples));
+  }
+}
+
+function ensureWorker(): ChildProcess {
+  if (worker && worker.connected && !worker.killed && worker.exitCode === null) {
+    return worker;
+  }
+  const child = fork(path.join(__dirname, 'workerHost.js'), [], {
+    serialization: 'advanced',
+    env: {
+      ...process.env,
+      AVF_WORKBENCH_ROOT: ROOT,
+    },
+  });
+  worker = child;
+  child.on('message', handleWorkerMessage);
+  child.on('error', (err: Error) => {
+    console.error('[workbench-worker] error:', err);
+    rejectPendingForWorker(child, err);
+    if (worker === child) worker = null;
+  });
+  child.on('exit', (code, signal) => {
+    rejectPendingForWorker(child, new Error(`Inference worker exited (code=${code}, signal=${signal})`));
+    if (worker === child) worker = null;
+  });
+  return child;
+}
+
+async function recycleWorkerIfIdle(): Promise<boolean> {
+  if (workerStopPromise) {
+    await workerStopPromise;
+    return false;
+  }
+  if (!worker || pending.size > 0 || activeTtsRun !== null || activeLoads > 0) {
+    return false;
+  }
+  const child = worker;
+  worker = null;
+  workerStopPromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      workerStopPromise = null;
+      resolve();
+    };
+    const killTimer = setTimeout(() => {
+      try {
+        if (child.exitCode === null) child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish();
+    }, 1500);
+    child.once('exit', finish);
+    try {
+      if (child.connected) child.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      else finish();
+    } catch {
+      finish();
+    }
+  });
+  await workerStopPromise;
+  return true;
+}
+
+async function callWorker<T = any>(cmd: string, payload: any = {}): Promise<T> {
+  if (workerStopPromise) await workerStopPromise;
+  const child = ensureWorker();
   return new Promise<T>((resolve, reject) => {
     const id = nextReqId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, owner: child });
     try {
-      worker.postMessage({ id, cmd, payload }, transfer);
+      child.send({ id, cmd, payload });
     } catch (error) {
       pending.delete(id);
       reject(error);
@@ -135,7 +255,8 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
         }
         if (st.stopped || ws.readyState !== WebSocket.OPEN) break;
       }
-      const samples: Float32Array = ev.samples;
+      const rawSamples = ev.samples;
+      const samples: Float32Array = rawSamples instanceof Float32Array ? rawSamples : new Float32Array(rawSamples);
       const pcm16 = float32ToPcm16Bytes(samples);
       const nowBufferedSec = Math.max(
         0,
@@ -167,49 +288,7 @@ async function pumpTtsQueue(wsId: string): Promise<void> {
   }
 }
 
-worker.on('message', (msg: any) => {
-  if (typeof msg.id === 'number') {
-    const entry = pending.get(msg.id);
-    if (!entry) return;
-    pending.delete(msg.id);
-    if (msg.ok) entry.resolve(msg.result);
-    else entry.reject(new Error(msg.error || 'Worker error'));
-    return;
-  }
-
-  const ws = msg.wsId ? wsClients.get(msg.wsId) : undefined;
-  if (!ws) return;
-
-  if (msg.event === 'tts_chunk') {
-    const st = wsTtsStreams.get(msg.wsId);
-    if (st && !st.stopped) {
-      st.queue.push(msg);
-      void pumpTtsQueue(msg.wsId);
-    }
-  } else if (msg.event === 'duplex') {
-    sendJson(ws, msg.msg);
-  } else if (msg.event === 'duplex_audio') {
-    const samples: Float32Array = msg.samples;
-    sendJson(ws, {
-      type: 'tts_chunk',
-      chunk_index: msg.chunk_index,
-      is_last: msg.is_last,
-      sample_rate: msg.sample_rate,
-    });
-    if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16Bytes(samples));
-  }
-});
-
-function failWorker(err: Error): void {
-  if (workerFailure) return;
-  workerFailure = err;
-  console.error('[workbench-worker] fatal error:', err);
-  for (const entry of pending.values()) entry.reject(err);
-  pending.clear();
-}
-
-worker.on('error', failWorker);
-worker.on('exit', (code) => failWorker(new Error(`Inference worker exited (${code})`)));
+// (worker lifecycle events attached dynamically in ensureWorker)
 
 // ---------------------------------------------------------------------------
 // Catalog & Local Model Discovery
@@ -353,11 +432,39 @@ const asNum = (v: any, def: number): number => {
   return Number.isFinite(n) ? n : def;
 };
 
+async function getStaticInfo(): Promise<StaticInfo> {
+  if (cachedStaticInfo) return cachedStaticInfo;
+  if (!staticInfoPromise) {
+    staticInfoPromise = (async () => {
+      const hadWorker = worker !== null;
+      const extra = await callWorker('info_extra');
+      const staticData: StaticInfo = {
+        capabilities: extra.capabilities,
+        compute_devices: extra.compute_devices,
+        audio_devices: extra.audio_devices,
+        resolved_defaults: extra.resolved_defaults,
+      };
+      cachedStaticInfo = staticData;
+      const hasLoaded = Object.values(extra.loaded_models || {}).some(Boolean);
+      if (!hadWorker && !hasLoaded) {
+        await recycleWorkerIfIdle();
+      }
+      return staticData;
+    })().finally(() => {
+      staticInfoPromise = null;
+    });
+  }
+  const res = await staticInfoPromise;
+  return res!;
+}
+
 app.get('/api/info', async (_req: Request, res: Response) => {
   try {
-    const extra = await callWorker('info_extra');
+    const staticData = await getStaticInfo();
+    const loaded_models = worker ? await callWorker('status', { withUsage: false }) : { ...EMPTY_MODELS };
     res.json({
-      ...extra,
+      ...staticData,
+      loaded_models,
       models: listLocalModels(),
       catalog: catalogWithStatus(),
       options: {
@@ -408,6 +515,7 @@ app.get('/api/models/catalog', (_req: Request, res: Response) => {
 });
 
 app.post('/api/models/load', async (req: Request, res: Response) => {
+  activeLoads += 1;
   try {
     const kind = String(req.body?.kind || '');
     if (!['stt', 'tts', 'vad', 'denoiser'].includes(kind)) {
@@ -415,7 +523,7 @@ app.post('/api/models/load', async (req: Request, res: Response) => {
       return;
     }
     if (kind === 'tts' && activeTtsWsId) {
-      Atomics.store(ttsCancelView, 0, 1);
+      if (worker) void callWorker('tts_stream_cancel').catch(() => {});
       const st = wsTtsStreams.get(activeTtsWsId);
       if (st) {
         st.stopped = true;
@@ -426,14 +534,24 @@ app.post('/api/models/load', async (req: Request, res: Response) => {
     res.json({ kind, meta });
   } catch (err: any) {
     res.status(400).json({ detail: err.message });
+  } finally {
+    activeLoads = Math.max(0, activeLoads - 1);
   }
 });
 
 app.post('/api/models/unload', async (req: Request, res: Response) => {
   try {
     const kind = String(req.body?.kind || '');
-    await callWorker('unload_model', { kind });
-    res.json({ unloaded: kind });
+    if (!worker) {
+      res.json({ unloaded: kind, worker_recycled: false });
+      return;
+    }
+    const out = await callWorker('unload_model', { kind });
+    let recycled = false;
+    if (out && out.remaining_models === 0 && !out.active_duplex) {
+      recycled = await recycleWorkerIfIdle();
+    }
+    res.json({ unloaded: kind, worker_recycled: recycled });
   } catch (err: any) {
     res.status(400).json({ detail: err.message });
   }
@@ -451,7 +569,15 @@ app.post('/api/models/reload', async (req: Request, res: Response) => {
 
 app.get('/api/system/usage', async (_req: Request, res: Response) => {
   try {
-    const [stats, models] = await Promise.all([getSystemStats(), callWorker('status', { withUsage: true })]);
+    if (!worker) {
+      const stats = await getSystemStats(null);
+      res.json({ ...stats, models: { ...EMPTY_MODELS } });
+      return;
+    }
+    const [stats, models] = await Promise.all([
+      getSystemStats(worker.pid ?? null),
+      callWorker('status', { withUsage: true }),
+    ]);
     res.json({ ...stats, models });
   } catch (err: any) {
     res.status(500).json({ detail: err.message });
@@ -941,9 +1067,8 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       if (msg.cmd === 'stop') {
         abortTtsStreamWait(st);
         if (activeTtsWsId === wsId) {
-          Atomics.store(ttsCancelView, 0, 1);
           activeTtsWsId = null;
-          void callWorker('tts_stream_cancel').catch(() => {});
+          if (worker) void callWorker('tts_stream_cancel').catch(() => {});
         }
         sendJson(ws, { type: 'cancelled' });
         return;
@@ -954,12 +1079,10 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
           if (prevSt) abortTtsStreamWait(prevSt);
         }
         if (activeTtsRun) {
-          Atomics.store(ttsCancelView, 0, 1);
-          void callWorker('tts_stream_cancel').catch(() => {});
+          if (worker) void callWorker('tts_stream_cancel').catch(() => {});
           await activeTtsRun.catch(() => {});
           if (st.stopped || ws.readyState !== WebSocket.OPEN) return;
         }
-        Atomics.store(ttsCancelView, 0, 0);
         activeTtsWsId = wsId;
         st.stopped = false;
         st.queue = [];
@@ -992,9 +1115,8 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       const st = wsTtsStreams.get(wsId);
       if (st) abortTtsStreamWait(st);
       if (activeTtsWsId === wsId) {
-        Atomics.store(ttsCancelView, 0, 1);
         activeTtsWsId = null;
-        void callWorker('tts_stream_cancel').catch(() => {});
+        if (worker) void callWorker('tts_stream_cancel').catch(() => {});
       }
       wsTtsStreams.delete(wsId);
       wsClients.delete(wsId);
@@ -1006,7 +1128,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
   ws.on('message', async (data, isBinary) => {
     if (isBinary) {
       const pcm = pcm16BytesToFloat32(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
-      void callWorker('duplex_pcm', { wsId, pcm }, [pcm.buffer as ArrayBuffer]).catch((error) => {
+      void callWorker('duplex_pcm', { wsId, pcm }).catch((error) => {
         sendJson(ws, { type: 'error', detail: error.message });
       });
       return;
@@ -1034,7 +1156,12 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         await callWorker('duplex_interrupt', { wsId });
         sendJson(ws, { type: 'interrupted' });
       } else if (msg.cmd === 'stop') {
-        await callWorker('duplex_stop', { wsId });
+        if (worker) {
+          const out = await callWorker('duplex_stop', { wsId });
+          if (out && out.remaining_models === 0 && !out.active_duplex) {
+            void recycleWorkerIfIdle();
+          }
+        }
         sendJson(ws, { type: 'stopped' });
       }
     } catch (err: any) {
@@ -1042,9 +1169,37 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
     }
   });
   ws.on('close', () => {
-    void callWorker('duplex_stop', { wsId }).catch(() => {});
+    if (worker) {
+      void callWorker('duplex_stop', { wsId })
+        .then((out) => {
+          if (out && out.remaining_models === 0 && !out.active_duplex) {
+            void recycleWorkerIfIdle();
+          }
+        })
+        .catch(() => {});
+    }
     wsClients.delete(wsId);
   });
+});
+
+function cleanupOnExit(): void {
+  if (worker && worker.exitCode === null) {
+    try {
+      worker.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+process.on('exit', cleanupOnExit);
+process.on('SIGINT', () => {
+  cleanupOnExit();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  cleanupOnExit();
+  process.exit(0);
 });
 
 const port = Number(process.env.PORT || 8765);

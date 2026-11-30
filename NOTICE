@@ -10,7 +10,7 @@ vendored component under `third_party/`.
    - Version / Commit: v0.27.0 (`9bc53fb4203230f13fa240012c955cde5f33ff15`)
    - License: MIT (`manifests/licenses/qvac-ggml.LICENSE`)
 
-2. whisper.cpp (`third_party/whisper.cpp`)
+2. whisper.cpp (`src/models/whisper`)
    - Upstream: https://github.com/ggml-org/whisper.cpp (with QVAC patches)
    - Version / Pin: v1.9.4 (`927cfce3`, QVAC `PATCHES.md` preserved)
    - License: MIT (`manifests/licenses/whisper.cpp.LICENSE`)
@@ -20,15 +20,15 @@ vendored component under `third_party/`.
    - Commit: `931b63be72e825671e3adc996139dd3a755d39a6`
    - License: MIT (`manifests/licenses/qvac-speech.LICENSE`)
 
-4. audio.cpp — GTCRN Denoiser Module (`third_party/gtcrn`)
+4. audio.cpp — GTCRN Denoiser Module (`src/models/gtcrn`)
    - Upstream: https://github.com/0xShug0/audio.cpp
    - Commit: `f4e28c7`
    - License: Apache License 2.0 (`manifests/licenses/gtcrn-audio-cpp.LICENSE`)
    - Modification Notice (Apache-2.0 Section 4(b)):
      Selected GTCRN model, STFT, and SafeTensors headers/sources were extracted
      and adapted to compile against QVAC GGML v0.27.0 via
-     `third_party/gtcrn/include/avf_ggml_compat.h` and
-     `src/models/avf_gtcrn_shim.cpp`.
+     `src/models/gtcrn/include/avf_ggml_compat.h` and
+     `src/models/gtcrn/gtcrn_shim.cpp`.
 
 5. miniaudio (`third_party/miniaudio/miniaudio.h`)
    - Upstream: https://github.com/mackron/miniaudio

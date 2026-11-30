@@ -191,6 +191,42 @@ int main() {
     avf_denoiser_free(den);
 
     std::remove(model_path.c_str());
+
+    // Negative SafeTensors JSON header test (verifies mini_json.hpp malformed rejection)
+    {
+        const std::string bad_path = "/tmp/avf_bad_gtcrn.safetensors";
+        std::ofstream bf(bad_path, std::ios::binary | std::ios::trunc);
+        const std::string bad_json = "{malformed_json";
+        const uint64_t hdr_len = bad_json.size();
+        bf.write(reinterpret_cast<const char *>(&hdr_len), 8);
+        bf.write(bad_json.data(), static_cast<std::streamsize>(bad_json.size()));
+        bf.close();
+
+        avf_denoiser_config_t bad_cfg = avf_denoiser_config_default();
+        bad_cfg.model_path = bad_path.c_str();
+        avf_denoiser_t * bad_den = nullptr;
+        AVF_CHECK(avf_denoiser_create(&bad_cfg, &bad_den) != AVF_OK);
+        AVF_CHECK(bad_den == nullptr);
+        std::remove(bad_path.c_str());
+    }
+
+#ifdef AVF_GTCRN_TEST_MODEL
+    if (std::ifstream(AVF_GTCRN_TEST_MODEL).good()) {
+        avf_denoiser_config_t rcfg = avf_denoiser_config_default();
+        rcfg.model_path = AVF_GTCRN_TEST_MODEL;
+        rcfg.threads = 2;
+        avf_denoiser_t * rden = nullptr;
+        AVF_CHECK(avf_denoiser_create(&rcfg, &rden) == AVF_OK);
+        AVF_CHECK(rden != nullptr);
+        std::vector<float> out_pcm(pcm.size(), 0.0f);
+        size_t out_written = 0;
+        AVF_CHECK(avf_denoiser_process_pcm(rden, pcm.data(), pcm.size(), out_pcm.data(), out_pcm.size(), &out_written) == AVF_OK);
+        AVF_CHECK(out_written > 0 && out_written <= out_pcm.size());
+        for (size_t i = 0; i < out_written; ++i) AVF_CHECK(std::isfinite(out_pcm[i]));
+        avf_denoiser_free(rden);
+    }
+#endif
+
     std::printf("Phase 3 GTCRN streaming + offline tests PASSED.\n");
     return 0;
 }

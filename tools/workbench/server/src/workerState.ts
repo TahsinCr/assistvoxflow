@@ -1,10 +1,10 @@
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { workerData } from 'node:worker_threads';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const ROOT = path.resolve(workerData?.root || path.resolve(__dirname, '../../../..'));
+export const ROOT = path.resolve(workerData?.root || process.env.AVF_WORKBENCH_ROOT || path.resolve(__dirname, '../../../..'));
 export const MODELS_DIR = path.join(ROOT, 'data', 'models');
 
 const avfPath = pathToFileURL(path.join(ROOT, 'bindings/node/src/index.mjs')).href;
@@ -129,6 +129,20 @@ export function unloadKind(kind: ModelKind): void {
   if (prev) {
     closeInst(prev.inst);
     resident[kind] = null;
+  }
+}
+
+export function countLoadedModels(): number {
+  let count = 0;
+  for (const k of ['stt', 'tts', 'vad', 'denoiser'] as const) {
+    if (resident[k] !== null) count += 1;
+  }
+  return count;
+}
+
+export function unloadAllKinds(): void {
+  for (const k of ['stt', 'tts', 'vad', 'denoiser'] as const) {
+    unloadKind(k);
   }
 }
 
