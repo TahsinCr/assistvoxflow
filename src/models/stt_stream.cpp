@@ -113,6 +113,7 @@ struct avf_stt_stream {
     std::string confirmed_text;
     std::string last_partial;
     std::string locked_language;
+    std::string result_language;
 
     static size_t overlap_prefix_len(const std::vector<std::string> & hist,
                                      const std::vector<std::string> & cur) {
@@ -162,6 +163,7 @@ struct avf_stt_stream {
                 return status;
             }
             if (bres.text) hyp_text = bres.text;
+            result_language = bres.language;
             avf_stt_result_free(&bres);
 
             auto raw_words = split_words(hyp_text);
@@ -213,11 +215,12 @@ struct avf_stt_stream {
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME,
                     "Streaming whisper_full failed with code " + std::to_string(rc));
             }
-            if (stt->language == "auto" && locked_language.empty() && wsize >= 24000) {
+            if (is_final || (stt->language == "auto" && locked_language.empty() && wsize >= 24000)) {
                 const int lang_id = whisper_full_lang_id(stt->ctx);
                 const char * lang_s = (lang_id >= 0) ? whisper_lang_str(lang_id) : nullptr;
                 if (lang_s && lang_s[0]) {
-                    locked_language = lang_s;
+                    result_language = lang_s;
+                    if (!is_final) locked_language = lang_s;
                 }
             }
 
@@ -394,6 +397,7 @@ void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     stream->confirmed_text.clear();
     stream->last_partial.clear();
     stream->locked_language.clear();
+    stream->result_language.clear();
     stream->infer_ema_ms = 0.0;
 }
 
@@ -442,7 +446,8 @@ avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
         }
         if (stream->stt) {
             std::snprintf(out_final->language, sizeof(out_final->language), "%s",
-                          stream->stt->language.c_str());
+                          stream->result_language.empty() ? stream->stt->language.c_str()
+                                                          : stream->result_language.c_str());
         }
     }
     avf_stt_stream_reset(stream);
