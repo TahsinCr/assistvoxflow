@@ -1,6 +1,7 @@
 // Supertonic 3 GGUF Loader & Backend Setup (AssistVoxFlow)
 
 #include "models/supertonic_internal.hpp"
+#include "core/mapped_file.hpp"
 
 // === Source: backend_selection.cpp ===
 
@@ -14,10 +15,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace tts_cpp::detail {
@@ -3671,81 +3674,200 @@ static bool load_supertonic_gguf_impl(const std::string & path,
         ggml_backend_buffer_set_usage(model.buffer_w, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
         if (!measure) {
-            std::ifstream gguf_fin(std::filesystem::path(path), std::ios::binary);
-            if (!gguf_fin) {
-                throw std::runtime_error("failed to reopen GGUF file for streaming upload: " + path);
-            }
             const size_t data_base = gguf_get_data_offset(gguf_ctx);
-            static constexpr size_t kUploadChunkBytes = 8ULL * 1024ULL * 1024ULL;
-            std::vector<uint8_t> scratch_read;
-            std::vector<float> src_f32;
-            std::vector<uint16_t> f16_buf;
-            std::vector<uint8_t> converted;
+            assistvoxflow::core::MappedFile gguf_map;
+            const bool use_mmap = gguf_map.open(path.c_str());
 
-            for (ggml_tensor * cur = ggml_get_first_tensor(model.ctx_w);
-                 cur;
-                 cur = ggml_get_next_tensor(model.ctx_w, cur)) {
-                const char * tname = ggml_get_name(cur);
-                ggml_tensor * src = ggml_get_tensor(tmp_ctx, tname);
-                if (!src) {
-                    // Pre-baked tensor (declared in model.ctx_w, no GGUF source row).
-                    continue;
+            struct UploadJob {
+                ggml_tensor * cur;
+                ggml_tensor * src;
+                size_t foff;
+                size_t nbytes_src;
+                bool need_f16_mat;
+                bool need_conv;
+            };
+
+            if (use_mmap) {
+                gguf_map.advise_sequential();
+                std::vector<UploadJob> jobs;
+                bool all_cpu_direct = model.backend_is_cpu;
+                for (ggml_tensor * cur = ggml_get_first_tensor(model.ctx_w);
+                     cur;
+                     cur = ggml_get_next_tensor(model.ctx_w, cur)) {
+                    const char * tname = ggml_get_name(cur);
+                    ggml_tensor * src = ggml_get_tensor(tmp_ctx, tname);
+                    if (!src) continue;
+                    const int64_t tidx = gguf_find_tensor(gguf_ctx, tname);
+                    if (tidx < 0) {
+                        throw std::runtime_error(std::string("GGUF tensor index missing for ") + tname);
+                    }
+                    const size_t nbytes_src = gguf_get_tensor_size(gguf_ctx, tidx);
+                    const size_t foff = data_base + gguf_get_tensor_offset(gguf_ctx, tidx);
+                    if (foff + nbytes_src > gguf_map.size()) {
+                        throw std::runtime_error(std::string("GGUF mmap out of bounds for ") + tname);
+                    }
+                    const bool need_f16_mat = f16_materialised_names.count(tname) != 0;
+                    const bool need_conv = !need_f16_mat && needs_supertonic_tensor_conversion(src->type, cur->type);
+                    if (nbytes_src > 0 && cur->data == nullptr) {
+                        all_cpu_direct = false;
+                    }
+                    jobs.push_back({cur, src, foff, nbytes_src, need_f16_mat, need_conv});
                 }
-                const int64_t tidx = gguf_find_tensor(gguf_ctx, tname);
-                if (tidx < 0) {
-                    throw std::runtime_error(std::string("GGUF tensor index missing for ") + tname);
+
+                auto upload_one = [&](const UploadJob & j,
+                                      std::vector<float> & src_f32,
+                                      std::vector<uint16_t> & f16_buf,
+                                      std::vector<uint8_t> & converted,
+                                      bool direct_memcpy) {
+                    const uint8_t * src_ptr = gguf_map.data() + j.foff;
+                    if (j.need_f16_mat) {
+                        if (should_expand_supertonic_tensor(j.src->type)) {
+                            src_f32 = expand_supertonic_tensor_to_f32(j.src, src_ptr);
+                        } else {
+                            const int64_t n = ggml_nelements(j.src);
+                            src_f32.resize((size_t) n);
+                            std::memcpy(src_f32.data(), src_ptr, (size_t) n * sizeof(float));
+                        }
+                        const size_t dst_bytes = src_f32.size() * sizeof(uint16_t);
+                        if (direct_memcpy && j.cur->data != nullptr) {
+                            ggml_fp32_to_fp16_row(src_f32.data(),
+                                                   reinterpret_cast<ggml_fp16_t *>(j.cur->data),
+                                                   (int64_t) src_f32.size());
+                        } else {
+                            f16_buf.resize(src_f32.size());
+                            ggml_fp32_to_fp16_row(src_f32.data(),
+                                                   reinterpret_cast<ggml_fp16_t *>(f16_buf.data()),
+                                                   (int64_t) src_f32.size());
+                            ggml_backend_tensor_set(j.cur, f16_buf.data(), 0, dst_bytes);
+                        }
+                    } else if (j.need_conv) {
+                        convert_supertonic_tensor_data(j.src, src_ptr, j.cur->type, converted);
+                        if (direct_memcpy && j.cur->data != nullptr && !converted.empty()) {
+                            std::memcpy(j.cur->data, converted.data(), converted.size());
+                        } else if (!converted.empty()) {
+                            ggml_backend_tensor_set(j.cur, converted.data(), 0, converted.size());
+                        }
+                    } else if (j.nbytes_src > 0) {
+                        if (direct_memcpy && j.cur->data != nullptr) {
+                            std::memcpy(j.cur->data, src_ptr, j.nbytes_src);
+                        } else {
+                            ggml_backend_tensor_set(j.cur, src_ptr, 0, j.nbytes_src);
+                        }
+                    }
+                };
+
+                const size_t n_threads = all_cpu_direct
+                    ? std::min<size_t>(4, std::max<size_t>(1, std::thread::hardware_concurrency() / 2))
+                    : 1;
+                if (n_threads > 1 && jobs.size() > 8) {
+                    std::atomic<size_t> next_idx{0};
+                    std::mutex err_mu;
+                    std::exception_ptr first_err;
+                    std::vector<std::thread> workers;
+                    workers.reserve(n_threads);
+                    for (size_t t = 0; t < n_threads; ++t) {
+                        workers.emplace_back([&]() {
+                            try {
+                                std::vector<float> src_f32;
+                                std::vector<uint16_t> f16_buf;
+                                std::vector<uint8_t> converted;
+                                for (;;) {
+                                    const size_t idx = next_idx.fetch_add(1, std::memory_order_relaxed);
+                                    if (idx >= jobs.size()) break;
+                                    upload_one(jobs[idx], src_f32, f16_buf, converted, true);
+                                }
+                            } catch (...) {
+                                std::lock_guard<std::mutex> lk(err_mu);
+                                if (!first_err) first_err = std::current_exception();
+                            }
+                        });
+                    }
+                    for (auto & w : workers) w.join();
+                    if (first_err) std::rethrow_exception(first_err);
+                } else {
+                    std::vector<float> src_f32;
+                    std::vector<uint16_t> f16_buf;
+                    std::vector<uint8_t> converted;
+                    for (const auto & j : jobs) {
+                        upload_one(j, src_f32, f16_buf, converted, all_cpu_direct);
+                    }
                 }
-                const size_t nbytes_src = gguf_get_tensor_size(gguf_ctx, tidx);
-                const size_t foff = data_base + gguf_get_tensor_offset(gguf_ctx, tidx);
-                gguf_fin.seekg(static_cast<std::streamoff>(foff), std::ios::beg);
+                gguf_map.close();
+            } else {
+                std::ifstream gguf_fin(std::filesystem::path(path), std::ios::binary);
                 if (!gguf_fin) {
-                    throw std::runtime_error(std::string("GGUF seek failed for ") + tname);
+                    throw std::runtime_error("failed to reopen GGUF file for streaming upload: " + path);
                 }
+                static constexpr size_t kUploadChunkBytes = 8ULL * 1024ULL * 1024ULL;
+                std::vector<uint8_t> scratch_read;
+                std::vector<float> src_f32;
+                std::vector<uint16_t> f16_buf;
+                std::vector<uint8_t> converted;
 
-                const bool need_f16_mat = f16_materialised_names.count(tname) != 0;
-                const bool need_conv = !need_f16_mat && needs_supertonic_tensor_conversion(src->type, cur->type);
+                for (ggml_tensor * cur = ggml_get_first_tensor(model.ctx_w);
+                     cur;
+                     cur = ggml_get_next_tensor(model.ctx_w, cur)) {
+                    const char * tname = ggml_get_name(cur);
+                    ggml_tensor * src = ggml_get_tensor(tmp_ctx, tname);
+                    if (!src) {
+                        continue;
+                    }
+                    const int64_t tidx = gguf_find_tensor(gguf_ctx, tname);
+                    if (tidx < 0) {
+                        throw std::runtime_error(std::string("GGUF tensor index missing for ") + tname);
+                    }
+                    const size_t nbytes_src = gguf_get_tensor_size(gguf_ctx, tidx);
+                    const size_t foff = data_base + gguf_get_tensor_offset(gguf_ctx, tidx);
+                    gguf_fin.seekg(static_cast<std::streamoff>(foff), std::ios::beg);
+                    if (!gguf_fin) {
+                        throw std::runtime_error(std::string("GGUF seek failed for ") + tname);
+                    }
 
-                if (!need_f16_mat && !need_conv && nbytes_src > kUploadChunkBytes) {
-                    scratch_read.resize(kUploadChunkBytes);
-                    size_t done = 0;
-                    while (done < nbytes_src) {
-                        const size_t take = std::min(kUploadChunkBytes, nbytes_src - done);
-                        gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(take));
+                    const bool need_f16_mat = f16_materialised_names.count(tname) != 0;
+                    const bool need_conv = !need_f16_mat && needs_supertonic_tensor_conversion(src->type, cur->type);
+
+                    if (!need_f16_mat && !need_conv && nbytes_src > kUploadChunkBytes) {
+                        scratch_read.resize(kUploadChunkBytes);
+                        size_t done = 0;
+                        while (done < nbytes_src) {
+                            const size_t take = std::min(kUploadChunkBytes, nbytes_src - done);
+                            gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(take));
+                            if (!gguf_fin) {
+                                throw std::runtime_error(std::string("GGUF read failed for ") + tname);
+                            }
+                            ggml_backend_tensor_set(cur, scratch_read.data(), done, take);
+                            done += take;
+                        }
+                        continue;
+                    }
+
+                    scratch_read.resize(nbytes_src);
+                    if (nbytes_src > 0) {
+                        gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(nbytes_src));
                         if (!gguf_fin) {
                             throw std::runtime_error(std::string("GGUF read failed for ") + tname);
                         }
-                        ggml_backend_tensor_set(cur, scratch_read.data(), done, take);
-                        done += take;
                     }
-                    continue;
-                }
 
-                scratch_read.resize(nbytes_src);
-                if (nbytes_src > 0) {
-                    gguf_fin.read(reinterpret_cast<char *>(scratch_read.data()), static_cast<std::streamsize>(nbytes_src));
-                    if (!gguf_fin) {
-                        throw std::runtime_error(std::string("GGUF read failed for ") + tname);
+                    if (need_f16_mat) {
+                        if (should_expand_supertonic_tensor(src->type)) {
+                            src_f32 = expand_supertonic_tensor_to_f32(src, scratch_read.data());
+                        } else {
+                            const int64_t n = ggml_nelements(src);
+                            src_f32.resize((size_t) n);
+                            std::memcpy(src_f32.data(), scratch_read.data(), (size_t) n * sizeof(float));
+                        }
+                        f16_buf.resize(src_f32.size());
+                        ggml_fp32_to_fp16_row(src_f32.data(),
+                                              reinterpret_cast<ggml_fp16_t *>(f16_buf.data()),
+                                              (int64_t) src_f32.size());
+                        ggml_backend_tensor_set(cur, f16_buf.data(), 0, f16_buf.size() * sizeof(uint16_t));
+                    } else if (need_conv) {
+                        convert_supertonic_tensor_data(src, scratch_read.data(), cur->type, converted);
+                        ggml_backend_tensor_set(cur, converted.data(), 0, converted.size());
+                    } else if (nbytes_src > 0) {
+                        ggml_backend_tensor_set(cur, scratch_read.data(), 0, nbytes_src);
                     }
-                }
-
-                if (need_f16_mat) {
-                    if (should_expand_supertonic_tensor(src->type)) {
-                        src_f32 = expand_supertonic_tensor_to_f32(src, scratch_read.data());
-                    } else {
-                        const int64_t n = ggml_nelements(src);
-                        src_f32.resize((size_t) n);
-                        std::memcpy(src_f32.data(), scratch_read.data(), (size_t) n * sizeof(float));
-                    }
-                    f16_buf.resize(src_f32.size());
-                    ggml_fp32_to_fp16_row(src_f32.data(),
-                                          reinterpret_cast<ggml_fp16_t *>(f16_buf.data()),
-                                          (int64_t) src_f32.size());
-                    ggml_backend_tensor_set(cur, f16_buf.data(), 0, f16_buf.size() * sizeof(uint16_t));
-                } else if (need_conv) {
-                    convert_supertonic_tensor_data(src, scratch_read.data(), cur->type, converted);
-                    ggml_backend_tensor_set(cur, converted.data(), 0, converted.size());
-                } else if (nbytes_src > 0) {
-                    ggml_backend_tensor_set(cur, scratch_read.data(), 0, nbytes_src);
                 }
             }
         }

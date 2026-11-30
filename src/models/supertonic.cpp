@@ -2623,11 +2623,14 @@ public:
         opts.stream_max_chunk_tokens =
             config.stream_max_chunk_tokens > 0 ? config.stream_max_chunk_tokens : 240;
         opts.stream_adaptive = config.stream_adaptive;
+        // CPU has no GPU shader pipelines to compile; running dummy synthesis during
+        // CPU load would only inflate load time and transient RSS. On GPU, run a
+        // concise single-sentence warm-up to compile all 4 stage pipelines cleanly.
         const std::string warm_text =
             (opts.language == "tr")
-                ? "Merhaba, bugün ses sentezi sistemimizin canlı akış önbelleğini ve uzun cümle performansını baştan sona test edip ısıtıyoruz. İkinci cümle ile akışı tamamlıyoruz."
-                : "Hello, today we are warming up the live streaming voice synthesis pipeline and testing a full realistic sentence for low latency. Completing the stream cache.";
-        if (config.prewarm && opts.stream_chunk_tokens == 0) {
+                ? "Merhaba, sistem hazır."
+                : "Hello, system ready.";
+        if (config.prewarm && dev.use_gpu && opts.stream_chunk_tokens == 0) {
             opts.prewarm_text = warm_text;
         }
 
