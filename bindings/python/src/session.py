@@ -234,7 +234,9 @@ class VoiceSession(NativeHandle):
     def stop(self) -> None:
         if not self.closed:
             check(self._lib.avf_session_stop(self._handle))
-            self._utterances.put(None)
+            finished = self._utterances
+            self._utterances = queue.Queue()
+            finished.put(None)
             with self._async_lock:
                 for loop, aq in self._async_queues:
                     if not loop.is_closed():
@@ -261,8 +263,9 @@ class VoiceSession(NativeHandle):
         return 0.0
 
     def listen(self) -> Iterator[SttResult]:
+        utterances = self._utterances
         while self.is_running:
-            item = self._utterances.get()
+            item = utterances.get()
             if item is None:
                 break
             yield item
@@ -274,7 +277,6 @@ class VoiceSession(NativeHandle):
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
-        await self.astop()
         await asyncio.to_thread(self.close)
 
     async def astart(self) -> None:
