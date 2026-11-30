@@ -65,15 +65,13 @@ export class ModelRegistry {
       }
     }
 
-    if (model !== 'auto') {
-      const byName = candidates.filter((m) => m.name === model);
-      if (byName.length === 0) throw new Error(`Unknown ${kind} model: ${model}`);
-      if (quant !== 'auto') {
-        const byQ = byName.filter((m) => m.quant === quant);
-        if (byQ.length === 0) throw new Error(`Quant '${quant}' not found for ${model}`);
-        return byQ[0];
-      }
-      return byName[0];
+    if (modelKey !== 'auto') {
+      const spec = candidates.find((m) => m.name.toLowerCase() === modelKey);
+      if (!spec) throw new Error(`Unknown ${kind} model: ${model}`);
+      return spec;
+    }
+    if (quantKey !== 'auto') {
+      throw new Error(`Quant '${quant}' is unavailable for the automatically selected ${kind} model`);
     }
     return candidates[0];
   }

@@ -31,6 +31,9 @@ int main() {
     size_t count = 0;
     assert(avf_list_devices(devs.data(), devs.size(), &count) == AVF_OK);
     assert(count == caps.device_count);
+    size_t count_only = 0;
+    assert(avf_list_devices(nullptr, 0, &count_only) == AVF_OK);
+    assert(count_only == count);
     for (const auto & d : devs) {
         std::printf("Device [%d] type=%d vk=%d name=%s desc=%s\n",
                     d.index, (int)d.type, d.vulkan_index, d.name, d.description);
@@ -44,6 +47,19 @@ int main() {
     rec.struct_size = sizeof(rec);
     assert(avf_recommend_model(AVF_MODEL_STT, "auto", "auto", &rec) == AVF_OK);
     assert(std::strlen(rec.filename) > 0);
+
+    assert(avf_recommend_model(AVF_MODEL_STT, "auto", "f16", &rec) == AVF_OK);
+    assert(std::strcmp(rec.quant, "f16") == 0);
+    assert(avf_recommend_model(AVF_MODEL_STT, "BALBAL-V2", "F32", &rec) == AVF_OK);
+    assert(std::strcmp(rec.filename, "balbal-v2-f32.gguf") == 0);
+    assert(avf_recommend_model(AVF_MODEL_STT, "tiny.en", "q8_0", &rec) == AVF_OK);
+    assert(std::strcmp(rec.filename, "ggml-tiny.en-q8_0.bin") == 0);
+    assert(avf_recommend_model(AVF_MODEL_STT, "large-v3", "q8_0", &rec) == AVF_ERR_NOT_FOUND);
+    assert(avf_recommend_model(AVF_MODEL_TTS, "supertonic-3", "f32", &rec) == AVF_OK);
+    assert(std::strcmp(rec.filename, "supertonic-3-f32.gguf") == 0);
+    assert(avf_recommend_model(AVF_MODEL_VAD, nullptr, "f16", &rec) == AVF_ERR_NOT_FOUND);
+    assert(avf_recommend_model(AVF_MODEL_DENOISER, "gtcrn-dns3", "auto", &rec) == AVF_OK);
+    assert(std::strcmp(rec.filename, "gtcrn_dns3.safetensors") == 0);
 
     // 1. Missing model -> AVF_ERR_NOT_FOUND
     avf_stt_config_t stt_cfg = avf_stt_config_default();

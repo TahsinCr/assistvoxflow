@@ -41,6 +41,14 @@ def main() -> None:
     assert tts_spec in reg.list_models("tts")
     assert reg.recommend("stt", "balbal-v2", "f32").filename == "balbal-v2-f32.gguf"
 
+    assert reg.recommend("stt", "auto", "f16").quant == "f16"
+    try:
+        reg.recommend("vad", "auto", "f16")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Unsupported requested quant must fail")
+
     # Resampler 48k -> 16k
     with avf.Resampler(48000, 16000) as r:
         in_48k = [0.25 * math.sin(2.0 * math.pi * 440.0 * i / 48000.0) for i in range(4800)]
