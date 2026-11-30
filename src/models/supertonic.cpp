@@ -2229,7 +2229,11 @@ struct Engine::Impl {
             ? std::max(min_chunk, opts.stream_first_chunk_tokens)
             : 0;
         const int tol_pct = std::clamp(opts.stream_chunk_tolerance_pct, 0, 100);
-        const int quality_ceiling = std::min(240, std::max(base_target * 2, 160));
+        const int configured_max = opts.stream_max_chunk_tokens > 0
+            ? opts.stream_max_chunk_tokens
+            : 240;
+        // Never clamp a user-configured base_target down below itself.
+        const int effective_ceiling = std::max(configured_max, base_target);
         const int weak_floor = std::max(min_chunk, std::min(base_target, 65));
 
         SynthesisResult full;
@@ -2243,10 +2247,10 @@ struct Engine::Impl {
 
         auto next_adaptive_target = [&](int chunk_idx) -> int {
             if (chunk_idx == 0 && first_eff > 0) return first_eff;
-            if (rtf_ema <= 0.0) return base_target;
+            if (!opts.stream_adaptive || rtf_ema <= 0.0) return base_target;
             if (rtf_ema < 0.25) {
                 const double scale = std::clamp(0.25 / std::max(0.08, rtf_ema), 1.0, 2.0);
-                return std::clamp(static_cast<int>(base_target * scale), min_chunk, quality_ceiling);
+                return std::clamp(static_cast<int>(base_target * scale), base_target, effective_ceiling);
             }
             if (rtf_ema > 0.65) {
                 const double scale = std::clamp(0.65 / rtf_ema, 0.55, 1.0);
@@ -2486,7 +2490,9 @@ void Engine::set_runtime_options(const std::string * voice,
                                  int stream_chunk_tokens,
                                  int stream_first_chunk_tokens,
                                  int stream_min_chunk_tokens,
-                                 int stream_chunk_tolerance_pct) {
+                                 int stream_chunk_tolerance_pct,
+                                 int stream_max_chunk_tokens,
+                                 int stream_adaptive) {
     if (voice != nullptr) {
         const std::string prev_voice = pimpl_->opts.voice;
         pimpl_->opts.voice = *voice;
@@ -2521,7 +2527,13 @@ void Engine::set_runtime_options(const std::string * voice,
         pimpl_->opts.stream_min_chunk_tokens = (stream_min_chunk_tokens > 0) ? stream_min_chunk_tokens : 30;
     }
     if (stream_chunk_tolerance_pct >= 0) {
-        pimpl_->opts.stream_chunk_tolerance_pct = (stream_chunk_tolerance_pct > 0) ? stream_chunk_tolerance_pct : 30;
+        pimpl_->opts.stream_chunk_tolerance_pct = std::clamp(stream_chunk_tolerance_pct, 0, 100);
+    }
+    if (stream_max_chunk_tokens >= 0) {
+        pimpl_->opts.stream_max_chunk_tokens = (stream_max_chunk_tokens > 0) ? stream_max_chunk_tokens : 240;
+    }
+    if (stream_adaptive >= 0) {
+        pimpl_->opts.stream_adaptive = (stream_adaptive != 0);
     }
 }
 
@@ -2609,7 +2621,10 @@ public:
         opts.stream_min_chunk_tokens =
             config.stream_min_chunk_tokens > 0 ? config.stream_min_chunk_tokens : 30;
         opts.stream_chunk_tolerance_pct =
-            config.stream_chunk_tolerance_pct > 0 ? config.stream_chunk_tolerance_pct : 30;
+            config.stream_chunk_tolerance_pct >= 0 ? std::clamp(config.stream_chunk_tolerance_pct, 0, 100) : 30;
+        opts.stream_max_chunk_tokens =
+            config.stream_max_chunk_tokens > 0 ? config.stream_max_chunk_tokens : 240;
+        opts.stream_adaptive = config.stream_adaptive;
         const std::string warm_text =
             (opts.language == "tr")
                 ? "Merhaba, bugün ses sentezi sistemimizin canlı akış önbelleğini ve uzun cümle performansını baştan sona test edip ısıtıyoruz. İkinci cümle ile akışı tamamlıyoruz."
@@ -2679,7 +2694,9 @@ public:
             opts.stream_chunk_tokens,
             opts.stream_first_chunk_tokens,
             opts.stream_min_chunk_tokens,
-            opts.stream_chunk_tolerance_pct);
+            opts.stream_chunk_tolerance_pct,
+            opts.stream_max_chunk_tokens,
+            opts.stream_adaptive);
     }
 
     void cancel() override {

@@ -236,6 +236,8 @@ class AvfTtsConfig(Structure):
         ("stream_first_chunk_tokens", c_int32),
         ("stream_min_chunk_tokens", c_int32),
         ("stream_chunk_tolerance_pct", c_int32),
+        ("stream_max_chunk_tokens", c_int32),
+        ("stream_adaptive", c_bool),
     ]
 
 
@@ -251,6 +253,8 @@ class AvfTtsRuntimeOptions(Structure):
         ("stream_first_chunk_tokens", c_int32),
         ("stream_min_chunk_tokens", c_int32),
         ("stream_chunk_tolerance_pct", c_int32),
+        ("stream_max_chunk_tokens", c_int32),
+        ("stream_adaptive", c_int32),
     ]
 
 

@@ -188,6 +188,8 @@ export async function loadKind(kind: ModelKind, cfg: Record<string, any>): Promi
       streamFirstChunkTokens: cfg.stream_first_chunk_tokens !== undefined ? Number(cfg.stream_first_chunk_tokens) : 45,
       streamMinChunkTokens: cfg.stream_min_chunk_tokens !== undefined ? Number(cfg.stream_min_chunk_tokens) : 30,
       streamChunkTolerancePct: cfg.stream_chunk_tolerance_pct !== undefined ? Number(cfg.stream_chunk_tolerance_pct) : 30,
+      streamMaxChunkTokens: cfg.stream_max_chunk_tokens !== undefined ? Number(cfg.stream_max_chunk_tokens) : 240,
+      streamAdaptive: cfg.stream_adaptive !== undefined ? Boolean(cfg.stream_adaptive) : true,
       prewarm: Boolean(cfg.prewarm ?? true),
     });
     activeBackend = inst.activeBackend;

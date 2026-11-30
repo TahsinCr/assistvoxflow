@@ -35,6 +35,8 @@ class TTS(NativeHandle):
         stream_first_chunk_tokens: int = 45,
         stream_min_chunk_tokens: int = 30,
         stream_chunk_tolerance_pct: int = 30,
+        stream_max_chunk_tokens: int = 240,
+        stream_adaptive: bool = True,
         prewarm: bool = True,
         registry: ModelRegistry = DEFAULT_REGISTRY,
     ) -> None:
@@ -54,6 +56,8 @@ class TTS(NativeHandle):
         cfg.stream_first_chunk_tokens = stream_first_chunk_tokens
         cfg.stream_min_chunk_tokens = stream_min_chunk_tokens
         cfg.stream_chunk_tolerance_pct = stream_chunk_tolerance_pct
+        cfg.stream_max_chunk_tokens = stream_max_chunk_tokens
+        cfg.stream_adaptive = stream_adaptive
         cfg.prewarm = prewarm
         handle = ctypes.c_void_p()
         check(lib.avf_tts_create(ctypes.byref(cfg), ctypes.byref(handle)))
@@ -76,6 +80,8 @@ class TTS(NativeHandle):
         stream_first_chunk_tokens: int | None = None,
         stream_min_chunk_tokens: int | None = None,
         stream_chunk_tolerance_pct: int | None = None,
+        stream_max_chunk_tokens: int | None = None,
+        stream_adaptive: bool | None = None,
     ) -> TTS:
         """Update runtime-mutable synthesis and streaming options without reloading weights."""
         opts = self._lib.avf_tts_runtime_options_default()
@@ -102,6 +108,10 @@ class TTS(NativeHandle):
             opts.stream_min_chunk_tokens = int(stream_min_chunk_tokens)
         if stream_chunk_tolerance_pct is not None:
             opts.stream_chunk_tolerance_pct = int(stream_chunk_tolerance_pct)
+        if stream_max_chunk_tokens is not None:
+            opts.stream_max_chunk_tokens = int(stream_max_chunk_tokens)
+        if stream_adaptive is not None:
+            opts.stream_adaptive = 1 if stream_adaptive else 0
         check(self._lib.avf_tts_set_options(self._handle, ctypes.byref(opts)))
         return self
 

@@ -354,6 +354,8 @@ struct EngineOptions {
     int stream_first_chunk_tokens  = 0;
     int stream_chunk_tolerance_pct = 30;
     int stream_min_chunk_tokens    = 30;
+    int stream_max_chunk_tokens    = 240;
+    bool stream_adaptive           = true;
 
     // follow-up — first-synth-latency pre-warming.
     //
@@ -487,7 +489,9 @@ public:
                              int stream_chunk_tokens,
                              int stream_first_chunk_tokens,
                              int stream_min_chunk_tokens,
-                             int stream_chunk_tolerance_pct);
+                             int stream_chunk_tolerance_pct,
+                             int stream_max_chunk_tokens = -1,
+                             int stream_adaptive = -1);
 
     // Release inference caches on the calling thread while this engine is alive.
     // Call after its last synthesis on a worker, before that worker exits.

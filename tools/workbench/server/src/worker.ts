@@ -96,6 +96,14 @@ function applyTtsRuntimeOptions(entry: { inst: any; meta: Record<string, any> },
     opts.streamChunkTolerancePct = Number(req.stream_chunk_tolerance_pct);
     nextCfg.stream_chunk_tolerance_pct = opts.streamChunkTolerancePct;
   }
+  if (req.stream_max_chunk_tokens !== undefined && req.stream_max_chunk_tokens !== null) {
+    opts.streamMaxChunkTokens = Number(req.stream_max_chunk_tokens);
+    nextCfg.stream_max_chunk_tokens = opts.streamMaxChunkTokens;
+  }
+  if (req.stream_adaptive !== undefined && req.stream_adaptive !== null) {
+    opts.streamAdaptive = Boolean(req.stream_adaptive);
+    nextCfg.stream_adaptive = opts.streamAdaptive;
+  }
   if (Object.keys(opts).length > 0) {
     entry.inst.setOptions(opts);
     entry.meta.load_cfg = nextCfg;
@@ -295,6 +303,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           streamFirstChunkTokens: p.stream_first_chunk_tokens !== undefined ? Number(p.stream_first_chunk_tokens) : 45,
           streamMinChunkTokens: p.stream_min_chunk_tokens !== undefined ? Number(p.stream_min_chunk_tokens) : 30,
           streamChunkTolerancePct: p.stream_chunk_tolerance_pct !== undefined ? Number(p.stream_chunk_tolerance_pct) : 30,
+          streamMaxChunkTokens: p.stream_max_chunk_tokens !== undefined ? Number(p.stream_max_chunk_tokens) : 240,
+          streamAdaptive: p.stream_adaptive !== undefined ? Boolean(p.stream_adaptive) : true,
           prewarm: Boolean(p.prewarm ?? true),
         });
         loadMs = Math.round((performance.now() - tLd) * 100) / 100;

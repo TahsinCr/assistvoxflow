@@ -944,6 +944,8 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
         cfg.stream_first_chunk_tokens = opt_i32(env, argv[0], "streamFirstChunkTokens", cfg.stream_first_chunk_tokens);
         cfg.stream_min_chunk_tokens = opt_i32(env, argv[0], "streamMinChunkTokens", cfg.stream_min_chunk_tokens);
         cfg.stream_chunk_tolerance_pct = opt_i32(env, argv[0], "streamChunkTolerancePct", cfg.stream_chunk_tolerance_pct);
+        cfg.stream_max_chunk_tokens = opt_i32(env, argv[0], "streamMaxChunkTokens", cfg.stream_max_chunk_tokens);
+        cfg.stream_adaptive = opt_bool(env, argv[0], "streamAdaptive", cfg.stream_adaptive);
         cfg.prewarm = opt_bool(env, argv[0], "prewarm", cfg.prewarm);
     }
     avf_tts_t * h = NULL;
@@ -990,6 +992,21 @@ static napi_value js_tts_set_options(napi_env env, napi_callback_info info) {
             opts.stream_first_chunk_tokens = opt_i32(env, argv[1], "streamFirstChunkTokens", opts.stream_first_chunk_tokens);
             opts.stream_min_chunk_tokens = opt_i32(env, argv[1], "streamMinChunkTokens", opts.stream_min_chunk_tokens);
             opts.stream_chunk_tolerance_pct = opt_i32(env, argv[1], "streamChunkTolerancePct", opts.stream_chunk_tolerance_pct);
+            opts.stream_max_chunk_tokens = opt_i32(env, argv[1], "streamMaxChunkTokens", opts.stream_max_chunk_tokens);
+            napi_value val_adapt = NULL;
+            if (napi_get_named_property(env, argv[1], "streamAdaptive", &val_adapt) == napi_ok) {
+                napi_valuetype at = napi_undefined;
+                napi_typeof(env, val_adapt, &at);
+                if (at == napi_boolean) {
+                    bool b = false;
+                    napi_get_value_bool(env, val_adapt, &b);
+                    opts.stream_adaptive = b ? 1 : 0;
+                } else if (at == napi_number) {
+                    int32_t v = -1;
+                    napi_get_value_int32(env, val_adapt, &v);
+                    opts.stream_adaptive = v;
+                }
+            }
         }
     }
     avf_status_t st = avf_tts_set_options(h, &opts);
