@@ -5,9 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -32,6 +37,18 @@ struct avf_session {
     std::thread worker;
     std::mutex proc_mutex;
     std::mutex tts_mutex;
+
+    // Async live STT worker (only active when audio_stream != nullptr)
+    std::thread stt_worker;
+    std::mutex stt_mu;
+    std::condition_variable stt_cv;
+    bool stt_worker_active = false;
+    bool stt_worker_stop = false;
+    std::vector<float> stt_pending_partial_pcm;
+    std::deque<std::vector<float>> stt_flush_queue;
+
+    std::mutex hint_mutex;
+    std::string last_partial_hint;
 
     // 10 ms frame / VAD segmentation state (16 kHz)
     static constexpr size_t kFrame10ms = 160;
@@ -112,10 +129,125 @@ struct avf_session {
     int32_t silence_ms = 0;
     int32_t speech_ms = 0;
     int32_t pending_speech_ms = 0;
+    int32_t pending_silence_frames = 0;
     int32_t silent_frames = 0;
     int32_t barge_in_speech_ms = 0;
     float base_vad_threshold = 0.5f;
+    float noise_rms_ema = 0.0f;
+    float noise_prob_ema = 0.0f;
+    bool noise_floor_init = false;
     std::atomic<float> last_vad_prob{0.0f};
+
+    static bool ends_with_continuation_hint(const std::string & raw) {
+        size_t end = raw.size();
+        while (end > 0 && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+        if (end == 0) return false;
+        const char last_ch = raw[end - 1];
+        if (last_ch == ',' || last_ch == ';' || last_ch == ':') return true;
+        size_t start = end;
+        while (start > 0 && !std::isspace(static_cast<unsigned char>(raw[start - 1]))) --start;
+        std::string w;
+        w.reserve(end - start);
+        for (size_t i = start; i < end; ++i) {
+            w.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+        }
+        return w == "ve" || w == "ama" || w == "fakat" || w == "ancak" || w == "ya" ||
+               w == "and" || w == "but" || w == "because" || w == "or" || w == "so" ||
+               w == "\xc3\xa7\xc3\xbcnk\xc3\xbc"; // "çünkü"
+    }
+
+    void run_stt_final_sync(const std::vector<float> & utt_pcm) {
+        if (stt_stream) {
+            avf_stt_result_t res{};
+            const avf_status_t st = avf_stt_stream_flush(stt_stream, &res);
+            if (st == AVF_OK && cfg.on_utterance) {
+                cfg.on_utterance(&res, utt_pcm.data(), utt_pcm.size(), cfg.user_data);
+            }
+            report_error(st);
+            avf_stt_result_free(&res);
+        } else if (stt && !utt_pcm.empty()) {
+            avf_stt_result_t res{};
+            const avf_status_t st = avf_stt_transcribe_pcm(
+                stt, utt_pcm.data(), utt_pcm.size(), &res);
+            if (st == AVF_OK) {
+                if (cfg.on_utterance) {
+                    cfg.on_utterance(&res, utt_pcm.data(), utt_pcm.size(), cfg.user_data);
+                }
+                avf_stt_result_free(&res);
+            } else {
+                report_error(st);
+            }
+        }
+        std::lock_guard<std::mutex> hlk(hint_mutex);
+        last_partial_hint.clear();
+    }
+
+    void enqueue_stt_pcm(const float * pcm, size_t n) {
+        if (!stt_stream || !pcm || n == 0) return;
+        bool async = false;
+        {
+            std::lock_guard<std::mutex> lk(stt_mu);
+            if (stt_worker_active) {
+                stt_pending_partial_pcm.insert(stt_pending_partial_pcm.end(), pcm, pcm + n);
+                async = true;
+            }
+        }
+        if (async) {
+            stt_cv.notify_one();
+        } else {
+            report_error(avf_stt_stream_push_pcm(stt_stream, pcm, n));
+        }
+    }
+
+    void enqueue_stt_final(std::vector<float> utt_pcm) {
+        if (!stt && !stt_stream) return;
+        bool async = false;
+        {
+            std::lock_guard<std::mutex> lk(stt_mu);
+            if (stt_worker_active) {
+                stt_flush_queue.push_back(std::move(utt_pcm));
+                async = true;
+            }
+        }
+        if (async) {
+            stt_cv.notify_one();
+        } else {
+            run_stt_final_sync(utt_pcm);
+        }
+    }
+
+    void stt_worker_loop() {
+        for (;;) {
+            std::vector<float> partial_pcm;
+            std::vector<float> flush_pcm;
+            bool do_flush = false;
+            {
+                std::unique_lock<std::mutex> lk(stt_mu);
+                stt_cv.wait(lk, [&]() {
+                    return stt_worker_stop || !stt_pending_partial_pcm.empty() || !stt_flush_queue.empty();
+                });
+                if (!stt_flush_queue.empty()) {
+                    // Drain any remaining partial tail into stream before final flush
+                    if (!stt_pending_partial_pcm.empty()) {
+                        partial_pcm.swap(stt_pending_partial_pcm);
+                    }
+                    flush_pcm = std::move(stt_flush_queue.front());
+                    stt_flush_queue.pop_front();
+                    do_flush = true;
+                } else if (!stt_pending_partial_pcm.empty()) {
+                    partial_pcm.swap(stt_pending_partial_pcm);
+                } else if (stt_worker_stop) {
+                    break;
+                }
+            }
+            if (stt_stream && !partial_pcm.empty()) {
+                report_error(avf_stt_stream_push_pcm(stt_stream, partial_pcm.data(), partial_pcm.size()));
+            }
+            if (do_flush) {
+                run_stt_final_sync(flush_pcm);
+            }
+        }
+    }
 
     void report_error(avf_status_t status) const {
         if (status != AVF_OK && cfg.on_error) cfg.on_error(status, avf_last_error(), cfg.user_data);
@@ -221,15 +353,48 @@ struct avf_session {
 
             bool is_speech = true;
             const bool speaking_now = tts_speaking.load(std::memory_order_acquire);
+            double sum_sq = 0.0;
+            for (size_t i = 0; i < eval_n; ++i) {
+                sum_sq += static_cast<double>(vad_in[i]) * static_cast<double>(vad_in[i]);
+            }
+            const float frame_rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(eval_n)));
+
             if (vad) {
-                if (cfg.enable_barge_in && cfg.barge_in_strategy == AVF_BARGE_IN_HIGH_THRESHOLD) {
-                    const float hi_thr = (cfg.barge_in_vad_threshold > 0.0f) ? cfg.barge_in_vad_threshold : 0.75f;
-                    avf_vad_set_threshold(vad, speaking_now ? hi_thr : base_vad_threshold);
+                float eff_enter = std::clamp(
+                    base_vad_threshold + 0.35f * noise_prob_ema,
+                    base_vad_threshold,
+                    0.78f);
+                if (speaking_now && cfg.enable_barge_in &&
+                    cfg.barge_in_strategy == AVF_BARGE_IN_HIGH_THRESHOLD) {
+                    eff_enter = (cfg.barge_in_vad_threshold > 0.0f) ? cfg.barge_in_vad_threshold : 0.75f;
                 }
+                const float eff_exit = std::max(0.15f, eff_enter - 0.15f);
+                avf_vad_set_threshold(vad, in_speech ? eff_exit : eff_enter);
+
                 if (avf_vad_detect(vad, vad_in, eval_n, &is_speech) != AVF_OK) {
                     is_speech = false;
                 }
                 const float vp = avf_vad_last_prob(vad);
+                if (!in_speech && is_speech && noise_floor_init && noise_rms_ema > 0.015f) {
+                    // Reject steady fan/ambient noise unless energy rises meaningfully above floor
+                    if (frame_rms < noise_rms_ema * 1.40f && vp < eff_enter + 0.12f) {
+                        is_speech = false;
+                    }
+                }
+                if (!in_speech && !is_speech && !speaking_now &&
+                    pending_speech_ms == 0 && silent_frames >= 5 &&
+                    vp < std::min(0.15f, base_vad_threshold * 0.5f)) {
+                    if (!noise_floor_init) {
+                        noise_rms_ema = frame_rms;
+                        noise_prob_ema = vp;
+                        noise_floor_init = true;
+                    } else {
+                        const float alpha_rms = (frame_rms < noise_rms_ema) ? 0.25f : 0.015f;
+                        noise_rms_ema = (1.0f - alpha_rms) * noise_rms_ema + alpha_rms * frame_rms;
+                        const float alpha_p = (vp < noise_prob_ema) ? 0.20f : 0.02f;
+                        noise_prob_ema = (1.0f - alpha_p) * noise_prob_ema + alpha_p * vp;
+                    }
+                }
                 last_vad_prob.store(vp, std::memory_order_relaxed);
                 if (cfg.on_vad_prob) {
                     cfg.on_vad_prob(vp, is_speech, cfg.user_data);
@@ -260,10 +425,11 @@ struct avf_session {
             const size_t max_pre_roll = static_cast<size_t>((cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16);
 
             const int32_t min_speech_confirm_ms =
-                (cfg.vad.min_speech_ms > 0) ? std::min(cfg.vad.min_speech_ms, 64) : 64;
+                (cfg.vad.min_speech_ms > 0) ? std::clamp(cfg.vad.min_speech_ms, 32, 500) : 96;
 
             if (is_speech) {
                 silent_frames = 0;
+                pending_silence_frames = 0;
                 if (!in_speech) {
                     pending_speech_buf.insert(pending_speech_buf.end(), stt_in, stt_in + stt_take);
                     pending_speech_ms += step_ms;
@@ -276,31 +442,31 @@ struct avf_session {
                                              pending_speech_buf.begin(), pending_speech_buf.end());
                         pending_speech_buf.clear();
                         pending_speech_ms = 0;
-                        if (stt_stream && !utterance_buf.empty()) {
-                            report_error(avf_stt_stream_push_pcm(stt_stream, utterance_buf.data(), utterance_buf.size()));
-                        }
+                        pending_silence_frames = 0;
+                        enqueue_stt_pcm(utterance_buf.data(), utterance_buf.size());
                         if (cfg.on_speech_state) cfg.on_speech_state(true, cfg.user_data);
                     }
                 } else {
                     utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
-                    if (stt_stream && stt_take > 0) {
-                        report_error(avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take));
-                    }
+                    enqueue_stt_pcm(stt_in, stt_take);
                     speech_ms += step_ms;
                     silence_ms = 0;
                 }
             } else {
                 if (in_speech) {
                     utterance_buf.insert(utterance_buf.end(), stt_in, stt_in + stt_take);
-                    if (stt_stream && stt_take > 0) {
-                        report_error(avf_stt_stream_push_pcm(stt_stream, stt_in, stt_take));
-                    }
+                    enqueue_stt_pcm(stt_in, stt_take);
                     silence_ms += step_ms;
+                } else if (!pending_speech_buf.empty() && pending_silence_frames == 0) {
+                    // Allow 1 brief 32ms consonant/envelope dip during speech onset
+                    pending_speech_buf.insert(pending_speech_buf.end(), stt_in, stt_in + stt_take);
+                    ++pending_silence_frames;
                 } else {
                     if (!pending_speech_buf.empty()) {
                         for (float s : pending_speech_buf) pre_roll_ring.push(s, max_pre_roll);
                         pending_speech_buf.clear();
                         pending_speech_ms = 0;
+                        pending_silence_frames = 0;
                     }
                     for (size_t i = 0; i < stt_take; ++i) {
                         pre_roll_ring.push(stt_in[i], max_pre_roll);
@@ -318,35 +484,35 @@ struct avf_session {
                 stt_fifo.consume(stt_take);
             }
 
-            const bool end_by_silence = in_speech && (silence_ms >= cfg.end_silence_ms);
+            int32_t eff_end_silence_ms = cfg.end_silence_ms;
+            if (in_speech && silence_ms >= eff_end_silence_ms) {
+                std::string hint_copy;
+                {
+                    std::lock_guard<std::mutex> hlk(hint_mutex);
+                    hint_copy = last_partial_hint;
+                }
+                if (ends_with_continuation_hint(hint_copy)) {
+                    eff_end_silence_ms = std::min(cfg.end_silence_ms + 350, eff_end_silence_ms + 250);
+                }
+            }
+
+            const bool end_by_silence = in_speech && (silence_ms >= eff_end_silence_ms);
             const bool end_by_max_len = in_speech && (speech_ms >= cfg.max_utterance_ms);
             if (end_by_silence || end_by_max_len) {
+                if (end_by_silence) {
+                    const int32_t pad_ms = std::clamp(cfg.vad.speech_pad_ms > 0 ? cfg.vad.speech_pad_ms : 180, 100, 300);
+                    const size_t trailing_sil = static_cast<size_t>(silence_ms) * 16;
+                    const size_t pad_samples = static_cast<size_t>(pad_ms) * 16;
+                    if (trailing_sil > pad_samples && utterance_buf.size() > trailing_sil) {
+                        utterance_buf.resize(utterance_buf.size() - (trailing_sil - pad_samples));
+                    }
+                }
                 in_speech = false;
                 silence_ms = 0;
                 speech_ms = 0;
                 if (cfg.on_speech_state) cfg.on_speech_state(false, cfg.user_data);
 
-                if (stt_stream) {
-                    avf_stt_result_t res{};
-                    const avf_status_t st = avf_stt_stream_flush(stt_stream, &res);
-                    if (st == AVF_OK && cfg.on_utterance) {
-                        cfg.on_utterance(&res, utterance_buf.data(), utterance_buf.size(), cfg.user_data);
-                    }
-                    report_error(st);
-                    avf_stt_result_free(&res);
-                } else if (stt && !utterance_buf.empty()) {
-                    avf_stt_result_t res{};
-                    const avf_status_t st = avf_stt_transcribe_pcm(
-                        stt, utterance_buf.data(), utterance_buf.size(), &res);
-                    if (st == AVF_OK) {
-                        if (cfg.on_utterance) {
-                            cfg.on_utterance(&res, utterance_buf.data(), utterance_buf.size(), cfg.user_data);
-                        }
-                        avf_stt_result_free(&res);
-                    } else {
-                        report_error(st);
-                    }
-                }
+                enqueue_stt_final(std::move(utterance_buf));
                 utterance_buf.clear();
                 if (utterance_buf.capacity() > 480000) {
                     utterance_buf.shrink_to_fit();
@@ -500,25 +666,30 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         if (smode != AVF_STT_STREAM_NONE) {
             avf_stt_stream_config_t sc = s->cfg.stt_stream;
             sc.mode = smode;
-            if (s->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED && s->cfg.enable_barge_in) {
-                sc.user_data = s;
-                sc.on_transcript = [](const char * confirmed, const char * partial, bool is_final, void * ud) {
-                    auto * sess = static_cast<avf_session *>(ud);
-                    if (!sess) return;
-                    const bool has_text = (confirmed && confirmed[0] != '\0') || (partial && partial[0] != '\0');
-                    if (has_text && sess->cfg.enable_barge_in &&
-                        sess->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED &&
-                        sess->tts_speaking.load(std::memory_order_acquire)) {
-                        avf_session_interrupt(sess);
+            sc.user_data = s;
+            sc.on_transcript = [](const char * confirmed, const char * partial, bool is_final, void * ud) {
+                auto * sess = static_cast<avf_session *>(ud);
+                if (!sess) return;
+                {
+                    std::lock_guard<std::mutex> hlk(sess->hint_mutex);
+                    if (partial && partial[0] != '\0') {
+                        sess->last_partial_hint = partial;
+                    } else if (confirmed && confirmed[0] != '\0') {
+                        sess->last_partial_hint = confirmed;
                     }
-                    if (sess->cfg.on_partial_transcript) {
-                        sess->cfg.on_partial_transcript(confirmed, partial, is_final, sess->cfg.user_data);
-                    }
-                };
-            } else {
-                if (!sc.on_transcript) sc.on_transcript = s->cfg.on_partial_transcript;
-                if (!sc.user_data) sc.user_data = s->cfg.user_data;
-            }
+                }
+                const bool has_text = (confirmed && confirmed[0] != '\0') || (partial && partial[0] != '\0');
+                if (has_text && sess->cfg.enable_barge_in &&
+                    sess->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED &&
+                    sess->tts_speaking.load(std::memory_order_acquire)) {
+                    avf_session_interrupt(sess);
+                }
+                if (sess->cfg.on_partial_transcript) {
+                    sess->cfg.on_partial_transcript(confirmed, partial, is_final, sess->cfg.user_data);
+                } else if (sess->cfg.stt_stream.on_transcript) {
+                    sess->cfg.stt_stream.on_transcript(confirmed, partial, is_final, sess->cfg.stt_stream.user_data);
+                }
+            };
             st = avf_stt_stream_create(s->stt, &sc, &s->stt_stream);
             if (st != AVF_OK) { avf_session_free(s); return st; }
         }
@@ -608,6 +779,16 @@ avf_status_t avf_session_start(avf_session_t * session) {
     }
 
     session->running.store(true, std::memory_order_release);
+    if (session->audio_stream && (session->stt || session->stt_stream)) {
+        {
+            std::lock_guard<std::mutex> lk(session->stt_mu);
+            session->stt_worker_stop = false;
+            session->stt_worker_active = true;
+            session->stt_pending_partial_pcm.clear();
+            session->stt_flush_queue.clear();
+        }
+        session->stt_worker = std::thread([session]() { session->stt_worker_loop(); });
+    }
     if (session->audio_stream) {
         session->worker = std::thread([session]() {
             std::vector<float> chunk(1600);
@@ -643,6 +824,13 @@ avf_status_t avf_session_stop(avf_session_t * session) {
     if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
     if (!session->running.exchange(false, std::memory_order_acq_rel)) return AVF_OK;
     if (session->worker.joinable()) session->worker.join();
+    {
+        std::lock_guard<std::mutex> lk(session->stt_mu);
+        session->stt_worker_stop = true;
+        session->stt_worker_active = false;
+    }
+    session->stt_cv.notify_all();
+    if (session->stt_worker.joinable()) session->stt_worker.join();
     if (session->audio_stream) avf_audio_stream_stop(session->audio_stream);
     return AVF_OK;
 }
