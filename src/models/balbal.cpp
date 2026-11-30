@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "core/mapped_file.hpp"
 #include "models/stt_internal.hpp"
 
 #include <ggml.h>
@@ -10,18 +11,6 @@
 #include <gguf.h>
 #ifdef GGML_USE_VULKAN
 #include <ggml-vulkan.h>
-#endif
-
-#ifdef _WIN32
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#  include <windows.h>
-#else
-#  include <fcntl.h>
-#  include <sys/mman.h>
-#  include <sys/stat.h>
-#  include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -39,82 +28,6 @@
 #include <vector>
 
 namespace {
-
-class MappedFile {
-public:
-    MappedFile() = default;
-    ~MappedFile() { close(); }
-    MappedFile(const MappedFile &) = delete;
-    MappedFile & operator=(const MappedFile &) = delete;
-
-    bool open(const char * path) {
-        close();
-        if (!path || !path[0]) return false;
-#ifdef _WIN32
-        hfile_ = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                             FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (hfile_ == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER li{};
-        if (!GetFileSizeEx(hfile_, &li) || li.QuadPart <= 0) {
-            close();
-            return false;
-        }
-        size_ = static_cast<size_t>(li.QuadPart);
-        hmap_ = CreateFileMappingA(hfile_, nullptr, PAGE_READONLY, 0, 0, nullptr);
-        if (!hmap_) {
-            close();
-            return false;
-        }
-        data_ = static_cast<const uint8_t *>(MapViewOfFile(hmap_, FILE_MAP_READ, 0, 0, 0));
-        if (!data_) {
-            close();
-            return false;
-        }
-        return true;
-#else
-        fd_ = ::open(path, O_RDONLY);
-        if (fd_ < 0) return false;
-        struct stat st{};
-        if (::fstat(fd_, &st) != 0 || st.st_size <= 0) {
-            close();
-            return false;
-        }
-        size_ = static_cast<size_t>(st.st_size);
-        void * p = ::mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd_, 0);
-        if (p == MAP_FAILED) {
-            close();
-            return false;
-        }
-        data_ = static_cast<const uint8_t *>(p);
-        return true;
-#endif
-    }
-
-    void close() {
-#ifdef _WIN32
-        if (data_) { UnmapViewOfFile(data_); data_ = nullptr; }
-        if (hmap_) { CloseHandle(hmap_); hmap_ = nullptr; }
-        if (hfile_ != INVALID_HANDLE_VALUE) { CloseHandle(hfile_); hfile_ = INVALID_HANDLE_VALUE; }
-#else
-        if (data_) { ::munmap(const_cast<uint8_t *>(data_), size_); data_ = nullptr; }
-        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
-#endif
-        size_ = 0;
-    }
-
-    const uint8_t * data() const { return data_; }
-    size_t size() const { return size_; }
-
-private:
-    const uint8_t * data_ = nullptr;
-    size_t size_ = 0;
-#ifdef _WIN32
-    HANDLE hfile_ = INVALID_HANDLE_VALUE;
-    HANDLE hmap_ = nullptr;
-#else
-    int fd_ = -1;
-#endif
-};
 
 char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
@@ -227,7 +140,7 @@ struct avf_balbal {
     ggml_backend_sched_t sched = nullptr;
 
     std::unordered_map<std::string, struct ggml_tensor *> tensors;
-    MappedFile pkm_mmap;
+    assistvoxflow::core::MappedFile pkm_mmap;
     const uint8_t * pkm_values_ptr = nullptr;
     ggml_type pkm_values_type = GGML_TYPE_F32;
     int64_t pkm_values_ne0 = 0;
@@ -251,6 +164,8 @@ struct avf_balbal {
     }
 
     ~avf_balbal() {
+        pkm_values_ptr = nullptr;
+        pkm_mmap.close();
         if (sched) ggml_backend_sched_free(sched);
         if (weight_buf) ggml_backend_buffer_free(weight_buf);
         if (weight_ctx) ggml_free(weight_ctx);
@@ -325,6 +240,8 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     const int64_t n_tensors = gguf_get_n_tensors(b.gguf_ctx);
 
     const bool has_mmap = b.pkm_mmap.open(path);
+    if (has_mmap) b.pkm_mmap.advise_sequential();
+    size_t pkm_off = 0, pkm_nb = 0;
     const size_t wmem = ggml_tensor_overhead() * static_cast<size_t>(n_tensors + 2);
     struct ggml_init_params wparams{wmem, nullptr, true};
     b.weight_ctx = ggml_init(wparams);
@@ -347,6 +264,8 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
             b.pkm_values_ne0 = mt->ne[0];
             b.pkm_values_ne1 = mt->ne[1];
             b.pkm_values_row_bytes = ggml_row_size(mt->type, mt->ne[0]);
+            pkm_off = off;
+            pkm_nb = nb;
             continue;
         }
         struct ggml_tensor * dt = ggml_dup_tensor(b.weight_ctx, mt);
@@ -362,9 +281,12 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
     b.weight_buf = ggml_backend_alloc_ctx_tensors(b.weight_ctx, b.backend);
     if (!b.weight_buf) return false;
 
-    std::ifstream fin(path, std::ios::binary);
-    if (!fin) return false;
-    constexpr size_t kChunkBytes = 8 * 1024 * 1024; // 8 MB streaming upload to avoid ~212 MB RSS spike
+    std::ifstream fin;
+    if (!has_mmap) {
+        fin.open(path, std::ios::binary);
+        if (!fin) return false;
+    }
+    constexpr size_t kChunkBytes = 8 * 1024 * 1024;
     std::vector<uint8_t> tmp_buf;
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(b.gguf_ctx, i);
@@ -374,6 +296,42 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         const size_t off = data_off + gguf_get_tensor_offset(b.gguf_ctx, i);
         b.tensors[name] = t;
 
+        if (has_mmap && off + nb <= b.pkm_mmap.size()) {
+            const uint8_t * src_ptr = b.pkm_mmap.data() + off;
+            if (std::strcmp(name, "ctc_extra.acoustic_memory.keys") == 0 && t->type == GGML_TYPE_F32) {
+                tmp_buf.resize(nb);
+                std::memcpy(tmp_buf.data(), src_ptr, nb);
+                float * kp = reinterpret_cast<float *>(tmp_buf.data());
+                const int64_t kd_len = t->ne[0];
+                const int64_t n_vecs = ggml_nelements(t) / std::max<int64_t>(1, kd_len);
+                for (int64_t v = 0; v < n_vecs; ++v) {
+                    float * vec = kp + v * kd_len;
+                    double ss = 0.0;
+                    for (int64_t d = 0; d < kd_len; ++d) ss += static_cast<double>(vec[d]) * vec[d];
+                    const float inv = 1.0f / std::sqrt(static_cast<float>(ss) + 1e-6f);
+                    for (int64_t d = 0; d < kd_len; ++d) vec[d] *= inv;
+                }
+                ggml_backend_tensor_set(t, tmp_buf.data(), 0, nb);
+            } else {
+                ggml_backend_tensor_set(t, src_ptr, 0, nb);
+                if (std::strcmp(name, "frontend.basis") == 0) {
+                    b.basis_host.resize(nb / sizeof(float));
+                    std::memcpy(b.basis_host.data(), src_ptr, nb);
+                } else if (std::strcmp(name, "frontend.fb") == 0) {
+                    b.fb_host.resize(nb / sizeof(float));
+                    std::memcpy(b.fb_host.data(), src_ptr, nb);
+                } else if (std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") == 0) {
+                    b.inv_temp_host.resize(nb / sizeof(float));
+                    std::memcpy(b.inv_temp_host.data(), src_ptr, nb);
+                }
+            }
+            continue;
+        }
+
+        if (!fin.is_open()) {
+            fin.open(path, std::ios::binary);
+            if (!fin) return false;
+        }
         if (nb > kChunkBytes &&
             std::strcmp(name, "frontend.basis") != 0 &&
             std::strcmp(name, "frontend.fb") != 0 &&
@@ -421,6 +379,18 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         } else if (std::strcmp(name, "ctc_extra.acoustic_memory.inv_temp") == 0) {
             b.inv_temp_host.resize(nb / sizeof(float));
             std::memcpy(b.inv_temp_host.data(), tmp_buf.data(), nb);
+        }
+    }
+
+    if (has_mmap) {
+        if (b.pkm_values_ptr != nullptr && pkm_nb > 0) {
+            b.pkm_mmap.release_range(0, pkm_off);
+            if (pkm_off + pkm_nb < b.pkm_mmap.size()) {
+                b.pkm_mmap.release_range(pkm_off + pkm_nb, b.pkm_mmap.size() - (pkm_off + pkm_nb));
+            }
+            b.pkm_mmap.advise_random(pkm_off, pkm_nb);
+        } else {
+            b.pkm_mmap.close();
         }
     }
 
