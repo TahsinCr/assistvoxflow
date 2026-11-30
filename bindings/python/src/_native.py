@@ -162,6 +162,7 @@ class AvfBalbalOptions(Structure):
     _fields_ = [
         ("blank_bias", c_float),
         ("itn", c_bool),
+        ("low_memory_idle", c_bool),
     ]
 
 
@@ -191,6 +192,7 @@ class AvfSttRuntimeOptions(Structure):
         ("suppress_blank", c_int8),
         ("balbal_blank_bias", c_float),
         ("balbal_itn", c_int8),
+        ("balbal_low_memory_idle", c_int8),
     ]
 
 
@@ -216,6 +218,7 @@ class AvfBalbalConfig(Structure):
         ("temperature", c_float),
         ("blank_bias", c_float),
         ("itn", c_bool),
+        ("low_memory_idle", c_bool),
     ]
 
 

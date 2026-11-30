@@ -28,6 +28,7 @@ def apply_stt_sub_options(
     if balbal is not None:
         cfg_stt.balbal.blank_bias = balbal.blank_bias
         cfg_stt.balbal.itn = balbal.itn
+        cfg_stt.balbal.low_memory_idle = balbal.low_memory_idle
 
 
 class STT(NativeHandle):
@@ -85,6 +86,7 @@ class STT(NativeHandle):
         suppress_blank: bool | None = None,
         balbal_blank_bias: float | None = None,
         balbal_itn: bool | None = None,
+        balbal_low_memory_idle: bool | None = None,
         whisper: WhisperOptions | None = None,
         balbal: BalbalOptions | None = None,
     ) -> STT:
@@ -108,6 +110,7 @@ class STT(NativeHandle):
         if balbal is not None:
             opts.balbal_blank_bias = float(balbal.blank_bias)
             opts.balbal_itn = 1 if balbal.itn else 0
+            opts.balbal_low_memory_idle = 1 if balbal.low_memory_idle else 0
         if translate is not None:
             opts.translate = 1 if translate else 0
         if beam_size is not None:
@@ -124,6 +127,8 @@ class STT(NativeHandle):
             opts.balbal_blank_bias = float(balbal_blank_bias)
         if balbal_itn is not None:
             opts.balbal_itn = 1 if balbal_itn else 0
+        if balbal_low_memory_idle is not None:
+            opts.balbal_low_memory_idle = 1 if balbal_low_memory_idle else 0
         check(self._lib.avf_stt_set_options(self._handle, ctypes.byref(opts)))
         return self
 

@@ -92,6 +92,7 @@ class WhisperOptions:
 class BalbalOptions:
     blank_bias: float = 0.0
     itn: bool = True
+    low_memory_idle: bool = False
 
 
 def audio_from_c(buf: AvfAudioBuffer) -> AudioData:

@@ -59,6 +59,7 @@ avf_balbal_options_t avf_balbal_options_default(void) {
     avf_balbal_options_t opt{};
     opt.blank_bias = 0.0f;
     opt.itn = true;
+    opt.low_memory_idle = false;
     return opt;
 }
 
@@ -98,6 +99,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         bcfg.temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
         bcfg.blank_bias = config->balbal.blank_bias;
         bcfg.itn = config->balbal.itn;
+        bcfg.low_memory_idle = config->balbal.low_memory_idle;
 
         avf_balbal_t * balbal = nullptr;
         const avf_status_t bst = avf_balbal_create(&bcfg, &balbal);
@@ -190,6 +192,7 @@ avf_stt_runtime_options_t avf_stt_runtime_options_default(void) {
     opt.suppress_blank = -1;
     opt.balbal_blank_bias = std::numeric_limits<float>::quiet_NaN();
     opt.balbal_itn = -1;
+    opt.balbal_low_memory_idle = -1;
     return opt;
 }
 
@@ -228,7 +231,8 @@ avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_
             stt->balbal,
             options->temperature,
             options->balbal_blank_bias,
-            options->balbal_itn);
+            options->balbal_itn,
+            options->balbal_low_memory_idle);
     }
     assistvoxflow::core::clear_last_error();
     return AVF_OK;

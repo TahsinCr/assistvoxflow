@@ -134,6 +134,7 @@ export interface WhisperOptions {
 export interface BalbalOptions {
   blankBias?: number;
   itn?: boolean;
+  lowMemoryIdle?: boolean;
 }
 
 export interface SttRuntimeOptions {
@@ -148,6 +149,8 @@ export interface SttRuntimeOptions {
   balbalBlankBias?: number;
   itn?: boolean;
   balbalItn?: boolean;
+  lowMemoryIdle?: boolean;
+  balbalLowMemoryIdle?: boolean;
   whisper?: WhisperOptions;
   balbal?: BalbalOptions;
 }

@@ -730,6 +730,7 @@ static void parse_stt_sub_options(napi_env env, napi_value obj, avf_stt_config_t
     napi_value b_src = get_opt_prop(env, obj, "balbal", &b_obj) ? b_obj : obj;
     cfg->balbal.blank_bias = (float)opt_f64(env, b_src, "blankBias", cfg->balbal.blank_bias);
     cfg->balbal.itn = opt_bool(env, b_src, "itn", cfg->balbal.itn);
+    cfg->balbal.low_memory_idle = opt_bool(env, b_src, "lowMemoryIdle", cfg->balbal.low_memory_idle);
 }
 
 static napi_value js_stt_create(napi_env env, napi_callback_info info) {
@@ -857,6 +858,8 @@ static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
                 opts.balbal_blank_bias = (float)opt_f64(env, b_obj, "blankBias", opts.balbal_blank_bias);
                 int8_t bi = opt_tribool(env, b_obj, "itn");
                 if (bi >= 0) opts.balbal_itn = bi;
+                int8_t bl = opt_tribool(env, b_obj, "lowMemoryIdle");
+                if (bl >= 0) opts.balbal_low_memory_idle = bl;
             }
             opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "blankBias", opts.balbal_blank_bias);
             opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "balbalBlankBias", opts.balbal_blank_bias);
@@ -865,6 +868,10 @@ static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
                 if (bi >= 0) opts.balbal_itn = bi;
                 int8_t bbi = opt_tribool(env, argv[1], "balbalItn");
                 if (bbi >= 0) opts.balbal_itn = bbi;
+                int8_t bl = opt_tribool(env, argv[1], "lowMemoryIdle");
+                if (bl >= 0) opts.balbal_low_memory_idle = bl;
+                int8_t bbl = opt_tribool(env, argv[1], "balbalLowMemoryIdle");
+                if (bbl >= 0) opts.balbal_low_memory_idle = bbl;
             }
         }
     }
@@ -888,6 +895,7 @@ static napi_value js_balbal_create(napi_env env, napi_callback_info info) {
         cfg.temperature = (float)opt_f64(env, argv[0], "temperature", cfg.temperature);
         cfg.blank_bias = (float)opt_f64(env, argv[0], "blankBias", cfg.blank_bias);
         cfg.itn = opt_bool(env, argv[0], "itn", cfg.itn);
+        cfg.low_memory_idle = opt_bool(env, argv[0], "lowMemoryIdle", cfg.low_memory_idle);
     }
     avf_balbal_t * h = NULL;
     avf_status_t st = avf_balbal_create(&cfg, &h);

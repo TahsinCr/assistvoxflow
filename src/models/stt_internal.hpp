@@ -27,7 +27,8 @@ extern "C" {
 void avf_balbal_set_runtime_options(struct avf_balbal * balbal,
                                     float temperature,
                                     float blank_bias,
-                                    int8_t itn);
+                                    int8_t itn,
+                                    int8_t low_memory_idle = -1);
 avf_status_t avf_balbal_transcribe_ex(struct avf_balbal * balbal,
                                       const float * samples_16k_f32,
                                       size_t n_samples,
