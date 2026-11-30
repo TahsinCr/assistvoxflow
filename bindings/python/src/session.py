@@ -59,6 +59,7 @@ class VoiceSession(NativeHandle):
         step_ms: int = 0,
         max_window_ms: int = 15000,
         align_att_tail_frames: int = 20,
+        adaptive_final_refinement: bool = False,
         denoise_mode: str = "off",
         high_pass_filter: bool | None = None,
         aec3: bool = True,
@@ -134,6 +135,7 @@ class VoiceSession(NativeHandle):
         cfg.stt_stream.step_ms = step_ms
         cfg.stt_stream.max_window_ms = max_window_ms
         cfg.stt_stream.align_att_tail_frames = align_att_tail_frames
+        cfg.stt_stream.adaptive_final_refinement = adaptive_final_refinement
         cfg.denoise_mode = DENOISE_MODE_MAP.get(denoise_mode.lower(), 0)
         cfg.end_silence_ms = end_silence_ms
         cfg.pre_roll_ms = pre_roll_ms
@@ -148,6 +150,7 @@ class VoiceSession(NativeHandle):
         self._partial_cb: Callable[[str, bool], None] | None = None
         self._utterance_cb: Callable[[SttResult], None] | None = None
         self._vad_cb: Callable[[float, bool], None] | None = None
+        self._error_cb: Callable[[int, str], None] | None = None
 
         @SESSION_UTTERANCE_CB
         def _on_utt(res_ptr, _pcm, _n, _ud):
@@ -193,8 +196,9 @@ class VoiceSession(NativeHandle):
                 self._vad_cb(float(prob), bool(speaking))
 
         @SESSION_ERROR_CB
-        def _on_err(_st, _msg, _ud):
-            pass
+        def _on_err(status, msg, _ud):
+            if self._error_cb:
+                self._error_cb(status, msg.decode("utf-8", errors="replace") if msg else "")
 
         self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_vad, _on_err)
         cfg.on_utterance = ctypes.cast(_on_utt, ctypes.c_void_p)
@@ -227,6 +231,9 @@ class VoiceSession(NativeHandle):
 
     def on_vad_prob(self, callback: Callable[[float, bool], None] | None) -> None:
         self._vad_cb = callback
+
+    def on_error(self, callback: Callable[[int, str], None] | None) -> None:
+        self._error_cb = callback
 
     def start(self) -> None:
         check(self._lib.avf_session_start(self._handle))

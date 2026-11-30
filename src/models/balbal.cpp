@@ -568,24 +568,31 @@ void compute_balbal_mel(
 std::string decode_ctc_greedy(
     const avf_balbal & b,
     const float * log_probs, // [V+1, T]
-    int64_t T) {
+    int64_t T,
+    bool * high_margin = nullptr) {
     const int32_t V = b.hp.vocab_size;
     const int32_t stride = V + 1;
     int32_t prev = -1;
+    bool confident = true;
     std::string text;
     for (int64_t t = 0; t < T; ++t) {
         const float * row = log_probs + t * stride;
         int32_t best_id = 0;
         float best_val = -std::numeric_limits<float>::infinity();
+        float runner_up = best_val;
         for (int32_t c = 0; c < stride; ++c) {
             float v = row[c] / std::max(0.05f, b.temperature);
             if (c == V) v += b.blank_bias;
             if (v > best_val) {
+                if (high_margin) runner_up = best_val;
                 best_val = v;
                 best_id = c;
+            } else if (high_margin && v > runner_up) {
+                runner_up = v;
             }
         }
         if (best_id != V && best_id != prev && best_id >= 0 && static_cast<size_t>(best_id) < b.tokens.size()) {
+            if (high_margin && !(best_val - runner_up >= 1.25f)) confident = false;
             const std::string & p = b.tokens[best_id];
             // SentencePiece U+2581 (\xe2\x96\x81) -> space
             size_t pos = 0;
@@ -604,6 +611,7 @@ std::string decode_ctc_greedy(
         }
         prev = best_id;
     }
+    if (high_margin) *high_margin = confident && !text.empty();
     return text;
 }
 
@@ -804,7 +812,8 @@ avf_status_t avf_balbal_transcribe_ex(
     const float * samples_16k_f32,
     size_t n_samples,
     int32_t max_refiner_loops,
-    avf_stt_result_t * out_result) {
+    avf_stt_result_t * out_result,
+    bool adaptive_final) {
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
@@ -1046,6 +1055,8 @@ avf_status_t avf_balbal_transcribe_ex(
     std::vector<int32_t> pkm_indices_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
     std::vector<float> pkm_weights_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
     std::vector<float> pkm_mem_host((effective_loops > 0 && use_mmap_pkm) ? static_cast<size_t>(vd * T_enc) : 0);
+    std::string previous_text;
+    std::string stable_text;
 
     for (int32_t pass = 0; pass < effective_loops; ++pass) {
 
@@ -1345,9 +1356,20 @@ avf_status_t avf_balbal_transcribe_ex(
             ggml_backend_sched_reset(balbal->sched);
             ggml_free(pctx);
         }
+        if (adaptive_final && effective_loops >= 3 &&
+            (pass == effective_loops - 3 || pass == effective_loops - 2)) {
+            bool high_margin = false;
+            auto candidate = decode_ctc_greedy(*balbal, probs_host.data(), T_enc, &high_margin);
+            if (high_margin && candidate == previous_text) {
+                stable_text = std::move(candidate);
+                break;
+            }
+            if (high_margin) previous_text = std::move(candidate);
+        }
     }
 
-    std::string text = decode_ctc_greedy(*balbal, probs_host.data(), T_enc);
+    std::string text = stable_text.empty() ? decode_ctc_greedy(*balbal, probs_host.data(), T_enc)
+                                           : std::move(stable_text);
     if (balbal->itn) {
         text = apply_turkish_itn(text);
     }

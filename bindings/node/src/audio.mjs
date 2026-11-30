@@ -26,6 +26,10 @@ export class Resampler extends NativeHandle {
   process(samples) {
     return native.resamplerProcess(this._h, samples);
   }
+
+  flush() {
+    return native.resamplerFlush(this._h);
+  }
 }
 
 export class AudioProcessor extends NativeHandle {

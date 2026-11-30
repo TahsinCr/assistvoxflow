@@ -98,6 +98,7 @@ struct avf_stt_stream {
     bool auto_step = false;
     int32_t step_ms = 500;
     int32_t min_step_ms = 300;
+    bool adaptive_final_refinement = false;
     double infer_ema_ms = 0.0;
     int32_t max_window_ms = 15000;
     int32_t align_att_tail_frames = 20; // 200 ms
@@ -154,7 +155,8 @@ struct avf_stt_stream {
         if (is_balbal) {
             const int32_t max_loops = is_final ? -1 : (is_cpu ? 1 : 2);
             avf_stt_result_t bres{};
-            const auto status = avf_balbal_transcribe_ex(stt->balbal, window_data(), wsize, max_loops, &bres);
+            const auto status = avf_balbal_transcribe_ex(stt->balbal, window_data(), wsize, max_loops, &bres,
+                                                        is_final && adaptive_final_refinement);
             if (status != AVF_OK) {
                 avf_stt_result_free(&bres);
                 return status;
@@ -353,6 +355,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     s->stt = stt;
     s->auto_step = (config->step_ms <= 0);
     s->step_ms = config->step_ms;
+    s->adaptive_final_refinement = config->adaptive_final_refinement;
     s->max_window_ms = config->max_window_ms > 1000 ? config->max_window_ms : 15000;
     s->align_att_tail_frames = config->align_att_tail_frames > 0 ? config->align_att_tail_frames : 20;
     s->on_transcript = config->on_transcript;

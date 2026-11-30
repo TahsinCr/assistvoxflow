@@ -203,6 +203,7 @@ class AvfSttStreamConfig(Structure):
         ("step_ms", c_int32),
         ("max_window_ms", c_int32),
         ("align_att_tail_frames", c_int32),
+        ("adaptive_final_refinement", c_bool),
         ("on_transcript", c_void_p),
         ("user_data", c_void_p),
     ]
@@ -481,6 +482,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_resampler_reset.argtypes = [c_void_p]
     lib.avf_resampler_process.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_float), c_size_t, POINTER(c_size_t)]
     lib.avf_resampler_process.restype = c_int32
+    lib.avf_resampler_flush.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_size_t)]
+    lib.avf_resampler_flush.restype = c_int32
 
     lib.avf_audio_list_devices.argtypes = [c_bool, POINTER(AvfAudioDeviceInfo), c_size_t, POINTER(c_size_t)]
     lib.avf_audio_list_devices.restype = c_int32

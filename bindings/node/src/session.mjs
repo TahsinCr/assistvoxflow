@@ -64,6 +64,7 @@ export class VoiceSession extends NativeHandle {
     stepMs = 0,
     maxWindowMs = 15000,
     alignAttTailFrames = 20,
+    adaptiveFinalRefinement = false,
     denoiseMode = 'off',
     highPassFilter = null,
     aec3 = true,
@@ -77,6 +78,7 @@ export class VoiceSession extends NativeHandle {
     onUtterance = null,
     onPartial = null,
     onVadProb = null,
+    onError = null,
     registry = defaultRegistry,
   } = {}) {
     const resolveIfSet = async (kind, val) => {
@@ -120,6 +122,7 @@ export class VoiceSession extends NativeHandle {
         stepMs,
         maxWindowMs,
         alignAttTailFrames,
+        adaptiveFinalRefinement,
         denoiseMode: DENOISE_MODE_MAP[denoiseMode] ?? 0,
         highPassFilter: effHpf,
         aec3,
@@ -133,6 +136,7 @@ export class VoiceSession extends NativeHandle {
         onUtterance: wrappedOnUtterance,
         onPartial,
         onVadProb,
+        onError,
       }),
     );
     return sessionRef;

@@ -39,7 +39,7 @@ def test_python_pipeline() -> None:
         chunks = list(tts.stream(EN_TEXT))
         assert len(chunks) >= 1 and sum(c.samples.size for c in chunks) > 0
         with avf.Resampler(res_batch.sample_rate, 16000, 1, 1, quality="sinc") as rs:
-            pcm_16k = rs.process(res_batch.samples)
+            pcm_16k = np.concatenate((rs.process(res_batch.samples), rs.flush()))
     print(f"[PASS] TTS batch+stream ({len(chunks)} chunks)", flush=True)
 
     # 2. STT round-trip
