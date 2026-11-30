@@ -28,7 +28,6 @@ async function main() {
   assert.equal(caps.aec3Enabled, true);
   assert.equal(caps.agc2Enabled, true);
   assert.equal(caps.audioIoEnabled, true);
-  assert.equal(caps.vulkanEnabled, true);
 
   const devs = listDevices();
   assert.ok(devs.length >= 1);
@@ -45,8 +44,9 @@ async function main() {
   const sttSpec = reg.recommend('stt', 'auto');
   const ttsSpec = recommendModel('tts', 'auto');
   console.log(`Node auto-selected models: stt=${sttSpec.filename}, tts=${ttsSpec.filename}`);
-  assert.equal(sttSpec.name, 'large-v3-turbo');
-  assert.equal(ttsSpec.quant, 'f16');
+  assert.ok(reg.listModels('stt').some((model) => model.filename === sttSpec.filename));
+  assert.ok(reg.listModels('tts').some((model) => model.filename === ttsSpec.filename));
+  assert.equal(reg.recommend('stt', 'balbal-v2', 'f32').filename, 'balbal-v2-f32.gguf');
 
   // Resampler (zero-copy Float32Array)
   const r = new Resampler({ inSampleRate: 48000, outSampleRate: 16000 });

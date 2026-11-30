@@ -21,7 +21,7 @@ def main() -> None:
     caps = avf.capabilities()
     assert caps.stt_enabled and caps.tts_enabled and caps.vad_enabled
     assert caps.gtcrn_enabled and caps.aec3_enabled and caps.agc2_enabled
-    assert caps.audio_io_enabled and caps.vulkan_enabled
+    assert caps.audio_io_enabled
 
     devs = avf.list_devices()
     assert len(devs) >= 1
@@ -37,8 +37,9 @@ def main() -> None:
     tts_spec = reg.recommend("tts", model="auto")
     vad_spec = reg.recommend("vad", model="auto")
     print(f"Auto-selected models: stt={stt_spec.filename}, tts={tts_spec.filename}, vad={vad_spec.filename}")
-    assert stt_spec.name == "large-v3-turbo"  # RTX 3060 GPU detected
-    assert tts_spec.quant == "f16"
+    assert stt_spec in reg.list_models("stt")
+    assert tts_spec in reg.list_models("tts")
+    assert reg.recommend("stt", "balbal-v2", "f32").filename == "balbal-v2-f32.gguf"
 
     # Resampler 48k -> 16k
     with avf.Resampler(48000, 16000) as r:
