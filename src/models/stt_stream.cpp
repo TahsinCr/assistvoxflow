@@ -122,8 +122,12 @@ struct avf_stt_stream {
         std::string trailing_partial;
 
         if (is_balbal) {
+            const bool is_cpu = stt->active_backend.empty() ||
+                                stt->active_backend.rfind("cpu", 0) == 0 ||
+                                stt->active_backend.rfind("CPU", 0) == 0;
+            const int32_t max_loops = is_final ? -1 : (is_cpu ? 1 : 2);
             avf_stt_result_t bres{};
-            const auto status = avf_balbal_transcribe(stt->balbal, window_data(), wsize, &bres);
+            const auto status = avf_balbal_transcribe_ex(stt->balbal, window_data(), wsize, max_loops, &bres);
             if (status != AVF_OK) {
                 avf_stt_result_free(&bres);
                 return status;
