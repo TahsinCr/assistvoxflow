@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skip memory probes in device counting and backend selection, retain only the CPU frontend data Balbal inference uses, and reduce filesystem and GPU telemetry queries in Workbench.
 
 - Reorganize `src/models/` into clean per-model modules (`balbal/`, `whisper/`, `supertonic/`, `gtcrn/`), migrating pruned `whisper.cpp` and `gtcrn` sources directly under `src/models/` on the shared `QVAC GGML` engine.
-- Improve Supertonic TTS streaming quality and naturalness: conjunction-aware chunk breaks (`scan_for_conjunction`), punctuation-aware pause preservation (300 ms sentence end, 160 ms clause, ~28 ms crossfade on mid-sentence splits), punctuation-aware median speech-rate stabilization (`utterance_ref_spl`) with single-sentence adaptive ceiling (160–170 chars), and stateful studio EQ (`+0.9 dB @ 220 Hz`, `+1.4 dB @ 3.2 kHz`, `-0.8 dB @ 6.8 kHz`).
+- Keep Supertonic sentence boundaries, quoted questions, and clause pauses during streaming. Track speech rate from real chunks, smooth level transitions, and limit changes in adaptive chunk sizes.
 - Optimize Balbal mel-filter edge skipping, denoiser streaming FFT buffer reuse, Workbench WAV chunk encoding, and browser capture resampler phase continuity.
 - Trim only digital silence around Balbal utterances, transfer token IDs between refiner stages, and use a bounded CTC search for uncertain English final results.
 
@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Return the decoder language in streaming STT results and wait for native TTS cancellation before Python stream cleanup completes.
 - Honor explicit Balbal language requests, preserve ambiguous Turkish number phrases, and keep the unfinished rightmost word provisional during streaming.
 - Preserve numeric precision when writing model and runtime JSON, and scope Workbench file operations to temporary audio files or local model filenames.
-- Reuse Supertonic duration previews and enforce the adaptive chunk ceiling on both cold and busy devices.
+- Synthesize the first Supertonic chunk without predicting future durations and keep the adaptive chunk ceiling on cold and busy devices.
 - Wait for the asynchronous STT worker in end-to-end tests and timestamp the actual session callback in benchmarks.
 - Release Node session error callbacks during explicit close.
 

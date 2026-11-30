@@ -60,9 +60,10 @@ int main() {
         cfg.speed = 1.05f;
         cfg.backend = AVF_BACKEND_CPU;
         cfg.threads = 4;
-        cfg.stream_first_chunk_tokens = 40;
+        cfg.stream_first_chunk_tokens = 36;
         cfg.stream_chunk_tokens = 80;
         cfg.stream_min_chunk_tokens = 25;
+        cfg.stream_chunk_tolerance_pct = 0;
         cfg.stream_adaptive = true;
         cfg.prewarm = true;
 
@@ -96,8 +97,8 @@ int main() {
         sctx.handle = tts;
 
         const char * multi_text =
-            "Bugün hava çok güzel görünüyor, bu yüzden dışarı çıkacağız. "
-            "Ardından yeni ses sentez motorunun akış performansını kontrol edeceğiz.";
+            "Dr. Kaya, “Hazır mısınız?” diye sordu. Bugün hava çok güzel görünüyor, "
+            "bu yüzden dışarı çıkacağız. Ardından akış performansını kontrol edeceğiz.";
         auto cb = [](const float * samples, size_t n_samples, int32_t sr,
                      int32_t chunk_index, bool is_last, void * ud) {
             auto * ctx = static_cast<StreamCtx *>(ud);
@@ -105,6 +106,7 @@ int main() {
             CHECK(samples != nullptr && n_samples > 0);
             CHECK(all_finite(samples, n_samples));
             CHECK(chunk_index == ctx->expected_idx);
+            CHECK(!ctx->saw_last);
             ctx->expected_idx += 1;
             ctx->chunks += 1;
             ctx->total_samples += n_samples;
