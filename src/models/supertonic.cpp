@@ -774,17 +774,31 @@ size_t scan_for(const std::vector<cp_at> & cps,
                 size_t target,
                 size_t lo,
                 size_t hi,
-                bool (*pred)(uint32_t))
+                bool (*pred)(uint32_t),
+                bool nearest)
 {
     if (hi <= lo + 1) return SIZE_MAX;
     const size_t t = std::clamp(target, lo + 1, hi);
+    const auto matches = [&](size_t boundary) {
+        const auto cp = cps[boundary - 1].cp;
+        if (!pred(cp)) return false;
+        if ((cp == '.' || cp == ',') && boundary >= 2 && boundary < cps.size()) {
+            const auto digit = [](uint32_t c) { return c >= '0' && c <= '9'; };
+            if (digit(cps[boundary - 2].cp) && digit(cps[boundary].cp)) return false;
+        }
+        return true;
+    };
+    size_t after = SIZE_MAX;
     for (size_t r = t; r <= hi; ++r) {
-        if (pred(cps[r - 1].cp)) return r;
+        if (matches(r)) { after = r; break; }
     }
+    if (!nearest && after != SIZE_MAX) return after;
     for (size_t r = t; r > lo + 1; --r) {
-        if (pred(cps[r - 2].cp)) return r - 1;
+        if (matches(r - 1)) {
+            return after == SIZE_MAX || t - (r - 1) <= after - t ? r - 1 : after;
+        }
     }
-    return SIZE_MAX;
+    return after;
 }
 
 // Find the best boundary index for splitting.  Two windows:
@@ -812,13 +826,13 @@ size_t scan_for(const std::vector<cp_at> & cps,
 size_t pick_break(const std::vector<cp_at> & cps,
                   size_t target,
                   size_t sent_lo, size_t sent_hi,
-                  size_t norm_lo, size_t norm_hi)
+                  size_t norm_lo, size_t norm_hi, bool nearest)
 {
-    if (size_t b = scan_for(cps, target, sent_lo, sent_hi, is_sentence_end_cp);
+    if (size_t b = scan_for(cps, target, sent_lo, sent_hi, is_sentence_end_cp, nearest);
         b != SIZE_MAX) return b;
-    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_clause_end_cp);
+    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_clause_end_cp, nearest);
         b != SIZE_MAX) return b;
-    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_space_cp_s12);
+    if (size_t b = scan_for(cps, target, norm_lo, norm_hi, is_space_cp_s12, nearest);
         b != SIZE_MAX) return b;
     return norm_hi;  // hard cut
 }
@@ -846,28 +860,30 @@ std::string slice_to_string(const std::vector<cp_at> & cps,
     return out.substr(l, r - l);
 }
 
-// Forward helper for adaptive dynamic single-step chunk selection (shared with split_for_streaming).
 size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
                              size_t start,
                              int target_this,
                              int min_chunk,
                              int tol_pct,
-                             bool is_first_chunk = false) {
+                             int ceiling,
+                             bool is_first_chunk) {
     const size_t total = cps.size();
     if (start >= total) return total;
 
-    int norm_lo_rel = std::max(1, target_this - target_this * tol_pct / 100);
-    int norm_hi_rel = target_this + target_this * tol_pct / 100;
-    norm_lo_rel     = std::max(norm_lo_rel, min_chunk);
+    const int64_t target = target_this;
+    const int64_t allowance = target * tol_pct / 100;
+    int64_t norm_lo_rel = std::max<int64_t>(min_chunk, target - allowance);
+    int64_t norm_hi_rel = target + allowance;
+    if (!is_first_chunk) norm_hi_rel = std::min<int64_t>(norm_hi_rel, ceiling);
     norm_hi_rel     = std::max(norm_hi_rel, norm_lo_rel);
 
-    int sent_lo_rel = std::max(1, target_this / 2);
+    int64_t sent_lo_rel = std::max<int64_t>(1, target / 2);
     // Keep the very first chunk tightly bounded (~1.4x target) for low TTFA instead of
     // stretching across 2x-length sentences; later chunks keep the wider sentence window.
-    int sent_hi_rel = is_first_chunk
-        ? std::max(norm_hi_rel, target_this + target_this * 40 / 100)
-        : target_this * 2;
-    sent_lo_rel     = std::max(sent_lo_rel, min_chunk);
+    int64_t sent_hi_rel = is_first_chunk
+        ? std::max(norm_hi_rel, target + target * 40 / 100)
+        : std::min<int64_t>(target * 2, ceiling);
+    sent_lo_rel     = std::max<int64_t>(sent_lo_rel, min_chunk);
     sent_hi_rel     = std::max(sent_hi_rel, sent_lo_rel);
 
     const size_t norm_lo = std::min(start + static_cast<size_t>(norm_lo_rel), total);
@@ -880,7 +896,7 @@ size_t pick_next_chunk_break(const std::vector<cp_at> & cps,
         return total;
     }
     const size_t target_abs = std::min(start + static_cast<size_t>(target_this), total);
-    return pick_break(cps, target_abs, sent_lo, sent_hi, norm_lo, norm_hi);
+    return pick_break(cps, target_abs, sent_lo, sent_hi, norm_lo, norm_hi, !is_first_chunk);
 }
 
 std::filesystem::path hw_profile_cache_path() {
@@ -1025,79 +1041,6 @@ bool is_sentence_end_cp(uint32_t cp) {
         default:
             return false;
     }
-}
-
-std::vector<std::string> split_for_streaming(
-    const std::string & text,
-    int target_tokens,
-    int first_chunk_tokens,
-    int tolerance_pct,
-    int min_chunk_tokens)
-{
-    std::vector<std::string> out;
-    if (target_tokens <= 0 || text.empty()) {
-        // Caller is responsible for falling back to the batch path when
-        // target_tokens <= 0; returning a single-element vector here so
-        // the chunker remains usable as a defensive no-op splitter.
-        if (!text.empty()) out.push_back(text);
-        return out;
-    }
-
-    const std::vector<cp_at> cps = decode_with_byte_offsets(text);
-    if (cps.empty()) return out;
-
-    const int tol_pct        = std::clamp(tolerance_pct, 0, 100);
-    const int min_chunk      = std::max(1, min_chunk_tokens);
-    // Effective targets clamp up to min_chunk so the chunker never aims
-    // for a sub-minimum chunk (the model glitches on stub input below
-    // ~30 tokens — verified empirically on multiple seeds and texts).
-    const int target_eff     = std::max(target_tokens, min_chunk);
-    const int first_eff      = first_chunk_tokens > 0
-                                   ? std::max(first_chunk_tokens, min_chunk)
-                                   : 0;
-
-    const size_t total = cps.size();
-    size_t       start = 0;
-    int          chunk_idx = 0;
-
-    while (start < total) {
-        const int target_this = (chunk_idx == 0 && first_eff > 0)
-                                    ? first_eff
-                                    : target_eff;
-        const size_t brk = pick_next_chunk_break(cps, start, target_this, min_chunk, tol_pct);
-        std::string chunk = slice_to_string(cps, start, brk, text);
-        if (!chunk.empty()) out.push_back(std::move(chunk));
-        start = brk;
-        ++chunk_idx;
-    }
-
-    // Tail-merge heuristic: if the last chunk is genuinely tiny, fold
-    // it into the previous chunk to avoid paying full pipeline cost for
-    // a handful of trailing tokens.  Mirrors chatterbox_engine.cpp:608.
-    //
-    // Threshold is intentionally `max(6, target_tokens/3)`, NOT
-    // `min_chunk_tokens` — using min_chunk here would merge any
-    // last-chunk shorter than the floor, which can swallow a complete
-    // final sentence (e.g. Korean "공원에서 산책하기 좋은 날이다."
-    // is 18 code points, below a min_chunk=30 floor, but is itself a
-    // valid sentence-aligned chunk that the model handles fine because
-    // CJK information density per code point is much higher than ASCII).
-    // The min_chunk floor governs what the chunker proactively *aims
-    // for*, not what it does with whatever's left after the last natural
-    // boundary.
-    if (out.size() >= 2) {
-        const std::vector<cp_at> tail_cps = decode_with_byte_offsets(out.back());
-        const int                tail_thresh = std::max(6, target_tokens / 3);
-        if ((int) tail_cps.size() < tail_thresh) {
-            std::string merged = out[out.size() - 2];
-            if (!merged.empty() && !out.back().empty()) merged.push_back(' ');
-            merged += out.back();
-            out.pop_back();
-            out.back() = std::move(merged);
-        }
-    }
-
-    return out;
 }
 
 } // namespace tts_cpp::supertonic::detail
@@ -2265,7 +2208,7 @@ struct Engine::Impl {
             if (!opts.stream_adaptive || rtf_ema <= 0.0) return base_target;
             if (rtf_ema < 0.25) {
                 const double scale = std::clamp(0.25 / std::max(0.08, rtf_ema), 1.0, 2.0);
-                return std::clamp(static_cast<int>(base_target * scale), base_target, effective_ceiling);
+                return static_cast<int>(std::min(base_target * scale, static_cast<double>(effective_ceiling)));
             }
             if (rtf_ema > 0.65) {
                 const double scale = std::clamp(0.65 / rtf_ema, 0.55, 1.0);
@@ -2290,7 +2233,7 @@ struct Engine::Impl {
                 while (cp_pos < total_cps) {
                     const int target_this = next_adaptive_target(k);
                     const size_t brk = detail::pick_next_chunk_break(
-                        cps, cp_pos, target_this, min_chunk, tol_pct, /*is_first_chunk=*/(k == 0));
+                        cps, cp_pos, target_this, min_chunk, tol_pct, effective_ceiling, k == 0);
                     chunk_text = detail::slice_to_string(cps, cp_pos, brk, proc_text);
                     cp_pos = brk;
                     if (!chunk_text.empty()) break;
