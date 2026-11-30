@@ -2,6 +2,7 @@
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
 #include "models/stt_internal.hpp"
+#include "models/text_normalizer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -265,6 +266,17 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     wparams.no_timestamps = stt->no_timestamps;
     wparams.suppress_blank = stt->suppress_blank;
     wparams.temperature = stt->temperature;
+    wparams.no_speech_thold = 0.65f;
+    // Dynamic audio_ctx for short clips (< 12s) on both CPU and GPU avoids encoding 30s of zero padding.
+    const int model_ctx = whisper_model_n_audio_ctx(stt->ctx);
+    if (model_ctx >= 1500 && n_samples < 16000u * 12u) {
+        const int frames_20ms = static_cast<int>((n_samples + 319u) / 320u);
+        const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
+        const int dyn_ctx = std::min(model_ctx, std::max(256, rounded));
+        if (dyn_ctx < model_ctx) {
+            wparams.audio_ctx = dyn_ctx;
+        }
+    }
     if (stt->beam_size > 1) {
         wparams.beam_search.beam_size = std::min<int32_t>(stt->beam_size, 8);
     }
@@ -286,28 +298,52 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     }
 
     const int n_seg = whisper_full_n_segments(stt->ctx);
-    if (n_seg > 0) {
-        out_result->segments = static_cast<avf_stt_segment_t *>(
-            std::calloc(static_cast<size_t>(n_seg), sizeof(avf_stt_segment_t)));
-        if (!out_result->segments) {
-            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segments");
-        }
-        out_result->n_segments = static_cast<size_t>(n_seg);
-    }
-
+    std::vector<int> kept_segs;
+    kept_segs.reserve(n_seg > 0 ? static_cast<size_t>(n_seg) : 0);
     std::string full_text;
     for (int i = 0; i < n_seg; ++i) {
         const char * stxt = whisper_full_get_segment_text(stt->ctx, i);
         const std::string seg_str = stxt ? stxt : "";
+        const float no_sp = whisper_full_get_segment_no_speech_prob(stt->ctx, i);
+        const int n_tok = whisper_full_n_tokens(stt->ctx, i);
+        float avg_lp = 0.0f;
+        int lp_cnt = 0;
+        for (int t = 0; t < n_tok; ++t) {
+            const whisper_token_data td = whisper_full_get_token_data(stt->ctx, i, t);
+            if (td.id < whisper_token_eot(stt->ctx)) {
+                avg_lp += td.plog;
+                ++lp_cnt;
+            }
+        }
+        if (lp_cnt > 0) avg_lp /= static_cast<float>(lp_cnt);
+        if (assistvoxflow::text::is_whisper_hallucination_segment(seg_str, no_sp, avg_lp)) {
+            continue;
+        }
+        kept_segs.push_back(i);
         full_text += seg_str;
-        out_result->segments[i].t0_ms = whisper_full_get_segment_t0(stt->ctx, i) * 10;
-        out_result->segments[i].t1_ms = whisper_full_get_segment_t1(stt->ctx, i) * 10;
-        out_result->segments[i].text = dup_cstr(seg_str);
-        if (!out_result->segments[i].text) {
-            avf_stt_result_free(out_result);
-            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segment text");
+    }
+
+    if (!kept_segs.empty()) {
+        out_result->segments = static_cast<avf_stt_segment_t *>(
+            std::calloc(kept_segs.size(), sizeof(avf_stt_segment_t)));
+        if (!out_result->segments) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segments");
+        }
+        out_result->n_segments = kept_segs.size();
+        for (size_t idx = 0; idx < kept_segs.size(); ++idx) {
+            const int seg_idx = kept_segs[idx];
+            const char * stxt = whisper_full_get_segment_text(stt->ctx, seg_idx);
+            const std::string seg_str = assistvoxflow::text::clean_stt_text(stxt ? stxt : "");
+            out_result->segments[idx].t0_ms = whisper_full_get_segment_t0(stt->ctx, seg_idx) * 10;
+            out_result->segments[idx].t1_ms = whisper_full_get_segment_t1(stt->ctx, seg_idx) * 10;
+            out_result->segments[idx].text = dup_cstr(seg_str);
+            if (!out_result->segments[idx].text) {
+                avf_stt_result_free(out_result);
+                return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate STT segment text");
+            }
         }
     }
+    full_text = assistvoxflow::text::clean_stt_text(full_text);
     out_result->text = dup_cstr(full_text);
     if (!out_result->text) {
         avf_stt_result_free(out_result);
