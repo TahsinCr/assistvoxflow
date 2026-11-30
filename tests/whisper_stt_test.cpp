@@ -117,7 +117,7 @@ int main() {
     if (std::filesystem::exists(AVF_WHISPER_TEST_MODEL) && std::filesystem::exists(AVF_WHISPER_TEST_WAV)) {
         cfg = avf_stt_config_default();
         cfg.model_path = AVF_WHISPER_TEST_MODEL;
-        cfg.language = "tr";
+        cfg.language = "auto";
         cfg.backend = AVF_BACKEND_CPU;
         cfg.threads = 4;
         cfg.whisper.flash_attn = false;
@@ -180,6 +180,7 @@ int main() {
         avf_stt_result_t sres{};
         CHECK(avf_stt_stream_flush(stream, &sres) == AVF_OK);
         CHECK(sres.text != nullptr && std::strlen(sres.text) > 0);
+        CHECK(std::strcmp(sres.language, "tr") == 0);
         CHECK(stream_state.final_calls >= 1);
         CHECK(!stream_state.final_text.empty());
         avf_stt_stream_reset(stream);

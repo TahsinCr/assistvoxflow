@@ -184,7 +184,10 @@ class TTS(NativeHandle):
                         q.get_nowait()
                     except queue.Empty:
                         break
-                th.join(timeout=2.0)
+            # The native call owns the handle until it returns, even after a
+            # cancellation request. The caller can close it as soon as this
+            # generator's cleanup finishes.
+            th.join()
 
     def cancel(self) -> None:
         self._lib.avf_tts_cancel(self._handle)
