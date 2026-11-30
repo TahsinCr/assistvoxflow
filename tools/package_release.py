@@ -46,7 +46,7 @@ def run(*args: str, cwd: Path = ROOT) -> None:
     subprocess.run(args, cwd=cwd, check=True)
 
 
-def package(build: Path, output: Path) -> None:
+def package(build: Path, output: Path, *, sdk_only: bool = False) -> None:
     release = version()
     output.mkdir(parents=True, exist_ok=True)
     catalog = (ROOT / "manifests/models.catalog.json").read_bytes()
@@ -72,22 +72,25 @@ def package(build: Path, output: Path) -> None:
                 if "package/" + targets[condition].removeprefix("./") not in archive.getnames():
                     raise RuntimeError(f"Missing {condition} for npm subpath {subpath}")
 
-    with tempfile.TemporaryDirectory(prefix="assistvoxflow-package-") as temp:
-        stage = Path(temp) / f"assistvoxflow-{release}"
-        run("cmake", "--install", str(build), "--prefix", str(stage))
-        executables = list(stage.glob("bin/assistvoxflow")) + list(stage.glob("bin/assistvoxflow.exe"))
-        if len(executables) != 1:
-            raise RuntimeError("Build the native CLI before packaging")
-        if not any(stage.rglob("assistvoxflow_node.node")):
-            raise RuntimeError("Build the N-API addon before packaging")
-        run(str(executables[0]), "info", cwd=Path(temp))
-        machine = platform.machine().lower()
-        system = platform.system().lower()
-        native = output / f"assistvoxflow-{release}-native-{system}-{machine}.tar.gz"
-        with tarfile.open(native, "w:gz") as archive:
-            archive.add(stage, arcname=stage.name)
+    artifacts = [wheel, sdist, npm]
+    if not sdk_only:
+        with tempfile.TemporaryDirectory(prefix="assistvoxflow-package-") as temp:
+            stage = Path(temp) / f"assistvoxflow-{release}"
+            run("cmake", "--install", str(build), "--prefix", str(stage))
+            executables = list(stage.glob("bin/assistvoxflow")) + list(stage.glob("bin/assistvoxflow.exe"))
+            if len(executables) != 1:
+                raise RuntimeError("Build the native CLI before packaging")
+            if not any(stage.rglob("assistvoxflow_node.node")):
+                raise RuntimeError("Build the N-API addon before packaging")
+            run(str(executables[0]), "info", cwd=Path(temp))
+            machine = platform.machine().lower()
+            system = platform.system().lower()
+            native = output / f"assistvoxflow-{release}-native-{system}-{machine}.tar.gz"
+            with tarfile.open(native, "w:gz") as archive:
+                archive.add(stage, arcname=stage.name)
+        artifacts.append(native)
     checksums = []
-    for path in (wheel, sdist, npm, native):
+    for path in artifacts:
         digest = hashlib.sha256()
         with path.open("rb") as artifact:
             for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
@@ -102,11 +105,12 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-package")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--check-version", action="store_true")
+    parser.add_argument("--sdk-only", action="store_true")
     args = parser.parse_args()
     if args.check_version:
         print(version())
     else:
-        package(args.build_dir.resolve(), args.output_dir.resolve())
+        package(args.build_dir.resolve(), args.output_dir.resolve(), sdk_only=args.sdk_only)
 
 
 if __name__ == "__main__":

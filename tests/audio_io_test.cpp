@@ -133,7 +133,7 @@ int main() {
     }
 
     // 4. WAV Save + Load + Resample round-trip
-    const char * tmp_wav = "/tmp/avf_phase4_test.wav";
+    const char * tmp_wav = "avf_phase4_test.wav";
     avf_audio_buffer_t save_buf{};
     save_buf.samples = out_16k.data();
     save_buf.n_samples = out_written;

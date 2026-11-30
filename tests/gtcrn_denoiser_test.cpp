@@ -140,7 +140,7 @@ void write_synthetic_gtcrn_safetensors(const std::string & path) {
 } // namespace
 
 int main() {
-    const std::string model_path = "/tmp/avf_gtcrn_synth.safetensors";
+    const std::string model_path = "avf_gtcrn_synth.safetensors";
     write_synthetic_gtcrn_safetensors(model_path);
 
     avf_denoiser_config_t cfg = avf_denoiser_config_default();
@@ -194,7 +194,7 @@ int main() {
 
     // Negative SafeTensors JSON header test (verifies mini_json.hpp malformed rejection)
     {
-        const std::string bad_path = "/tmp/avf_bad_gtcrn.safetensors";
+        const std::string bad_path = "avf_bad_gtcrn.safetensors";
         std::ofstream bf(bad_path, std::ios::binary | std::ios::trunc);
         const std::string bad_json = "{malformed_json";
         const uint64_t hdr_len = bad_json.size();

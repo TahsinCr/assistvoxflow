@@ -16,6 +16,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added shared model downloads with checksum verification, standalone Supertonic and Balbal GGUF converters, and catalog entries for available Whisper, Supertonic, Balbal, Silero, and GTCRN weights.
 - Added local speech and synthesis CLI commands, microphone sessions, device discovery, and VAD and denoising commands for audio files.
 - Added native and SDK tests, real-model Python/Node/CLI end-to-end checks, configurable hardware and latency benchmarks, and upstream audit tools.
+- Added cross-platform native and SDK CI, CodeQL, dependency review, and tag-gated publishing to PyPI, npm, and GitHub Releases.
 - Added installed CMake package targets, a portable Linux CPU packaging preset, standalone SDK builds with bundled model catalogs, and installed-artifact checks.
 
 ### Changed
