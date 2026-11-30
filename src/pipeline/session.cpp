@@ -58,20 +58,27 @@ struct avf_session {
         size_t head = 0;
         size_t count = 0;
 
-        void push(float v, size_t max_cap) {
-            if (max_cap == 0) return;
+        void push(const float * samples, size_t n, size_t max_cap) {
+            if (max_cap == 0 || n == 0) return;
             if (buf.size() != max_cap) {
                 buf.assign(max_cap, 0.0f);
                 head = 0;
                 count = 0;
             }
-            const size_t idx = (head + count) % max_cap;
-            buf[idx] = v;
-            if (count < max_cap) {
-                ++count;
-            } else {
-                head = (head + 1) % max_cap;
+            if (n >= max_cap) {
+                std::copy_n(samples + (n - max_cap), max_cap, buf.begin());
+                head = 0;
+                count = max_cap;
+                return;
             }
+            const size_t tail = (head + count) % max_cap;
+            const size_t first = std::min(n, max_cap - tail);
+            std::copy_n(samples, first, buf.data() + tail);
+            std::copy_n(samples + first, n - first, buf.data());
+            const size_t retained = std::min(count + n, max_cap);
+            const size_t overwritten = count + n - retained;
+            if (overwritten > 0) head = (head + overwritten) % max_cap;
+            count = retained;
         }
 
         void copy_to(std::vector<float> & dst) const {
@@ -353,17 +360,16 @@ struct avf_session {
 
             bool is_speech = true;
             const bool speaking_now = tts_speaking.load(std::memory_order_acquire);
-            double sum_sq = 0.0;
-            for (size_t i = 0; i < eval_n; ++i) {
-                sum_sq += static_cast<double>(vad_in[i]) * static_cast<double>(vad_in[i]);
-            }
-            const float frame_rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(eval_n)));
-
             if (vad) {
+                double sum_sq = 0.0;
+                for (size_t i = 0; i < eval_n; ++i) {
+                    sum_sq += static_cast<double>(vad_in[i]) * static_cast<double>(vad_in[i]);
+                }
+                const float frame_rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(eval_n)));
                 float eff_enter = std::clamp(
                     base_vad_threshold + 0.35f * noise_prob_ema,
                     base_vad_threshold,
-                    0.78f);
+                    std::max(base_vad_threshold, 0.78f));
                 if (speaking_now && cfg.enable_barge_in &&
                     cfg.barge_in_strategy == AVF_BARGE_IN_HIGH_THRESHOLD) {
                     eff_enter = (cfg.barge_in_vad_threshold > 0.0f) ? cfg.barge_in_vad_threshold : 0.75f;
@@ -422,7 +428,7 @@ struct avf_session {
             } else {
                 barge_in_speech_ms = 0;
             }
-            const size_t max_pre_roll = static_cast<size_t>((cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16);
+            const size_t max_pre_roll = static_cast<size_t>(cfg.pre_roll_ms > 0 ? cfg.pre_roll_ms : 200) * 16;
 
             const int32_t min_speech_confirm_ms =
                 (cfg.vad.min_speech_ms > 0) ? std::clamp(cfg.vad.min_speech_ms, 32, 500) : 96;
@@ -463,14 +469,12 @@ struct avf_session {
                     ++pending_silence_frames;
                 } else {
                     if (!pending_speech_buf.empty()) {
-                        for (float s : pending_speech_buf) pre_roll_ring.push(s, max_pre_roll);
+                        pre_roll_ring.push(pending_speech_buf.data(), pending_speech_buf.size(), max_pre_roll);
                         pending_speech_buf.clear();
                         pending_speech_ms = 0;
                         pending_silence_frames = 0;
                     }
-                    for (size_t i = 0; i < stt_take; ++i) {
-                        pre_roll_ring.push(stt_in[i], max_pre_roll);
-                    }
+                    pre_roll_ring.push(stt_in, stt_take, max_pre_roll);
                     ++silent_frames;
                     // Reset Silero VAD internal state periodically during silence so detect_no_reset stays ~1ms
                     if (vad && silent_frames >= 50) {
