@@ -64,6 +64,7 @@ typedef struct avf_whisper_options_t {
 typedef struct avf_balbal_options_t {
     float blank_bias;            /* CTC blank logit bias (0.0f => default) */
     bool itn;                    /* Turkish inverse text normalization (default true) */
+    bool low_memory_idle;        /* release mmap PKM pages (madvise DONTNEED) after transcribe (default false) */
 } avf_balbal_options_t;
 
 typedef struct avf_stt_config_t {
@@ -99,6 +100,7 @@ typedef struct avf_stt_runtime_options_t {
     int8_t suppress_blank;       /* -1 => keep current, 0 => false, 1 => true */
     float balbal_blank_bias;     /* NaN => keep current */
     int8_t balbal_itn;           /* -1 => keep current, 0 => false, 1 => true */
+    int8_t balbal_low_memory_idle; /* -1 => keep current, 0 => false, 1 => true */
 } avf_stt_runtime_options_t;
 
 AVF_API avf_stt_runtime_options_t avf_stt_runtime_options_default(void);
@@ -506,6 +508,7 @@ typedef struct avf_balbal_config_t {
     float temperature;           /* default 1.0f */
     float blank_bias;            /* default 0.0f */
     bool itn;                    /* default true */
+    bool low_memory_idle;        /* default false */
 } avf_balbal_config_t;
 
 AVF_API avf_balbal_config_t avf_balbal_config_default(void);

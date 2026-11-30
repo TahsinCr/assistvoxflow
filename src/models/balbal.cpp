@@ -156,6 +156,9 @@ struct avf_balbal {
     float temperature = 1.0f;
     float blank_bias = 0.0f;
     bool itn = true;
+    bool low_memory_idle = false;
+    size_t pkm_mmap_off = 0;
+    size_t pkm_mmap_len = 0;
     int32_t threads = 4;
 
     struct ggml_tensor * get(const std::string & name) const {
@@ -384,11 +387,17 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
 
     if (has_mmap) {
         if (b.pkm_values_ptr != nullptr && pkm_nb > 0) {
+            b.pkm_mmap_off = pkm_off;
+            b.pkm_mmap_len = pkm_nb;
             b.pkm_mmap.release_range(0, pkm_off);
             if (pkm_off + pkm_nb < b.pkm_mmap.size()) {
                 b.pkm_mmap.release_range(pkm_off + pkm_nb, b.pkm_mmap.size() - (pkm_off + pkm_nb));
             }
-            b.pkm_mmap.advise_random(pkm_off, pkm_nb);
+            if (b.low_memory_idle) {
+                b.pkm_mmap.release_range(pkm_off, pkm_nb);
+            } else {
+                b.pkm_mmap.advise_random(pkm_off, pkm_nb);
+            }
         } else {
             b.pkm_mmap.close();
         }
@@ -692,6 +701,7 @@ avf_balbal_config_t avf_balbal_config_default(void) {
     cfg.temperature = 1.0f;
     cfg.blank_bias = 0.0f;
     cfg.itn = true;
+    cfg.low_memory_idle = false;
     return cfg;
 }
 
@@ -715,6 +725,7 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
     handle->temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
     handle->blank_bias = config->blank_bias;
     handle->itn = config->itn;
+    handle->low_memory_idle = config->low_memory_idle;
     const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
     handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
 
@@ -738,7 +749,8 @@ void avf_balbal_set_runtime_options(
     avf_balbal_t * balbal,
     float temperature,
     float blank_bias,
-    int8_t itn) {
+    int8_t itn,
+    int8_t low_memory_idle) {
     if (!balbal) return;
     if (temperature >= 0.0f) {
         balbal->temperature = (temperature > 0.0f) ? temperature : 1.0f;
@@ -748,6 +760,12 @@ void avf_balbal_set_runtime_options(
     }
     if (itn >= 0) {
         balbal->itn = (itn != 0);
+    }
+    if (low_memory_idle >= 0) {
+        balbal->low_memory_idle = (low_memory_idle != 0);
+        if (balbal->low_memory_idle && balbal->pkm_mmap.is_open() && balbal->pkm_mmap_len > 0) {
+            balbal->pkm_mmap.release_range(balbal->pkm_mmap_off, balbal->pkm_mmap_len);
+        }
     }
 }
 
@@ -1305,6 +1323,9 @@ avf_status_t avf_balbal_transcribe_ex(
     }
     out_result->text = dup_cstr(text);
     std::snprintf(out_result->language, sizeof(out_result->language), "tr");
+    if (balbal->low_memory_idle && balbal->pkm_mmap.is_open() && balbal->pkm_mmap_len > 0) {
+        balbal->pkm_mmap.release_range(balbal->pkm_mmap_off, balbal->pkm_mmap_len);
+    }
     return AVF_OK;
 }
 
