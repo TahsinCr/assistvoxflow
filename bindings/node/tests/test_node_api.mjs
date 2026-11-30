@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -88,6 +89,18 @@ async function main() {
 
   // Unified STT error handling check
   await assert.rejects(() => STT.create({ model: '/tmp/nonexistent_balbal_model.gguf' }));
+
+  const balbalModel = path.join(ROOT, 'data/models/balbal-v2-manas-q8_0.gguf');
+  if (existsSync(balbalModel)) {
+    const stt = await STT.create({ model: balbalModel, backend: 'cpu', language: 'tr' });
+    const stream = stt.stream({ mode: 'local_agreement', stepMs: 100 });
+    assert.deepEqual(stream.pushPcm(new Float32Array(4800)), { confirmed: '', partial: '', isFinal: false });
+    assert.equal(stream.flush().language, 'tr');
+    stream.reset();
+    stt.close();
+    assert.throws(() => stream.flush(), /closed/);
+    stream.close();
+  }
 
   // VoiceSession (headless capture + thread-safe callback)
   const events = [];

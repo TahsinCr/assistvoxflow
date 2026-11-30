@@ -281,7 +281,6 @@ DEFINE_HANDLE_OPS(fin_audio_proc, js_audio_proc_free, avf_audio_proc_t, avf_audi
 DEFINE_HANDLE_OPS(fin_denoiser, js_denoiser_free, avf_denoiser_t, avf_denoiser_free)
 DEFINE_HANDLE_OPS(fin_vad, js_vad_free, avf_vad_t, avf_vad_free)
 DEFINE_HANDLE_OPS(fin_stt, js_stt_free, avf_stt_t, avf_stt_free)
-DEFINE_HANDLE_OPS(fin_balbal, js_balbal_free, avf_balbal_t, avf_balbal_free)
 DEFINE_HANDLE_OPS(fin_tts, js_tts_free, avf_tts_t, avf_tts_free)
 
 static void * unwrap_ptr(napi_env env, napi_value ext) {
@@ -325,6 +324,13 @@ static napi_value js_capabilities(napi_env env, napi_callback_info info) {
     return obj;
 }
 
+static napi_value js_abi_version(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_value out;
+    napi_create_uint32(env, avf_abi_version(), &out);
+    return out;
+}
+
 static napi_value js_list_devices(napi_env env, napi_callback_info info) {
     (void)info;
     size_t count = 0;
@@ -334,7 +340,9 @@ static napi_value js_list_devices(napi_env env, napi_callback_info info) {
     if (count == 0) return arr;
 
     avf_device_info_t * devs = (avf_device_info_t *)calloc(count, sizeof(avf_device_info_t));
-    if (!check_avf(env, avf_list_devices(devs, count, &count))) { free(devs); return NULL; }
+    const size_t capacity = count;
+    if (!check_avf(env, avf_list_devices(devs, capacity, &count))) { free(devs); return NULL; }
+    if (count > capacity) count = capacity;
 
     for (size_t i = 0; i < count; ++i) {
         napi_value d = NULL;
@@ -431,7 +439,9 @@ static napi_value js_list_audio_devices(napi_env env, napi_callback_info info) {
     if (count == 0) return arr;
 
     avf_audio_device_info_t * devs = (avf_audio_device_info_t *)calloc(count, sizeof(avf_audio_device_info_t));
-    if (!check_avf(env, avf_audio_list_devices(capture, devs, count, &count))) { free(devs); return NULL; }
+    const size_t capacity = count;
+    if (!check_avf(env, avf_audio_list_devices(capture, devs, capacity, &count))) { free(devs); return NULL; }
+    if (count > capacity) count = capacity;
     for (size_t i = 0; i < count; ++i) {
         napi_value d = NULL;
         napi_create_object(env, &d);
@@ -577,6 +587,74 @@ static napi_value js_resampler_flush(napi_env env, napi_callback_info info) {
         ? make_float32_copy(env, out, written * w->out_channels) : NULL;
     free(out);
     return res;
+}
+
+static napi_value js_resampler_reset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
+    NodeResamplerWrap * wrapper = (NodeResamplerWrap *)unwrap_ptr(env, argv[0]);
+    if (!wrapper || !wrapper->h) return NULL;
+    avf_resampler_reset(wrapper->h);
+    napi_value out;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+static napi_value js_audio_proc_reset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
+    avf_audio_proc_t * handle = (avf_audio_proc_t *)unwrap_handle(env, argv[0]);
+    if (!handle) return NULL;
+    avf_audio_proc_reset(handle);
+    napi_value out;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+static napi_value js_denoiser_reset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
+    avf_denoiser_t * handle = (avf_denoiser_t *)unwrap_handle(env, argv[0]);
+    if (!handle) return NULL;
+    avf_denoiser_reset(handle);
+    napi_value out;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+static napi_value js_vad_reset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
+    avf_vad_t * handle = (avf_vad_t *)unwrap_handle(env, argv[0]);
+    if (!handle) return NULL;
+    avf_vad_reset(handle);
+    napi_value out;
+    napi_get_undefined(env, &out);
+    return out;
+}
+
+static napi_value js_audio_proc_set_delay(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    int32_t delay;
+    if (argc != 2 || napi_get_value_int32(env, argv[1], &delay) != napi_ok) {
+        napi_throw_type_error(env, NULL, "Expected an audio processor handle and delay");
+        return NULL;
+    }
+    avf_audio_proc_t * handle = (avf_audio_proc_t *)unwrap_handle(env, argv[0]);
+    if (!handle || !check_avf(env, avf_audio_proc_set_stream_delay_ms(handle, delay))) return NULL;
+    napi_value out;
+    napi_get_undefined(env, &out);
+    return out;
 }
 
 static napi_value js_resampler_free(napi_env env, napi_callback_info info) {
@@ -880,20 +958,6 @@ static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
                 int8_t sb = opt_tribool(env, w_obj, "suppressBlank");
                 if (sb >= 0) opts.suppress_blank = sb;
             }
-            {
-                int8_t tr = opt_tribool(env, argv[1], "translate");
-                if (tr >= 0) opts.translate = tr;
-                opts.beam_size = opt_i32(env, argv[1], "beamSize", opts.beam_size);
-                bool has_tp = false;
-                char * tp = opt_str_nullable(env, argv[1], "initialPrompt", &has_tp);
-                if (has_tp && tp) { free(prompt); prompt = tp; opts.initial_prompt = prompt; }
-                else free(tp);
-                int8_t nt = opt_tribool(env, argv[1], "noTimestamps");
-                if (nt >= 0) opts.no_timestamps = nt;
-                int8_t sb = opt_tribool(env, argv[1], "suppressBlank");
-                if (sb >= 0) opts.suppress_blank = sb;
-            }
-
             napi_value b_obj = NULL;
             if (get_opt_prop(env, argv[1], "balbal", &b_obj)) {
                 opts.balbal_blank_bias = (float)opt_f64(env, b_obj, "blankBias", opts.balbal_blank_bias);
@@ -901,18 +965,6 @@ static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
                 if (bi >= 0) opts.balbal_itn = bi;
                 int8_t bl = opt_tribool(env, b_obj, "lowMemoryIdle");
                 if (bl >= 0) opts.balbal_low_memory_idle = bl;
-            }
-            opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "blankBias", opts.balbal_blank_bias);
-            opts.balbal_blank_bias = (float)opt_f64(env, argv[1], "balbalBlankBias", opts.balbal_blank_bias);
-            {
-                int8_t bi = opt_tribool(env, argv[1], "itn");
-                if (bi >= 0) opts.balbal_itn = bi;
-                int8_t bbi = opt_tribool(env, argv[1], "balbalItn");
-                if (bbi >= 0) opts.balbal_itn = bbi;
-                int8_t bl = opt_tribool(env, argv[1], "lowMemoryIdle");
-                if (bl >= 0) opts.balbal_low_memory_idle = bl;
-                int8_t bbl = opt_tribool(env, argv[1], "balbalLowMemoryIdle");
-                if (bbl >= 0) opts.balbal_low_memory_idle = bbl;
             }
         }
     }
@@ -923,53 +975,105 @@ static napi_value js_stt_set_options(napi_env env, napi_callback_info info) {
     return NULL;
 }
 
-static napi_value js_balbal_create(napi_env env, napi_callback_info info) {
-    size_t argc = 1; napi_value argv[1];
+typedef struct {
+    avf_stt_stream_t * stream;
+    napi_env env;
+    napi_value update;
+} SttStreamBridge;
+
+static void free_stt_stream_bridge(SttStreamBridge * bridge) {
+    avf_stt_stream_free(bridge->stream);
+    free(bridge);
+}
+
+DEFINE_HANDLE_OPS(fin_stt_stream, js_stt_stream_free, SttStreamBridge, free_stt_stream_bridge)
+
+static void stt_stream_update(const char * confirmed, const char * partial, bool last, void * data) {
+    SttStreamBridge * bridge = (SttStreamBridge *)data;
+    napi_env env = bridge->env;
+    if (!env) return;
+    napi_create_object(env, &bridge->update);
+    set_prop_str(env, bridge->update, "confirmed", confirmed);
+    set_prop_str(env, bridge->update, "partial", partial);
+    set_prop_bool(env, bridge->update, "isFinal", last);
+}
+
+static napi_value js_stt_stream_create(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_balbal_config_t cfg = avf_balbal_config_default();
-    char * mp = argc >= 1 ? opt_str(env, argv[0], "modelPath") : NULL;
-    cfg.model_path = mp;
-    if (argc >= 1) {
-        cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
-        cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
-        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
-        cfg.temperature = (float)opt_f64(env, argv[0], "temperature", cfg.temperature);
-        cfg.blank_bias = (float)opt_f64(env, argv[0], "blankBias", cfg.blank_bias);
-        cfg.itn = opt_bool(env, argv[0], "itn", cfg.itn);
-        cfg.low_memory_idle = opt_bool(env, argv[0], "lowMemoryIdle", cfg.low_memory_idle);
+    if (argc < 1) { napi_throw_type_error(env, NULL, "Expected an STT model"); return NULL; }
+    avf_stt_t * stt = (avf_stt_t *)unwrap_handle(env, argv[0]);
+    if (!stt) return NULL;
+    SttStreamBridge * bridge = (SttStreamBridge *)calloc(1, sizeof(*bridge));
+    if (!bridge) { napi_throw_error(env, NULL, "Could not allocate STT stream"); return NULL; }
+
+    avf_stt_stream_config_t cfg = avf_stt_stream_config_default();
+    if (argc == 2) {
+        cfg.mode = (avf_stt_stream_mode_t)opt_i32(env, argv[1], "mode", cfg.mode);
+        cfg.step_ms = opt_i32(env, argv[1], "stepMs", cfg.step_ms);
+        cfg.max_window_ms = opt_i32(env, argv[1], "maxWindowMs", cfg.max_window_ms);
+        cfg.align_att_tail_frames = opt_i32(env, argv[1], "alignAttTailFrames", cfg.align_att_tail_frames);
+        cfg.adaptive_final_refinement = opt_bool(env, argv[1], "adaptiveFinalRefinement", false);
     }
-    avf_balbal_t * h = NULL;
-    avf_status_t st = avf_balbal_create(&cfg, &h);
-    free(mp);
-    if (!check_avf(env, st)) return NULL;
-    napi_value ext = wrap_handle(env, h, fin_balbal);
-    if (!ext) avf_balbal_free(h);
-    return ext;
+    cfg.on_transcript = stt_stream_update;
+    cfg.user_data = bridge;
+    if (!check_avf(env, avf_stt_stream_create(stt, &cfg, &bridge->stream))) {
+        free(bridge);
+        return NULL;
+    }
+    napi_value handle = wrap_handle(env, bridge, fin_stt_stream);
+    if (!handle) free_stt_stream_bridge(bridge);
+    return handle;
 }
 
-static napi_value js_balbal_active_backend(napi_env env, napi_callback_info info) {
-    size_t argc = 1; napi_value argv[1];
+static napi_value js_stt_stream_push(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_balbal_t * h = (avf_balbal_t *)unwrap_handle(env, argv[0]);
-    if (!h) return NULL;
-    napi_value out = NULL;
-    const char * s = avf_balbal_active_backend(h);
-    napi_create_string_utf8(env, s ? s : "", NAPI_AUTO_LENGTH, &out);
-    return out;
+    if (argc != 2) { napi_throw_type_error(env, NULL, "Expected an STT stream and PCM"); return NULL; }
+    SttStreamBridge * bridge = (SttStreamBridge *)unwrap_handle(env, argv[0]);
+    if (!bridge) return NULL;
+    const float * pcm = NULL;
+    size_t length = 0;
+    if (!get_float32_view(env, argv[1], &pcm, &length)) return NULL;
+    bridge->env = env;
+    bridge->update = NULL;
+    avf_status_t status = avf_stt_stream_push_pcm(bridge->stream, pcm, length);
+    bridge->env = NULL;
+    napi_value update = bridge->update;
+    bridge->update = NULL;
+    if (!check_avf(env, status)) return NULL;
+    if (!update) napi_get_null(env, &update);
+    return update;
 }
 
-static napi_value js_balbal_transcribe_pcm(napi_env env, napi_callback_info info) {
-    size_t argc = 2; napi_value argv[2];
+static napi_value js_stt_stream_flush(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    avf_balbal_t * h = (avf_balbal_t *)unwrap_handle(env, argv[0]);
-    if (!h) return NULL;
-    const float * ptr = NULL; size_t n = 0;
-    if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
-    avf_stt_result_t res = {0};
-    if (!check_avf(env, avf_balbal_transcribe(h, ptr, n, &res))) return NULL;
-    napi_value js = stt_result_to_js(env, &res);
-    avf_stt_result_free(&res);
-    return js;
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected an STT stream"); return NULL; }
+    SttStreamBridge * bridge = (SttStreamBridge *)unwrap_handle(env, argv[0]);
+    if (!bridge) return NULL;
+    avf_stt_result_t result = {0};
+    if (!check_avf(env, avf_stt_stream_flush(bridge->stream, &result))) {
+        avf_stt_result_free(&result);
+        return NULL;
+    }
+    napi_value value = stt_result_to_js(env, &result);
+    avf_stt_result_free(&result);
+    return value;
+}
+
+static napi_value js_stt_stream_reset(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc != 1) { napi_throw_type_error(env, NULL, "Expected an STT stream"); return NULL; }
+    SttStreamBridge * bridge = (SttStreamBridge *)unwrap_handle(env, argv[0]);
+    if (!bridge) return NULL;
+    avf_stt_stream_reset(bridge->stream);
+    return NULL;
 }
 
 static napi_value js_tts_create(napi_env env, napi_callback_info info) {
@@ -1392,6 +1496,10 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         cfg.enable_audio_proc = cfg.audio_proc.enable_high_pass_filter || cfg.audio_proc.enable_aec3 || cfg.audio_proc.enable_agc2;
         cfg.enable_audio_io = opt_bool(env, argv[0], "audioIo", cfg.enable_audio_io);
         cfg.enable_barge_in = opt_bool(env, argv[0], "bargeIn", cfg.enable_barge_in);
+        cfg.barge_in_strategy = (avf_barge_in_strategy_t)opt_i32(
+            env, argv[0], "bargeInStrategy", (int32_t)cfg.barge_in_strategy);
+        cfg.barge_in_min_speech_ms = opt_i32(env, argv[0], "bargeInMinSpeechMs", cfg.barge_in_min_speech_ms);
+        cfg.barge_in_vad_threshold = (float)opt_f64(env, argv[0], "bargeInVadThreshold", cfg.barge_in_vad_threshold);
         cfg.stt_stream_mode = (avf_stt_stream_mode_t)opt_i32(env, argv[0], "sttStreamMode", (int32_t)cfg.stt_stream_mode);
         cfg.stt_stream.step_ms = opt_i32(env, argv[0], "stepMs", cfg.stt_stream.step_ms);
         cfg.stt_stream.max_window_ms = opt_i32(env, argv[0], "maxWindowMs", cfg.stt_stream.max_window_ms);
@@ -1523,6 +1631,7 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
 
 static napi_value Init(napi_env env, napi_value exports) {
     const napi_property_descriptor props[] = {
+        { "abiVersion", NULL, js_abi_version, NULL, NULL, NULL, napi_default, NULL },
         { "capabilities", NULL, js_capabilities, NULL, NULL, NULL, napi_default, NULL },
         { "hardwareProfile", NULL, js_hardware_profile, NULL, NULL, NULL, napi_default, NULL },
         { "recommendModel", NULL, js_recommend_model, NULL, NULL, NULL, napi_default, NULL },
@@ -1541,6 +1650,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "denoiserCreate", NULL, js_denoiser_create, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserProcessPcm", NULL, js_denoiser_process_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserDenoiseOffline", NULL, js_denoiser_denoise_offline, NULL, NULL, NULL, napi_default, NULL },
+        { "resamplerReset", NULL, js_resampler_reset, NULL, NULL, NULL, napi_default, NULL },
+        { "audioProcReset", NULL, js_audio_proc_reset, NULL, NULL, NULL, napi_default, NULL },
+        { "audioProcSetStreamDelayMs", NULL, js_audio_proc_set_delay, NULL, NULL, NULL, napi_default, NULL },
+        { "denoiserReset", NULL, js_denoiser_reset, NULL, NULL, NULL, napi_default, NULL },
+        { "vadReset", NULL, js_vad_reset, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserFree", NULL, js_denoiser_free, NULL, NULL, NULL, napi_default, NULL },
         { "vadCreate", NULL, js_vad_create, NULL, NULL, NULL, napi_default, NULL },
         { "vadDetect", NULL, js_vad_detect, NULL, NULL, NULL, napi_default, NULL },
@@ -1552,10 +1666,11 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "sttTranscribePcm", NULL, js_stt_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "sttTranscribeFile", NULL, js_stt_transcribe_file, NULL, NULL, NULL, napi_default, NULL },
         { "sttFree", NULL, js_stt_free, NULL, NULL, NULL, napi_default, NULL },
-        { "balbalCreate", NULL, js_balbal_create, NULL, NULL, NULL, napi_default, NULL },
-        { "balbalActiveBackend", NULL, js_balbal_active_backend, NULL, NULL, NULL, napi_default, NULL },
-        { "balbalTranscribePcm", NULL, js_balbal_transcribe_pcm, NULL, NULL, NULL, napi_default, NULL },
-        { "balbalFree", NULL, js_balbal_free, NULL, NULL, NULL, napi_default, NULL },
+        { "sttStreamCreate", NULL, js_stt_stream_create, NULL, NULL, NULL, napi_default, NULL },
+        { "sttStreamPush", NULL, js_stt_stream_push, NULL, NULL, NULL, napi_default, NULL },
+        { "sttStreamFlush", NULL, js_stt_stream_flush, NULL, NULL, NULL, napi_default, NULL },
+        { "sttStreamReset", NULL, js_stt_stream_reset, NULL, NULL, NULL, napi_default, NULL },
+        { "sttStreamFree", NULL, js_stt_stream_free, NULL, NULL, NULL, napi_default, NULL },
         { "ttsCreate", NULL, js_tts_create, NULL, NULL, NULL, napi_default, NULL },
         { "ttsActiveBackend", NULL, js_tts_active_backend, NULL, NULL, NULL, napi_default, NULL },
         { "ttsSetOptions", NULL, js_tts_set_options, NULL, NULL, NULL, napi_default, NULL },

@@ -111,6 +111,21 @@ def main() -> None:
     except (avf.AssistVoxFlowError, ValueError, FileNotFoundError):
         pass
 
+    balbal_model = ROOT / "data" / "models" / "balbal-v2-manas-q8_0.gguf"
+    if balbal_model.is_file():
+        with avf.STT(balbal_model, backend="cpu", language="tr") as stt:
+            with stt.stream(mode="local_agreement", step_ms=100) as stream:
+                assert stream.push_pcm([0.0] * 4800) == avf.PartialTranscript("", "", False)
+                assert stream.flush().language == "tr"
+                stream.reset()
+                stt.close()
+                try:
+                    stream.flush()
+                except RuntimeError as error:
+                    assert "closed" in str(error)
+                else:
+                    raise AssertionError("A stream accepted a closed model")
+
     print("Python 3.10+ C99 bindings + ModelRegistry tests PASSED.")
 
 

@@ -2,6 +2,7 @@
 build/
 build-cpu/
 build-debug/
+build-package/
 compile_commands.json
 out/
 dist/
@@ -42,4 +43,3 @@ hf_release/
 models/*.bin
 models/*.gguf
 models/*.safetensors
-!third_party/whisper.cpp/models/for-tests-silero-v6.2.0-ggml.bin

@@ -1,57 +1,42 @@
 # Changelog
 
-All notable changes to AssistVoxFlow (`assistvoxflow.cpp`) are documented in this file.
-
-The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
 ### Added
 
-- Initialize repository structure with `GPL-3.0-only` license, third-party `NOTICE` attributions, `manifests/licenses/`, `manifests/upstream.lock.json`, shared `manifests/models.catalog.json`, and GitHub Actions CI (`.github/workflows/ci.yml`).
-- Add single-engine `QVAC GGML v0.27.0` inference foundation (`Vulkan` + `NoBLAS` CPU default, `GGML_LLAMAFILE=ON`).
-- Add modular C99 ABI (`include/assistvoxflow/types.h`, `include/assistvoxflow/assistvoxflow.h`) with `avf_` prefix, capability discovery (`avf_get_capabilities`), and hardware auto-selection policy (`NPU > GPU > iGPU > CPU` with zero silent CPU fallback).
-- Add modular CMake build system (`CMakeLists.txt`) with `AVF_ENABLE_*` feature toggles and `GNUInstallDirs` install targets.
-- Integrate pruned `whisper.cpp v1.9.4` (preserving QVAC mobile/GPU patches) for `avf_stt_t` (Whisper STT + file transcription + beam/temperature/prompt tuning) and `avf_vad_t` (Silero VAD).
-- Integrate pruned `qvac-speech` Supertonic 3 engine (`avf_tts_t` with `stream_chunk_tokens=80`, `stream_first_chunk_tokens=45`, `stream_min_chunk_tokens=30`, `stream_chunk_tolerance_pct=20` adaptive text chunking, `prewarm`, and `NoBLAS` CPU auto-policy, excluding LavaSR).
-- Upgrade Engineering Workbench (`tools/workbench/`) with TTS Just-in-Time backpressure pacing (`just_in_time` vs `burst`), instant stream cancellation (`cmd: stop`), live chunk timeline telemetry, loaded model `size_mb` status, and non-blocking async PCM worker queue in `/ws/duplex`.
-- Add Workbench **Resources** tab and `/api/system/usage` + `/api/models/reload` endpoints: live process RSS/CPU/threads, system RAM/CPU/load, NVIDIA GPU VRAM/util/temp/power, and per-model RAM/VRAM load deltas, threads, uptime, ops and 10 s duty with one-click Reload/Unload.
-- Port minimal `audio.cpp` GTCRN neural denoiser closure (`third_party/gtcrn` + `avf_gtcrn_shim.cpp`) onto `QVAC GGML v0.27.0` with stateful STFT (`avf_denoiser_process_stft_frame`), streaming 16 kHz PCM (`avf_denoiser_process_pcm`), and offline denoising (`avf_denoiser_denoise_offline`).
-- Add native `balbal-v2` / `balbal-v2-manas` GGML + Vulkan/CPU STT engine (`src/models/avf_balbal.cpp`, `avf_balbal_*` C99 API, Python `avf.BalbalSTT`, `tools/models/convert-balbal-to-gguf.py`) as an independent STT interface alongside Whisper, and add `tests/balbal_stt_test.cpp`.
-- Add CTest suites (`backend_smoke_test.cpp`, `c_api_test.cpp`, `gtcrn_denoiser_test.cpp`, `audio_io_test.cpp`, `webrtc_ap_test.cpp`, `session_test.cpp`).
-- Add `tools/check_updates.py`, `tools/sync_upstream.py`, and `tools/validation_run_all.sh` for manifest-driven upstream update checking, staged syncing, and full C/C++/Python/Node.js regression validation.
-- Add shared `data/models/` downloader (`tools/models/download.py` + `convert-supertonic2-to-gguf.py`), real-model Python/Node.js/CLI E2E benchmark suite (`tools/run_e2e.py`, `tools/run_e2e.mjs`, `tools/run_cli_e2e.sh`), `VoiceSession.on_partial_transcript` / `on_utterance` Python callbacks, `avf_stt_stream` immediate audio-window trimming fix, and archived hardware benchmark reports under `benchmarks/reports/`.
-- Add configurable barge-in strategies (`AVF_BARGE_IN_IMMEDIATE`, `AVF_BARGE_IN_SUSTAINED`, `AVF_BARGE_IN_HIGH_THRESHOLD`, `AVF_BARGE_IN_STT_CONFIRMED`) across the C99/C++ session runtime and Python bindings, and add the dark engineering Workbench UI (`tools/workbench/server.py` + `tools/workbench/web/` + `make workbench`).
-- Add zero-dependency `mini_json` (`src/core/mini_json.hpp`) with unit tests (`tests/mini_json_test.cpp`) replacing `nlohmann/json`.
-- Add dedicated model CTest suites (`tests/whisper_stt_test.cpp`, `tests/supertonic_tts_test.cpp`) and shared test fixtures under `tests/fixtures/`.
-- Add Workbench server worker host abstraction (`tools/workbench/server/src/workerHost.ts`) and expose full STT streaming/model controls (Balbal ITN, temperature, blank bias, AlignAtt tail, adaptive refinement) in Workbench.
+- Established the GPL-3.0-only repository, third-party attribution and license inventory, pinned upstream sources, model catalog, build presets, and continuous integration.
+- Added a C99 ABI with capability and device discovery, hardware profiles, model recommendation, and deterministic handle cleanup. Added C++17 RAII wrappers, the native CLI, and typed Python and ESM Node.js SDKs.
+- Integrated GGML-based Whisper, bilingual Balbal v2 and v2 Manas, and Supertonic 3. Added model-specific recognition controls, runtime STT/TTS updates, incremental PCM recognition with LocalAgreement and Whisper AlignAtt, and streamed synthesis.
+- Added Silero VAD, GTCRN streaming and offline denoising, miniaudio file and device I/O, linear and polyphase Kaiser-sinc resampling, and WebRTC AEC3, AGC2, and high-pass filtering.
+- Added duplex voice sessions with microphone and playback routing, VAD hysteresis, configurable pre-roll and utterance windows, asynchronous recognition, interim and final transcript callbacks, and four barge-in strategies. Added asyncio and Node async-iterator support.
+- Added runtime controls for decoding prompts, timestamps, beam size, language, temperature, Balbal blank bias and number normalization, and Supertonic voice, sampling steps, speed, seed, and adaptive chunk limits.
+- Added the React Workbench with a Node.js worker, persistent settings, model management, live transcription and synthesis, playback pacing, audio effect comparisons, resource telemetry, and benchmark reports.
+- Added shared model downloads with checksum verification, standalone Supertonic and Balbal GGUF converters, and catalog entries for available Whisper, Supertonic, Balbal, Silero, and GTCRN weights.
+- Added local speech and synthesis CLI commands, microphone sessions, device discovery, and VAD and denoising commands for audio files.
+- Added native and SDK tests, real-model Python/Node/CLI end-to-end checks, configurable hardware and latency benchmarks, and upstream audit tools.
+- Added installed CMake package targets, a portable Linux CPU packaging preset, standalone SDK builds with bundled model catalogs, and installed-artifact checks.
 
 ### Changed
 
-- Skip memory probes in device counting and backend selection, retain only the CPU frontend data Balbal inference uses, and reduce filesystem and GPU telemetry queries in Workbench.
-
-- Reorganize `src/models/` into clean per-model modules (`balbal/`, `whisper/`, `supertonic/`, `gtcrn/`), migrating pruned `whisper.cpp` and `gtcrn` sources directly under `src/models/` on the shared `QVAC GGML` engine.
-- Keep Supertonic sentence boundaries, quoted questions, and clause pauses during streaming. Track speech rate from real chunks, smooth level transitions, and limit changes in adaptive chunk sizes.
-- Optimize Balbal mel-filter edge skipping, denoiser streaming FFT buffer reuse, Workbench WAV chunk encoding, and browser capture resampler phase continuity.
-- Trim only digital silence around Balbal utterances, transfer token IDs between refiner stages, and use a bounded CTC search for uncertain English final results.
+- Unified Whisper and Balbal behind the same STT interface and organized the native model code by engine. Kept configuration defaults available independently of compiled model support.
+- Added typed standalone streams in Python and Node, named backend and mode options, and engine-specific runtime settings. Matched Node's TypeScript subpath declarations to its exports. Exposed SDK controls for reset and stream delay.
+- Improved Balbal with FFT-based mel extraction, cached embeddings, memory-mapped PKM values, parallel bounded selection, compact refiner transfers, bounded CTC search for uncertain English results, and configurable idle memory release.
+- Improved Supertonic loading with memory mapping, parallel conversion and Vulkan uploads, smaller retained CPU weight formats, and lightweight GPU warm-up. Limited streamed audio buffering, kept punctuation and quoted phrases together, and smoothed gain and speaking-rate transitions across chunks.
+- Reduced audio and session buffer copies, reused denoiser FFT state and GTCRN processing buffers, preserved resampler phase, and aligned the AEC3 reference with playback.
+- Deferred unnecessary hardware probes, consolidated Workbench file and telemetry queries, and applied model-specific default quantization consistently.
+- Added configuration and timing metadata to benchmark reports, including active backends, first-audio latency, real-time factor, and compatible-input comparisons. The Workbench also exposes audio effect comparisons and model resource snapshots.
+- Updated documentation, package metadata, release validation, and package discovery for SDKs installed outside the repository.
 
 ### Fixed
 
-- Honor explicit model quantization requests in native recommendations and SDK catalog fallbacks.
-- Compare benchmark rows only when their model, backend and input match. Keep Workbench catalog responses consistent when model files disappear during listing.
+- Validate device, model, PCM, and audio file boundaries, preserve JSON numeric precision, and propagate native DSP and inference errors through the CLI and SDKs.
+- Preserve live recognition window and audio queue boundaries, language results, listener restarts, and VAD thresholds. Prevent unfinished Balbal words from being committed early and preserve ambiguous Turkish number phrases.
+- Honor explicit model quantization and locale choices, validate model downloads before caching, and keep native symbols loadable in reduced-feature builds.
+- Fix TTS stop/restart and cancellation handling, native callback cleanup, long-running graph cache release, and streaming output seams. Remove speculative duration work before the first Supertonic chunk.
+- Keep the Workbench catalog consistent when files are removed during listing. Scope file operations to valid audio and model assets, and keep browser PCM resampling and playback state continuous.
+- Compare benchmark runs only when their inputs, backend, and settings match. Record actual session callback timing and avoid loading references for unused benchmark suites.
+- Reject SDK/native ABI mismatches and prevent out-of-bounds device result iteration when the reported device count changes.
 
-- Return the decoder language in streaming STT results and wait for native TTS cancellation before Python stream cleanup completes.
-- Honor explicit Balbal language requests, preserve ambiguous Turkish number phrases, and keep the unfinished rightmost word provisional during streaming.
-- Preserve numeric precision when writing model and runtime JSON, and scope Workbench file operations to temporary audio files or local model filenames.
-- Synthesize the first Supertonic chunk without predicting future durations and keep the adaptive chunk ceiling on cold and busy devices.
-- Wait for the asynchronous STT worker in end-to-end tests and timestamp the actual session callback in benchmarks.
-- Release Node session error callbacks during explicit close.
-
-- Start `stt_worker` asynchronously in `avf_session_start` (`src/pipeline/session.cpp`) even when `enable_audio_io` is false, preventing synchronous Whisper inference from blocking WebSocket capture frames, freezing VAD at 100%, and stalling live transcription.
-- Disable destructive `-42 dB` `trimChunkTail` override on streaming TTS chunks in Workbench (`tools/workbench/server/src/worker.ts` and `tools/workbench/web/src/App.tsx`) so C++ punctuation pauses are preserved.
-- Preserve resampling and live STT stream boundaries across session resets and benchmark language selection.
-
-### Removed
-
-- Remove `third_party/nlohmann/json.hpp`, `third_party/whisper.cpp/`, and `third_party/gtcrn/` after migrating and pruning required runtime sources into `src/`; update `NOTICE` and `README.md` accordingly.
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/commits/main

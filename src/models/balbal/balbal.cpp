@@ -63,20 +63,6 @@ struct ggml_tensor * rel_shift_ggml(struct ggml_context * ctx, struct ggml_tenso
 
 extern "C" {
 
-avf_balbal_config_t avf_balbal_config_default(void) {
-    avf_balbal_config_t cfg{};
-    cfg.struct_size = sizeof(avf_balbal_config_t);
-    cfg.model_path = nullptr;
-    cfg.backend = AVF_BACKEND_AUTO;
-    cfg.device_index = -1;
-    cfg.threads = 0;
-    cfg.temperature = 1.0f;
-    cfg.blank_bias = 0.0f;
-    cfg.itn = true;
-    cfg.low_memory_idle = false;
-    return cfg;
-}
-
 avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t ** out_balbal) {
     if (!config || !out_balbal || config->struct_size < sizeof(avf_balbal_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_balbal_config_t or out_balbal");

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 
 from ._marshal import DEVICE_TYPE_NAMES
+from ._typing import ModelKind
 from ._native import (
     AvfAudioDeviceInfo,
     AvfCapabilities,
@@ -55,7 +56,7 @@ def hardware_profile() -> HardwareProfile:
     )
 
 
-def recommend_model(kind: str, model: str = "auto", quant: str = "auto") -> ModelSpec:
+def recommend_model(kind: ModelKind, model: str = "auto", quant: str = "auto") -> ModelSpec:
     return DEFAULT_REGISTRY.recommend(kind, model=model, quant=quant)
 
 
@@ -77,7 +78,7 @@ def list_devices() -> list[DeviceInfo]:
             free_memory_bytes=int(arr[i].free_memory_bytes),
             total_memory_bytes=int(arr[i].total_memory_bytes),
         )
-        for i in range(n.value)
+        for i in range(min(n.value, len(arr)))
     ]
 
 
@@ -97,5 +98,5 @@ def list_audio_devices(capture: bool = True) -> list[AudioDeviceInfo]:
             is_default=bool(arr[i].is_default),
             name=arr[i].name.decode("utf-8", errors="replace"),
         )
-        for i in range(n.value)
+        for i in range(min(n.value, len(arr)))
     ]

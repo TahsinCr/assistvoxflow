@@ -1,174 +1,96 @@
-[![CI][ci-shield]][ci-url]
-[![C99 / C++17][cpp-shield]][repository]
-[![Python 3.10+][python-shield]][python-url]
-[![Node.js 18+][node-shield]][node-url]
-[![GPL-3.0-only][license-shield]][license]
+# AssistVoxFlow
 
-# AssistVoxFlow (`assistvoxflow.cpp`)
+[![CI](https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml/badge.svg)](https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml)
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](https://github.com/TahsinCr/assistvoxflow/blob/main/LICENSE)
 
-> **Offline. Lightweight. Real-Time. Hardware-Accelerated.**
+AssistVoxFlow is a native runtime for local speech recognition, speech synthesis, and real-time audio processing. It provides a C99 API, a C++17 RAII wrapper, typed Python and Node.js SDKs, a CLI, and a browser Workbench. Inference runs locally once model files are available.
 
-[Changelog][changelog] · [Notice & Attribution][notice] · [GPL-3.0 License][license]
+| Use case | Components |
+| --- | --- |
+| Speech recognition | Whisper and bilingual Turkish/English Balbal. Batch and incremental decoding. |
+| Speech synthesis | Supertonic 3. Batch and incremental PCM output with adaptive text chunking. |
+| Audio processing | Silero VAD, GTCRN noise reduction, WebRTC AEC3/AGC2, high-pass filtering, and resampling. |
+| Live sessions | Full-duplex capture and playback, configurable barge-in, and speech events. |
 
-AssistVoxFlow is a lightweight, cross-platform, hardware-accelerated native C/C++ framework for building real-time, offline conversational AI assistants. It unifies Speech-to-Text, Text-to-Speech, Voice Activity Detection, Neural Noise Suppression, Acoustic Echo Cancellation, Automatic Gain Control, and Full-Duplex Audio I/O on top of **one single GGML engine** (`QVAC GGML v0.27.0`).
+[API guide](https://github.com/TahsinCr/assistvoxflow/blob/main/docs/API.md) · [Build and release guide](https://github.com/TahsinCr/assistvoxflow/blob/main/docs/BUILDING.md) · [Changelog](https://github.com/TahsinCr/assistvoxflow/blob/main/CHANGELOG.md) · [Benchmarks](https://github.com/TahsinCr/assistvoxflow/blob/main/benchmarks/README.md)
 
----
+## Build and run locally
 
-## Core Architecture
+Install a C/C++ toolchain, CMake 3.20 or newer, and the dependencies listed for your platform in the build guide. The CPU preset builds the shared runtime and the CLI. The Node.js addon also requires N-API headers.
 
-| Layer | Component | Source |
-|---|---|---|
-| **Neural Inference** | Single `QVAC GGML v0.27.0` (`Vulkan` + `NoBLAS` CPU) | `third_party/qvac-ggml` |
-| **Speech-to-Text (Whisper)** | Whisper (`v1.9.4` + QVAC mobile/GPU patches, pure GGML) | `src/models/whisper`, `src/models/stt.cpp` |
-| **Speech-to-Text (Balbal)** | Balbal-v2 / Balbal-v2-manas (Conformer-CTC + 3-pass Loop Refiner + PKM) | `src/models/balbal.cpp` |
-| **Streaming STT** | `Adaptive AlignAtt` (GPU/NPU) & `LocalAgreement-2` (iGPU/CPU) | `src/models/stt_stream.cpp` |
-| **Text-to-Speech** | Supertonic 3 (`stream_chunk_tokens=300` adaptive chunking) | `src/models/supertonic*.cpp` |
-| **Voice Activity Detection** | Silero VAD (`whisper_vad_*` GGML) | `src/models/whisper`, `src/models/vad.cpp` |
-| **Neural Denoiser** | GTCRN (`512-FFT / 256-hop` streaming + `OFF/VAD_ONLY/STT_ONLY/FULL`) | `src/models/gtcrn` |
-| **Acoustic Echo & Gain** | WebRTC `AEC3` + `AGC2` + High-Pass Filter (`v2.1`) | `third_party/webrtc-ap` |
-| **Audio Engine** | Miniaudio (`v0.11.24`, lock-free SPSC ring buffer, resampler, WAV/FLAC/MP3) | `third_party/miniaudio` |
-| **Public APIs** | C99 ABI (`avf_*`), C++17 RAII (`assistvoxflow.hpp`), Native CLI, Python 3.10+, Node.js / TS (`N-API`) | `include/`, `src/cli/`, `bindings/` |
-
-**Hardware Auto-Policy:** `NPU > Discrete GPU > iGPU > CPU` with **zero silent CPU fallback** when an accelerator is explicitly requested.
-
----
-
-## Build (C/C++ & Native CLI)
-
-```bash
-cmake -B build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DAVF_BUILD_SHARED=ON \
-  -DAVF_ENABLE_CLI=ON \
-  -DAVF_ENABLE_NODE_BINDING=ON
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
+```sh
+cmake --preset release-cpu
+cmake --build --preset release-cpu --parallel
+ctest --preset release-cpu
+./build-cpu/assistvoxflow info
 ```
 
-### Modular CMake Flags
+Download a set of models for local testing, or supply paths to your own supported model files.
 
-Every engine can be toggled independently (e.g. an STT-only offline build with zero audio/TTS/WebRTC overhead):
-
-- `AVF_ENABLE_STT` (`ON`)
-- `AVF_ENABLE_TTS` (`ON`)
-- `AVF_ENABLE_VAD` (`ON`)
-- `AVF_ENABLE_GTCRN` (`ON`)
-- `AVF_ENABLE_AEC3` (`ON`)
-- `AVF_ENABLE_AGC2` (`ON`)
-- `AVF_ENABLE_AUDIO_IO` (`ON`)
-- `AVF_ENABLE_VULKAN` (`ON`) / `AVF_ENABLE_CUDA` (`OFF`)
-- `AVF_ENABLE_CLI` (`ON`) / `AVF_ENABLE_NODE_BINDING` (`ON`) / `AVF_BUILD_SHARED` (`OFF`)
-
----
-
-## Quick Start
-
-### 1. Native CLI
-
-```bash
-./build/assistvoxflow info
-./build/assistvoxflow stt -m ggml-large-v3-turbo-q5_0.bin -i speech.wav --lang tr
-./build/assistvoxflow tts -m supertonic-3-f16.gguf -t "Merhaba!" -o out.wav --play
-./build/assistvoxflow live --stt ggml-base.bin --vad ggml-silero-v6.2.0.bin
+```sh
+python tools/models/download.py --profile quick
+./build-cpu/assistvoxflow stt -m data/models/ggml-small-q5_1.bin -i speech.wav --lang en
 ```
 
-### 2. C99 / C++17
+The model downloader and first-use SDK resolution can access the network. To stay offline, supply local model paths or resolve cached models with downloading disabled. The [model catalog](https://github.com/TahsinCr/assistvoxflow/blob/main/manifests/models.catalog.json) contains available formats, quantizations, checksums, and weight locations. Model weights have their own licenses.
 
-```cpp
-#include <assistvoxflow/assistvoxflow.hpp>
+## Python
 
-int main() {
-    avf::STT stt("ggml-large-v3-turbo-q5_0.bin", "tr");
-    auto res = stt.transcribe_file("speech.wav");
-    return res.text.empty() ? 1 : 0;
-}
-```
+The Python package contains the typed SDK and model catalog. It loads a separate native runtime at the matching ABI version.
 
-### 3. Python 3.10+ (`bindings/python`)
-
-```bash
-pip install -e bindings/python
+```sh
+python -m pip install .
+export ASSISTVOXFLOW_LIB="$PWD/build-cpu/libassistvoxflow.so"
 ```
 
 ```python
-import assistvoxflow as avf
+from assistvoxflow import STT, BalbalOptions
 
-with avf.VoiceSession(stt_model="auto", tts_model="auto", stt_stream_mode="auto") as session:
-    for turn in session.listen():
-        session.speak(f"Heard: {turn.text}")
-
-# Or use the native Balbal GGML + Vulkan/CPU Turkish STT engine via unified STT:
-with avf.STT("data/models/balbal-v2-manas-q8_0.gguf", language="tr", backend="auto") as balbal:
-    print(balbal.transcribe("speech.wav").text)
+with STT("data/models/balbal-v2-manas-q8_0.gguf", language="tr", balbal=BalbalOptions()) as stt:
+    print(stt.transcribe("speech.wav").text)
 ```
 
-### 4. Node.js 18+ / TypeScript (`bindings/node`)
+## Node.js and TypeScript
 
-```js
-import { VoiceSession, capabilities } from './bindings/node/src/index.mjs';
+Build the N-API addon with the runtime, then install the SDK package. It exposes ESM entry points with TypeScript declarations.
 
-console.log(capabilities());
-const session = await VoiceSession.create({
-  sttModel: 'auto',
-  ttsModel: 'auto',
-  sttStreamMode: 'auto',
-  onUtterance: (res) => console.log(res.text),
-});
-session.start();
+```sh
+cmake --preset release-cpu -DAVF_ENABLE_NODE_BINDING=ON
+cmake --build --preset release-cpu --parallel
+npm pack
+npm install ./assistvoxflow-0.1.0.tgz
+export ASSISTVOXFLOW_NODE_ADDON="$PWD/build-cpu/bindings/node/assistvoxflow_node.node"
 ```
 
-For finite PCM clips, append `Resampler.flush()` to the output of the last
-`process()` call. The native sinc path retains up to 16 input frames of
-lookahead. Continuous capture can keep feeding blocks without flushing.
+```ts
+import { STT } from 'assistvoxflow/stt';
 
-Live STT queues up to 30 seconds of PCM across pending partial and final work
-(about 1.83 MiB of mono float32 payload, plus allocation overhead and in-flight
-work). Under load it skips interim work first and decodes the retained utterance
-when it ends. If a final utterance cannot fit, the session reports an error
-through `session.on_error(callback)` in Python or `onError` in Node.
+const stt = await STT.create({ model: 'data/models/balbal-v2-manas-q8_0.gguf', language: 'en' });
+try {
+  console.log(stt.transcribe('speech.wav').text);
+} finally {
+  stt.close();
+}
+```
 
-Balbal sessions can opt into `adaptive_final_refinement=True` in Python or
-`adaptiveFinalRefinement: true` in Node. This can skip the last refinement
-pass when two passes agree and the emitted tokens have high score margins.
-The default runs all configured final passes.
+## C and C++
 
----
+For C, include `<assistvoxflow/assistvoxflow.h>`. For C++, include `<assistvoxflow/assistvoxflow.hpp>` and link the installed CMake target `avf::assistvoxflow`.
 
-## Pre-converted GGUF Models (Hugging Face Hub)
+```cpp
+#include <assistvoxflow/assistvoxflow.hpp>
+#include <iostream>
 
-Ready-to-run GGUF weights (`f32`, `f16`, `q8_0`) for AssistVoxFlow are hosted on Hugging Face Hub and referenced directly in [`manifests/models.catalog.json`](manifests/models.catalog.json):
+int main() {
+    avf::STT stt("data/models/balbal-v2-manas-q8_0.gguf", "tr");
+    std::cout << stt.transcribe_file("speech.wav").text << '\n';
+}
+```
 
-| Model | Task | Variants | Hugging Face Repository |
-|---|---|---|---|
-| **Supertonic 3** | Multilingual TTS (31 languages) | `f32`, `f16`, `q8_0` | [TahsinCr/supertonic-3-gguf](https://huggingface.co/TahsinCr/supertonic-3-gguf) |
-| **Balbal v2 & v2-manas** | Turkish & English STT (Conformer-CTC) | `f32`, `f16`, `q8_0` | [TahsinCr/balbal-gguf](https://huggingface.co/TahsinCr/balbal-gguf) |
+## Workbench
 
----
+`make workbench` starts the local browser interface for model management, live STT/TTS, audio processing, resource telemetry, and benchmarks. It requires the native Node addon and the Workbench server and web dependencies. The build guide covers setup and local verification.
 
-## Project Layout
+## License
 
-- `include/assistvoxflow/` — C99 ABI (`assistvoxflow.h`, `types.h`) and C++17 RAII wrapper (`assistvoxflow.hpp`)
-- `src/` — Core runtime (`models/`, `audio/`, `pipeline/`, `cli/`)
-- `bindings/` — Python 3.10+ (`ctypes`) and Node.js 18+ (`N-API` + TypeScript) bindings
-- `tests/` — CTest suite (`backend_smoke_test.cpp`, `c_api_test.cpp`, `session_test.cpp`, `balbal_stt_test.cpp`, `gtcrn_denoiser_test.cpp`, `audio_io_test.cpp`, `webrtc_ap_test.cpp`)
-- `tools/` — E2E/validation scripts (`run_e2e.py`, `run_e2e.mjs`, `run_cli_e2e.sh`, `validation_run_all.sh`), `models/` converters/downloader, and `workbench/` UI
-- `manifests/` — Model catalog (`models.catalog.json`), upstream lockfile, and third-party licenses
-
----
-
-## License & Attribution
-
-AssistVoxFlow is licensed under **GPL-3.0-only** (compatible with all bundled permissive upstream components: MIT, Apache-2.0, BSD-3-Clause, and Public Domain / MIT-0). See [LICENSE][license], [NOTICE][notice], [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [manifests/licenses/](manifests/licenses/).
-
-[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&event=push&label=CI&style=for-the-badge&logo=github&logoColor=white
-[cpp-shield]: https://img.shields.io/badge/C99%20%2F%20C%2B%2B17-Native-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
-[python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
-[node-shield]: https://img.shields.io/badge/Node.js-18%2B%20N--API-339933.svg?style=for-the-badge&logo=nodedotjs&logoColor=white
-[license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge
-[ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml
-[python-url]: https://www.python.org/downloads/
-[node-url]: https://nodejs.org/
-[repository]: https://github.com/TahsinCr/assistvoxflow
-[changelog]: CHANGELOG.md
-[license]: LICENSE
-[notice]: NOTICE
+AssistVoxFlow is [GPL-3.0-only](https://github.com/TahsinCr/assistvoxflow/blob/main/LICENSE). See [NOTICE](https://github.com/TahsinCr/assistvoxflow/blob/main/NOTICE) and [third-party licenses](https://github.com/TahsinCr/assistvoxflow/tree/main/manifests/licenses) for component attribution. See [Contributing](https://github.com/TahsinCr/assistvoxflow/blob/main/CONTRIBUTING.md) and [Security](https://github.com/TahsinCr/assistvoxflow/blob/main/SECURITY.md) for project policies.

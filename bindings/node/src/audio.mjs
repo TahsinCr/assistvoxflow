@@ -30,6 +30,10 @@ export class Resampler extends NativeHandle {
   flush() {
     return native.resamplerFlush(this._h);
   }
+
+  reset() {
+    native.resamplerReset(this._h);
+  }
 }
 
 export class AudioProcessor extends NativeHandle {
@@ -43,6 +47,14 @@ export class AudioProcessor extends NativeHandle {
 
   processCapture(capture10ms) {
     return native.audioProcProcessCapture(this._h, capture10ms);
+  }
+
+  reset() {
+    native.audioProcReset(this._h);
+  }
+
+  setStreamDelayMs(delayMs) {
+    native.audioProcSetStreamDelayMs(this._h, delayMs);
   }
 }
 
@@ -63,6 +75,10 @@ export class Denoiser extends NativeHandle {
   denoiseOffline(samples16k) {
     return native.denoiserDenoiseOffline(this._h, samples16k);
   }
+
+  reset() {
+    native.denoiserReset(this._h);
+  }
 }
 
 export class VAD extends NativeHandle {
@@ -77,5 +93,9 @@ export class VAD extends NativeHandle {
 
   detect(samples16k) {
     return native.vadDetect(this._h, samples16k);
+  }
+
+  reset() {
+    native.vadReset(this._h);
   }
 }

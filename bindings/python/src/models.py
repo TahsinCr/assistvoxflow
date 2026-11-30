@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
+from ._typing import ModelKind
 from ._native import AvfModelSpec, get_lib
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelSpec:
-    kind: str  # "stt", "tts", "vad", "denoiser"
+    kind: ModelKind  # "stt", "tts", "vad", "denoiser"
     name: str
     quant: str
     filename: str
@@ -22,6 +23,7 @@ class ModelSpec:
     min_vram_mb: int = 0
     min_ram_mb: int = 512
     sha256: str | None = None
+    download_size_mb: float | None = None
 
 
 def _load_default_catalog() -> tuple[ModelSpec, ...]:
@@ -50,6 +52,7 @@ def _load_default_catalog() -> tuple[ModelSpec, ...]:
             min_vram_mb=int(item.get("min_vram_mb", 0)),
             min_ram_mb=int(item.get("min_ram_mb", 512)),
             sha256=item.get("sha256"),
+            download_size_mb=item.get("download_size_mb"),
         )
         for item in payload["models"]
     )
@@ -69,18 +72,21 @@ class ModelRegistry:
             default_dir = Path.cwd() / "data" / "models"
         else:
             default_dir = Path.home() / ".cache" / "assistvoxflow"
-        self.cache_dir = Path(cache_dir) if cache_dir is not None else default_dir
+        self.cache_dir: Path = Path(cache_dir) if cache_dir is not None else default_dir
         self._catalog: list[ModelSpec] = list(DEFAULT_CATALOG)
 
     def register(self, spec: ModelSpec) -> None:
+        """Add a model variant to this registry."""
         self._catalog.append(spec)
 
-    def list_models(self, kind: str | None = None) -> list[ModelSpec]:
+    def list_models(self, kind: ModelKind | None = None) -> list[ModelSpec]:
+        """Return a snapshot of the available model variants."""
         if kind is None:
             return list(self._catalog)
         return [m for m in self._catalog if m.kind == kind]
 
-    def recommend(self, kind: str, model: str = "auto", quant: str = "auto") -> ModelSpec:
+    def recommend(self, kind: ModelKind, model: str = "auto", quant: str = "auto") -> ModelSpec:
+        """Select a catalog variant using the requested model, quantization, and hardware."""
         candidates = [m for m in self._catalog if m.kind == kind]
         if not candidates:
             raise ValueError(f"Unknown model kind: {kind}")
@@ -125,7 +131,7 @@ class ModelRegistry:
 
     def resolve(
         self,
-        kind: str,
+        kind: ModelKind,
         model_or_path: str | Path = "auto",
         quant: str = "auto",
         download: bool = True,

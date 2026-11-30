@@ -90,14 +90,6 @@ struct avf_denoiser {
 
 extern "C" {
 
-avf_denoiser_config_t avf_denoiser_config_default(void) {
-    avf_denoiser_config_t cfg{};
-    cfg.struct_size = sizeof(avf_denoiser_config_t);
-    cfg.model_path = nullptr;
-    cfg.threads = 1;
-    return cfg;
-}
-
 avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoiser_t ** out_denoiser) {
     if (!config || !out_denoiser || config->struct_size < sizeof(avf_denoiser_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_denoiser_config_t or out_denoiser");

@@ -6,7 +6,7 @@ import asyncio
 import ctypes
 import queue
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 from ._marshal import (
@@ -16,8 +16,10 @@ from ._marshal import (
     NativeHandle,
     c_str,
     parse_backend,
+    parse_choice,
     to_c_float_array,
 )
+from ._typing import BackendMode, BargeInStrategy, DenoiseMode, PcmInput, SttStreamMode
 from ._native import (
     SESSION_ERROR_CB,
     SESSION_PARTIAL_CB,
@@ -28,8 +30,22 @@ from ._native import (
     get_lib,
 )
 from .models import DEFAULT_REGISTRY, ModelRegistry
-from .stt import apply_stt_sub_options
-from .types import BalbalOptions, SttResult, SttSegment, WhisperOptions
+from .stt import _apply_stt_sub_options
+from .types import BalbalOptions, PartialTranscript, SttResult, SttSegment, WhisperOptions
+
+
+def _put_recent(
+    target: queue.Queue[SttResult | None] | asyncio.Queue[SttResult | None],
+    value: SttResult | None,
+) -> None:
+    try:
+        target.put_nowait(value)
+    except (queue.Full, asyncio.QueueFull):
+        try:
+            target.get_nowait()
+        except (queue.Empty, asyncio.QueueEmpty):
+            pass
+        target.put_nowait(value)
 
 
 class VoiceSession(NativeHandle):
@@ -44,9 +60,9 @@ class VoiceSession(NativeHandle):
         vad_model: str | Path | None = "auto",
         denoiser_model: str | Path | None = None,
         language: str = "auto",
-        backend: str | int = "auto",
-        stt_backend: str | int | None = None,
-        tts_backend: str | int | None = None,
+        backend: BackendMode = "auto",
+        stt_backend: BackendMode | None = None,
+        tts_backend: BackendMode | None = None,
         device_index: int = -1,
         stt_device_index: int | None = None,
         tts_device_index: int | None = None,
@@ -55,24 +71,23 @@ class VoiceSession(NativeHandle):
         whisper: WhisperOptions | None = None,
         balbal: BalbalOptions | None = None,
         vad_threshold: float = 0.5,
-        stt_stream_mode: str = "none",
+        stt_stream_mode: SttStreamMode = "none",
         step_ms: int = 0,
         max_window_ms: int = 15000,
         align_att_tail_frames: int = 20,
         adaptive_final_refinement: bool = False,
-        denoise_mode: str = "off",
+        denoise_mode: DenoiseMode = "off",
         high_pass_filter: bool | None = None,
         aec3: bool = True,
         agc2: bool = True,
         audio_io: bool = True,
         barge_in: bool = True,
-        barge_in_strategy: str = "immediate",
+        barge_in_strategy: BargeInStrategy = "immediate",
         barge_in_min_speech_ms: int = 180,
         barge_in_vad_threshold: float = 0.75,
         end_silence_ms: int = 450,
         pre_roll_ms: int = 200,
         max_utterance_ms: int = 15000,
-        configure: Callable[[object], None] | None = None,
         registry: ModelRegistry = DEFAULT_REGISTRY,
     ) -> None:
         lib = get_lib()
@@ -87,7 +102,7 @@ class VoiceSession(NativeHandle):
             cfg.stt.device_index = stt_device_index if stt_device_index is not None else device_index
             cfg.stt.threads = stt_threads
             cfg.stt.temperature = stt_temperature
-            apply_stt_sub_options(cfg.stt, whisper, balbal)
+            _apply_stt_sub_options(cfg.stt, whisper, balbal)
             cfg.enable_stt = True
         else:
             cfg.enable_stt = False
@@ -128,26 +143,24 @@ class VoiceSession(NativeHandle):
         cfg.enable_audio_proc = eff_hpf or aec3 or agc2
         cfg.enable_audio_io = audio_io
         cfg.enable_barge_in = barge_in
-        cfg.barge_in_strategy = BARGE_IN_STRATEGY_MAP.get(barge_in_strategy.lower(), 0)
+        cfg.barge_in_strategy = parse_choice(barge_in_strategy, BARGE_IN_STRATEGY_MAP)
         cfg.barge_in_min_speech_ms = barge_in_min_speech_ms
         cfg.barge_in_vad_threshold = barge_in_vad_threshold
-        cfg.stt_stream_mode = STT_STREAM_MODE_MAP.get(stt_stream_mode.lower(), 0)
+        cfg.stt_stream_mode = parse_choice(stt_stream_mode, STT_STREAM_MODE_MAP)
         cfg.stt_stream.step_ms = step_ms
         cfg.stt_stream.max_window_ms = max_window_ms
         cfg.stt_stream.align_att_tail_frames = align_att_tail_frames
         cfg.stt_stream.adaptive_final_refinement = adaptive_final_refinement
-        cfg.denoise_mode = DENOISE_MODE_MAP.get(denoise_mode.lower(), 0)
+        cfg.denoise_mode = parse_choice(denoise_mode, DENOISE_MODE_MAP)
         cfg.end_silence_ms = end_silence_ms
         cfg.pre_roll_ms = pre_roll_ms
         cfg.max_utterance_ms = max_utterance_ms
-        if configure is not None:
-            configure(cfg)
 
-        self._utterances: queue.Queue[SttResult | None] = queue.Queue()
+        self._utterances: queue.Queue[SttResult | None] = queue.Queue(maxsize=64)
         self._async_lock = threading.Lock()
         self._async_queues: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[SttResult | None]]] = []
         self._speech_cb: Callable[[bool], None] | None = None
-        self._partial_cb: Callable[[str, bool], None] | None = None
+        self._partial_cb: Callable[[PartialTranscript], None] | None = None
         self._utterance_cb: Callable[[SttResult], None] | None = None
         self._vad_cb: Callable[[float, bool], None] | None = None
         self._error_cb: Callable[[int, str], None] | None = None
@@ -169,11 +182,11 @@ class VoiceSession(NativeHandle):
                     language=r.language.decode("utf-8", errors="replace"),
                     segments=segs,
                 )
-                self._utterances.put(res)
+                _put_recent(self._utterances, res)
                 with self._async_lock:
                     for loop, aq in self._async_queues:
                         if not loop.is_closed():
-                            loop.call_soon_threadsafe(aq.put_nowait, res)
+                            loop.call_soon_threadsafe(_put_recent, aq, res)
                 if self._utterance_cb:
                     self._utterance_cb(res)
 
@@ -182,8 +195,7 @@ class VoiceSession(NativeHandle):
             if self._partial_cb:
                 conf = confirmed_ptr.decode("utf-8", errors="replace") if confirmed_ptr else ""
                 part = partial_ptr.decode("utf-8", errors="replace") if partial_ptr else ""
-                joined = f"{conf} {part}".strip() if (conf and part) else (conf or part)
-                self._partial_cb(joined, bool(is_final))
+                self._partial_cb(PartialTranscript(conf, part, bool(is_final)))
 
         @SESSION_SPEECH_CB
         def _on_speech(speaking, _ud):
@@ -223,7 +235,7 @@ class VoiceSession(NativeHandle):
     def on_speech_state(self, callback: Callable[[bool], None] | None) -> None:
         self._speech_cb = callback
 
-    def on_partial_transcript(self, callback: Callable[[str, bool], None] | None) -> None:
+    def on_partial_transcript(self, callback: Callable[[PartialTranscript], None] | None) -> None:
         self._partial_cb = callback
 
     def on_utterance(self, callback: Callable[[SttResult], None] | None) -> None:
@@ -242,12 +254,12 @@ class VoiceSession(NativeHandle):
         if not self.closed:
             check(self._lib.avf_session_stop(self._handle))
             finished = self._utterances
-            self._utterances = queue.Queue()
-            finished.put(None)
+            self._utterances = queue.Queue(maxsize=64)
+            _put_recent(finished, None)
             with self._async_lock:
                 for loop, aq in self._async_queues:
                     if not loop.is_closed():
-                        loop.call_soon_threadsafe(aq.put_nowait, None)
+                        loop.call_soon_threadsafe(_put_recent, aq, None)
 
     @property
     def is_running(self) -> bool:
@@ -259,7 +271,7 @@ class VoiceSession(NativeHandle):
     def interrupt(self) -> None:
         self._lib.avf_session_interrupt(self._handle)
 
-    def push_capture_pcm(self, samples_16k: Sequence[float] | object) -> None:
+    def push_capture_pcm(self, samples_16k: PcmInput) -> None:
         ptr, n, _keep = to_c_float_array(samples_16k)
         check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
 
@@ -295,13 +307,13 @@ class VoiceSession(NativeHandle):
     async def aspeak(self, text: str) -> None:
         await asyncio.to_thread(self.speak, text)
 
-    async def apush_capture_pcm(self, samples_16k: Sequence[float] | object) -> None:
+    async def apush_capture_pcm(self, samples_16k: PcmInput) -> None:
         await asyncio.to_thread(self.push_capture_pcm, samples_16k)
 
     async def alisten(self) -> AsyncIterator[SttResult]:
         """Async generator yielding finalized utterances without blocking the event loop."""
         loop = asyncio.get_running_loop()
-        aq: asyncio.Queue[SttResult | None] = asyncio.Queue()
+        aq: asyncio.Queue[SttResult | None] = asyncio.Queue(maxsize=64)
         sub = (loop, aq)
         with self._async_lock:
             self._async_queues.append(sub)

@@ -1,0 +1,44 @@
+# API guide
+
+## Runtime and ownership
+
+| Surface | Entry point | Lifetime |
+| --- | --- | --- |
+| C99 | `assistvoxflow/assistvoxflow.h` | Create opaque handles with `avf_*_create` and release them with the matching `avf_*_free`. |
+| C++17 | `assistvoxflow/assistvoxflow.hpp` | RAII handles and owning result objects. A `SttStream` retains its STT model. |
+| Python | `assistvoxflow` | Context managers or explicit `close()`. PCM output is a NumPy `float32` array. |
+| Node.js | `assistvoxflow` and typed subpaths | Explicit `close()` or `using` on runtimes that support it. PCM output is a `Float32Array`. |
+
+Use a single thread at a time per inference handle unless an operation is explicitly documented as safe from another thread. C input buffers and strings belong to the caller. Free C PCM and transcript results with `avf_audio_buffer_free` and `avf_stt_result_free`. C streaming callback data is borrowed for the duration of the callback. Check the status before using output values and read `avf_last_error()` on the calling thread for details.
+
+Discover the compiled features, compute devices, and model variants through the runtime API. Status-returning entry points for disabled engines report `AVF_ERR_DISABLED_FEATURE`. CPU and Vulkan are the locally verified execution paths. Accelerator availability depends on the build and device.
+
+## Speech recognition
+
+`STT` selects the engine from the model file. Use `WhisperOptions` and `BalbalOptions` for load-time settings. Change individual settings on a loaded model with `set_options` in Python or `setOptions` in Node. Whisper and Balbal updates live under separate nested option objects.
+
+```python
+from assistvoxflow import STT, BalbalRuntimeOptions
+
+with STT("data/models/balbal-v2-manas-q8_0.gguf", language="tr") as stt:
+    stt.set_options(balbal=BalbalRuntimeOptions(itn=False))
+    with stt.stream(mode="local_agreement") as stream:
+        update = stream.push_pcm([0.0] * 1600)
+        result = stream.flush()
+```
+
+The standalone stream consumes mono 16 kHz PCM. A push returns a partial transcript when an inference step runs. `flush()` returns the final result and resets the utterance. Keep the STT model open until you close the SDK stream. Balbal accepts `tr` and `en` and reports `und` when automatic text-based language inference is inconclusive.
+
+## Synthesis and audio
+
+`TTS` offers batch synthesis, chunk callbacks in C/C++/Node, and a Python chunk iterator. Voice, language, speed, inference steps, and chunk limits can be changed on a loaded model. Keep callback work brief to avoid delaying the next chunk.
+
+Audio buffers contain interleaved float32 PCM with their sample rate and channel count. Low-level C and C++ resampler and audio processor APIs use frame counts, while Python and Node accept interleaved sample arrays. Flush a resampler after its final input block to emit buffered samples. WebRTC audio processing accepts 10 ms blocks.
+
+`VoiceSession` combines optional STT, TTS, VAD, denoising, audio processing, and device I/O. Configure barge-in independently of language and backend selection. Use the asynchronous iterator for turn-based applications, or register callbacks for partial transcripts, speech state, VAD probability, completed utterances, and errors. Session iterators retain up to 64 completed utterances and drop the oldest when full. Use the utterance callback to consume each event directly. Node session synthesis is synchronous and can be run in a worker.
+
+## Models and versions
+
+The model registry resolves local paths, cached model entries, and then configured downloads. Explicit model and quantization requests are checked against the catalog. When provided by the catalog, SHA-256 is verified before a downloaded file enters the cache.
+
+Set `ASSISTVOXFLOW_CACHE` to share a model directory between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.

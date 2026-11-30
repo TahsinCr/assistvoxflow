@@ -1,0 +1,70 @@
+{
+  "name": "assistvoxflow",
+  "version": "0.1.0",
+  "description": "Typed Node.js SDK for the AssistVoxFlow local speech and audio runtime",
+  "type": "module",
+  "main": "./bindings/node/src/index.mjs",
+  "types": "./bindings/node/src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./bindings/node/src/index.d.mts",
+      "import": "./bindings/node/src/index.mjs"
+    },
+    "./runtime": {
+      "types": "./bindings/node/src/runtime.d.mts",
+      "import": "./bindings/node/src/runtime.mjs"
+    },
+    "./models": {
+      "types": "./bindings/node/src/models.d.mts",
+      "import": "./bindings/node/src/models.mjs"
+    },
+    "./audio": {
+      "types": "./bindings/node/src/audio.d.mts",
+      "import": "./bindings/node/src/audio.mjs"
+    },
+    "./stt": {
+      "types": "./bindings/node/src/stt.d.mts",
+      "import": "./bindings/node/src/stt.mjs"
+    },
+    "./tts": {
+      "types": "./bindings/node/src/tts.d.mts",
+      "import": "./bindings/node/src/tts.mjs"
+    },
+    "./session": {
+      "types": "./bindings/node/src/session.d.mts",
+      "import": "./bindings/node/src/session.mjs"
+    }
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "GPL-3.0-only",
+  "files": [
+    "bindings/node/src/*.mjs",
+    "bindings/node/src/*.d.mts",
+    "manifests/models.catalog.json",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md",
+    "COPYRIGHT",
+    "docs/*.md",
+    "benchmarks/README.md",
+    "manifests/licenses/*"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TahsinCr/assistvoxflow.git"
+  },
+  "homepage": "https://github.com/TahsinCr/assistvoxflow",
+  "bugs": {
+    "url": "https://github.com/TahsinCr/assistvoxflow/issues"
+  },
+  "keywords": [
+    "speech-to-text",
+    "text-to-speech",
+    "offline",
+    "voice",
+    "native",
+    "typescript"
+  ]
+}

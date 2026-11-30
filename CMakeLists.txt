@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(assistvoxflow VERSION 0.1.0 LANGUAGES C CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
@@ -23,7 +25,8 @@ option(AVF_ENABLE_VULKAN   "Enable Vulkan GPU backend in QVAC GGML"             
 option(AVF_ENABLE_CUDA     "Enable CUDA GPU backend in QVAC GGML"               OFF)
 option(AVF_BUILD_SHARED    "Build assistvoxflow as a shared library"            OFF)
 option(AVF_ENABLE_CLI      "Build assistvoxflow native CLI binary"              ON)
-option(AVF_ENABLE_NODE_BINDING "Build Node.js N-API native addon"              ON)
+option(AVF_ENABLE_NODE_BINDING "Build Node.js N-API native addon"              OFF)
+option(AVF_NATIVE_CPU "Tune CPU code for the build machine"                    ON)
 option(AVF_ENABLE_TESTS    "Build AssistVoxFlow tests"                          ON)
 
 # ----------------------------------------------------------------------------
@@ -40,7 +43,7 @@ set(GGML_LLAMAFILE      ON  CACHE BOOL "" FORCE)
 if (CMAKE_CROSSCOMPILING)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 else()
-    set(GGML_NATIVE ON  CACHE BOOL "" FORCE)
+    set(GGML_NATIVE ${AVF_NATIVE_CPU} CACHE BOOL "" FORCE)
 endif()
 
 add_subdirectory(third_party/qvac-ggml EXCLUDE_FROM_ALL)
@@ -75,6 +78,8 @@ set(AVF_CORE_SOURCES
     src/core/error.cpp
     src/backend/device_policy.cpp
     src/api/c_api.cpp
+    src/api/model_defaults.cpp
+    src/api/disabled_features.cpp
     src/audio/audio_io.cpp
     src/audio/webrtc_ap.cpp
     src/pipeline/session.cpp
@@ -117,14 +122,24 @@ endif()
 
 if (AVF_BUILD_SHARED)
     add_library(assistvoxflow SHARED ${AVF_CORE_SOURCES})
-    target_compile_definitions(assistvoxflow PRIVATE AVF_BUILD_SHARED)
+    target_compile_definitions(assistvoxflow PRIVATE AVF_BUILD_SHARED INTERFACE AVF_USE_SHARED)
+    set_target_properties(assistvoxflow PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(assistvoxflow PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
 else()
     add_library(assistvoxflow STATIC ${AVF_CORE_SOURCES})
 endif()
 
 target_include_directories(assistvoxflow
     PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
@@ -270,26 +285,92 @@ if (AVF_ENABLE_CLI)
 endif()
 
 if (AVF_ENABLE_NODE_BINDING)
-    add_subdirectory(bindings/node EXCLUDE_FROM_ALL)
+    add_subdirectory(bindings/node)
 endif()
 
 # ----------------------------------------------------------------------------
 # 6. Install Rules
 # ----------------------------------------------------------------------------
-include(GNUInstallDirs)
-install(TARGETS assistvoxflow
+if(APPLE)
+    set(AVF_INSTALL_ORIGIN "@loader_path")
+elseif(UNIX)
+    set(AVF_INSTALL_ORIGIN "$ORIGIN")
+endif()
+if(DEFINED AVF_INSTALL_ORIGIN)
+    set_target_properties(assistvoxflow PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}")
+endif()
+
+set(AVF_EXPORT_ARGS)
+if(AVF_BUILD_SHARED)
+    list(APPEND AVF_EXPORT_ARGS EXPORT AssistVoxFlowTargets)
+endif()
+install(TARGETS assistvoxflow ${AVF_EXPORT_ARGS}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-if (AVF_ENABLE_CLI)
-    install(TARGETS assistvoxflow_cli
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+if(AVF_BUILD_SHARED)
+    include(CMakePackageConfigHelpers)
+    set(AVF_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/AssistVoxFlow")
+    configure_package_config_file(
+        cmake/AssistVoxFlowConfig.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/AssistVoxFlowConfig.cmake"
+        INSTALL_DESTINATION "${AVF_CMAKE_INSTALL_DIR}"
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/AssistVoxFlowConfigVersion.cmake"
+        COMPATIBILITY ExactVersion
+    )
+    install(EXPORT AssistVoxFlowTargets NAMESPACE avf:: DESTINATION "${AVF_CMAKE_INSTALL_DIR}")
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/AssistVoxFlowConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/AssistVoxFlowConfigVersion.cmake"
+        DESTINATION "${AVF_CMAKE_INSTALL_DIR}"
     )
 endif()
-install(DIRECTORY include/assistvoxflow
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+
+# Backend libraries built as shared modules are part of the native installation.
+foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda)
+    if(TARGET ${backend_target})
+        get_target_property(backend_type ${backend_target} TYPE)
+        if(backend_type MATCHES "^(SHARED|MODULE)_LIBRARY$")
+            if(DEFINED AVF_INSTALL_ORIGIN)
+                set_target_properties(${backend_target} PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}")
+            endif()
+            install(TARGETS ${backend_target}
+                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+            )
+        endif()
+    endif()
+endforeach()
+if(AVF_ENABLE_CLI)
+    if(DEFINED AVF_INSTALL_ORIGIN)
+        set_target_properties(assistvoxflow_cli PROPERTIES
+            INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    install(TARGETS assistvoxflow_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+if(TARGET assistvoxflow_node)
+    if(WIN32)
+        set(AVF_NODE_INSTALL_DIR "${CMAKE_INSTALL_BINDIR}")
+    else()
+        set(AVF_NODE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/assistvoxflow")
+        if(DEFINED AVF_INSTALL_ORIGIN)
+            set_target_properties(assistvoxflow_node PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/..")
+        endif()
+    endif()
+    install(TARGETS assistvoxflow_node
+        LIBRARY DESTINATION "${AVF_NODE_INSTALL_DIR}"
+        RUNTIME DESTINATION "${AVF_NODE_INSTALL_DIR}"
+    )
+endif()
+install(DIRECTORY include/assistvoxflow DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+set(AVF_INSTALL_DATA_DIR "${CMAKE_INSTALL_DATADIR}/assistvoxflow")
+install(FILES LICENSE NOTICE COPYRIGHT README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
+    DESTINATION "${AVF_INSTALL_DATA_DIR}"
 )
-install(FILES LICENSE NOTICE
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/assistvoxflow
-)
+install(DIRECTORY docs DESTINATION "${AVF_INSTALL_DATA_DIR}")
+install(FILES benchmarks/README.md DESTINATION "${AVF_INSTALL_DATA_DIR}/benchmarks")
+install(FILES manifests/models.catalog.json DESTINATION "${AVF_INSTALL_DATA_DIR}/manifests")
+install(DIRECTORY manifests/licenses DESTINATION "${AVF_INSTALL_DATA_DIR}/manifests")
