@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "models/stt_internal.hpp"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -9,6 +10,18 @@
 #include <gguf.h>
 #ifdef GGML_USE_VULKAN
 #include <ggml-vulkan.h>
+#endif
+
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -26,6 +39,82 @@
 #include <vector>
 
 namespace {
+
+class MappedFile {
+public:
+    MappedFile() = default;
+    ~MappedFile() { close(); }
+    MappedFile(const MappedFile &) = delete;
+    MappedFile & operator=(const MappedFile &) = delete;
+
+    bool open(const char * path) {
+        close();
+        if (!path || !path[0]) return false;
+#ifdef _WIN32
+        hfile_ = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hfile_ == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER li{};
+        if (!GetFileSizeEx(hfile_, &li) || li.QuadPart <= 0) {
+            close();
+            return false;
+        }
+        size_ = static_cast<size_t>(li.QuadPart);
+        hmap_ = CreateFileMappingA(hfile_, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!hmap_) {
+            close();
+            return false;
+        }
+        data_ = static_cast<const uint8_t *>(MapViewOfFile(hmap_, FILE_MAP_READ, 0, 0, 0));
+        if (!data_) {
+            close();
+            return false;
+        }
+        return true;
+#else
+        fd_ = ::open(path, O_RDONLY);
+        if (fd_ < 0) return false;
+        struct stat st{};
+        if (::fstat(fd_, &st) != 0 || st.st_size <= 0) {
+            close();
+            return false;
+        }
+        size_ = static_cast<size_t>(st.st_size);
+        void * p = ::mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd_, 0);
+        if (p == MAP_FAILED) {
+            close();
+            return false;
+        }
+        data_ = static_cast<const uint8_t *>(p);
+        return true;
+#endif
+    }
+
+    void close() {
+#ifdef _WIN32
+        if (data_) { UnmapViewOfFile(data_); data_ = nullptr; }
+        if (hmap_) { CloseHandle(hmap_); hmap_ = nullptr; }
+        if (hfile_ != INVALID_HANDLE_VALUE) { CloseHandle(hfile_); hfile_ = INVALID_HANDLE_VALUE; }
+#else
+        if (data_) { ::munmap(const_cast<uint8_t *>(data_), size_); data_ = nullptr; }
+        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
+#endif
+        size_ = 0;
+    }
+
+    const uint8_t * data() const { return data_; }
+    size_t size() const { return size_; }
+
+private:
+    const uint8_t * data_ = nullptr;
+    size_t size_ = 0;
+#ifdef _WIN32
+    HANDLE hfile_ = INVALID_HANDLE_VALUE;
+    HANDLE hmap_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
 
 char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
@@ -138,6 +227,12 @@ struct avf_balbal {
     ggml_backend_sched_t sched = nullptr;
 
     std::unordered_map<std::string, struct ggml_tensor *> tensors;
+    MappedFile pkm_mmap;
+    const uint8_t * pkm_values_ptr = nullptr;
+    ggml_type pkm_values_type = GGML_TYPE_F32;
+    int64_t pkm_values_ne0 = 0;
+    int64_t pkm_values_ne1 = 0;
+    size_t pkm_values_row_bytes = 0;
     std::vector<float> basis_host; // [514, 512]
     std::vector<float> fb_host;    // [80, 257]
     std::vector<float> inv_temp_host; // [pkm_heads]
@@ -168,11 +263,12 @@ struct avf_balbal {
 namespace {
 
 bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::backend::ResolvedDevice & dev) {
+    struct ggml_context * meta_ctx = nullptr;
     struct gguf_init_params gparams{};
     gparams.no_alloc = true;
-    gparams.ctx = &b.weight_ctx;
+    gparams.ctx = &meta_ctx;
     b.gguf_ctx = gguf_init_from_file(path, gparams);
-    if (!b.gguf_ctx || !b.weight_ctx) return false;
+    if (!b.gguf_ctx || !meta_ctx) return false;
 
     auto get_u32 = [&](const char * k, int32_t def) -> int32_t {
         const int64_t idx = gguf_find_key(b.gguf_ctx, k);
@@ -225,13 +321,49 @@ bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::ba
         b.active_backend = "CPU (" + std::to_string(b.threads) + "T GGML)";
     }
 
+    const size_t data_off = gguf_get_data_offset(b.gguf_ctx);
+    const int64_t n_tensors = gguf_get_n_tensors(b.gguf_ctx);
+
+    const bool has_mmap = b.pkm_mmap.open(path);
+    const size_t wmem = ggml_tensor_overhead() * static_cast<size_t>(n_tensors + 2);
+    struct ggml_init_params wparams{wmem, nullptr, true};
+    b.weight_ctx = ggml_init(wparams);
+    if (!b.weight_ctx) {
+        ggml_free(meta_ctx);
+        return false;
+    }
+
+    for (int64_t i = 0; i < n_tensors; ++i) {
+        const char * name = gguf_get_tensor_name(b.gguf_ctx, i);
+        struct ggml_tensor * mt = ggml_get_tensor(meta_ctx, name);
+        if (!mt) continue;
+        const size_t nb = ggml_nbytes(mt);
+        const size_t off = data_off + gguf_get_tensor_offset(b.gguf_ctx, i);
+        if (has_mmap &&
+            std::strcmp(name, "ctc_extra.acoustic_memory.values.weight") == 0 &&
+            off + nb <= b.pkm_mmap.size()) {
+            b.pkm_values_ptr = b.pkm_mmap.data() + off;
+            b.pkm_values_type = mt->type;
+            b.pkm_values_ne0 = mt->ne[0];
+            b.pkm_values_ne1 = mt->ne[1];
+            b.pkm_values_row_bytes = ggml_row_size(mt->type, mt->ne[0]);
+            continue;
+        }
+        struct ggml_tensor * dt = ggml_dup_tensor(b.weight_ctx, mt);
+        if (!dt) {
+            ggml_free(meta_ctx);
+            return false;
+        }
+        ggml_set_name(dt, name);
+    }
+    ggml_free(meta_ctx);
+    meta_ctx = nullptr;
+
     b.weight_buf = ggml_backend_alloc_ctx_tensors(b.weight_ctx, b.backend);
     if (!b.weight_buf) return false;
 
     std::ifstream fin(path, std::ios::binary);
     if (!fin) return false;
-    const size_t data_off = gguf_get_data_offset(b.gguf_ctx);
-    const int64_t n_tensors = gguf_get_n_tensors(b.gguf_ctx);
     constexpr size_t kChunkBytes = 8 * 1024 * 1024; // 8 MB streaming upload to avoid ~212 MB RSS spike
     std::vector<uint8_t> tmp_buf;
     for (int64_t i = 0; i < n_tensors; ++i) {
@@ -649,10 +781,11 @@ void avf_balbal_set_runtime_options(
     }
 }
 
-avf_status_t avf_balbal_transcribe(
+avf_status_t avf_balbal_transcribe_ex(
     avf_balbal_t * balbal,
     const float * samples_16k_f32,
     size_t n_samples,
+    int32_t max_refiner_loops,
     avf_stt_result_t * out_result) {
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
@@ -869,10 +1002,19 @@ avf_status_t avf_balbal_transcribe(
     ggml_backend_sched_reset(balbal->sched);
     ggml_free(ctx);
 
-    std::vector<float> state_host = memory_host;
+    const int32_t effective_loops = (max_refiner_loops < 0)
+        ? balbal->hp.refiner_loops
+        : std::min(max_refiner_loops, balbal->hp.refiner_loops);
+
     std::vector<float> probs_host = base_lp_host;
+    std::vector<float> state_host;
+    if (effective_loops > 0) {
+        state_host = memory_host;
+    }
 
     const bool has_pkm = balbal->get("ctc_extra.acoustic_memory.query.weight") != nullptr;
+    const bool use_mmap_pkm = has_pkm && balbal->pkm_values_ptr != nullptr &&
+                              balbal->pkm_values_ne0 == balbal->hp.pkm_value_dim;
     const int32_t kh = balbal->hp.pkm_heads;
     const int32_t kd = balbal->hp.pkm_key_dim;
     const int32_t ks = balbal->hp.pkm_subkeys;
@@ -880,13 +1022,14 @@ avf_status_t avf_balbal_transcribe(
     const int32_t vd = balbal->hp.pkm_value_dim;
 
     // Reusable scratch buffers across all refiner passes
-    std::vector<float> recalled_host(static_cast<size_t>(rw * T_enc));
-    std::vector<float> sl_host(has_pkm ? static_cast<size_t>(ks * T_enc * kh) : 0);
-    std::vector<float> sr_host(has_pkm ? static_cast<size_t>(ks * T_enc * kh) : 0);
-    std::vector<int32_t> pkm_indices_host(has_pkm ? static_cast<size_t>(kk * T_enc * kh) : 0);
-    std::vector<float> pkm_weights_host(has_pkm ? static_cast<size_t>(kk * T_enc * kh) : 0);
+    std::vector<float> recalled_host(effective_loops > 0 ? static_cast<size_t>(rw * T_enc) : 0);
+    std::vector<float> sl_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
+    std::vector<float> sr_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
+    std::vector<int32_t> pkm_indices_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
+    std::vector<float> pkm_weights_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
+    std::vector<float> pkm_mem_host((effective_loops > 0 && use_mmap_pkm) ? static_cast<size_t>(vd * T_enc) : 0);
 
-    for (int32_t pass = 0; pass < balbal->hp.refiner_loops; ++pass) {
+    for (int32_t pass = 0; pass < effective_loops; ++pass) {
 
         // Subgraph A: recalled + PKM query & top-k candidate selection
         {
@@ -960,67 +1103,115 @@ avf_status_t avf_balbal_transcribe(
                 ggml_backend_tensor_get(s_l, sl_host.data(), 0, n_scores * sizeof(float));
                 ggml_backend_tensor_get(s_r, sr_host.data(), 0, n_scores * sizeof(float));
 
-                auto process_head = [&](int32_t h_begin, int32_t h_end) {
+                if (use_mmap_pkm) {
+                    std::fill(pkm_mem_host.begin(), pkm_mem_host.end(), 0.0f);
+                }
+
+                struct HeapNode {
+                    float sum;
+                    int32_t il;
+                    int32_t ir;
+                    bool operator<(const HeapNode & o) const { return sum < o.sum; }
+                };
+                const struct ggml_type_traits * pkm_tt = use_mmap_pkm
+                    ? ggml_get_type_traits(balbal->pkm_values_type)
+                    : nullptr;
+                const int32_t k_lim = std::min(kk, ks);
+
+                auto process_frames = [&](int64_t t_begin, int64_t t_end) {
                     std::vector<std::pair<float, int32_t>> l_top(ks), r_top(ks);
-                    std::vector<std::pair<float, int32_t>> cands(kk * kk);
-                    for (int32_t h = h_begin; h < h_end; ++h) {
-                        const float inv_t = h < static_cast<int32_t>(balbal->inv_temp_host.size())
-                            ? balbal->inv_temp_host[h]
-                            : 10.0f;
-                        for (int64_t t = 0; t < T_enc; ++t) {
+                    std::vector<HeapNode> heap;
+                    heap.reserve(static_cast<size_t>(k_lim * 2));
+                    std::vector<int32_t> top_idx(k_lim);
+                    std::vector<float> top_w(k_lim);
+                    std::vector<float> row_f32(use_mmap_pkm ? static_cast<size_t>(vd) : 0);
+
+                    for (int64_t t = t_begin; t < t_end; ++t) {
+                        float * mem_dst = use_mmap_pkm ? (pkm_mem_host.data() + static_cast<size_t>(t * vd)) : nullptr;
+                        for (int32_t h = 0; h < kh; ++h) {
+                            const float inv_t = h < static_cast<int32_t>(balbal->inv_temp_host.size())
+                                ? balbal->inv_temp_host[h]
+                                : 10.0f;
                             const float * sl_row = sl_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
                             const float * sr_row = sr_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
                             for (int32_t i = 0; i < ks; ++i) {
                                 l_top[i] = {sl_row[i], i};
                                 r_top[i] = {sr_row[i], i};
                             }
-                            std::partial_sort(l_top.begin(), l_top.begin() + kk, l_top.end(),
+                            std::partial_sort(l_top.begin(), l_top.begin() + k_lim, l_top.end(),
                                 [](const auto & a, const auto & b) { return a.first > b.first; });
-                            std::partial_sort(r_top.begin(), r_top.begin() + kk, r_top.end(),
+                            std::partial_sort(r_top.begin(), r_top.begin() + k_lim, r_top.end(),
                                 [](const auto & a, const auto & b) { return a.first > b.first; });
 
-                            for (int32_t il = 0; il < kk; ++il) {
-                                for (int32_t ir = 0; ir < kk; ++ir) {
-                                    cands[il * kk + ir] = {
-                                        l_top[il].first + r_top[ir].first,
-                                        l_top[il].second * ks + r_top[ir].second
-                                    };
+                            heap.clear();
+                            for (int32_t il = 0; il < k_lim; ++il) {
+                                heap.push_back({l_top[il].first + r_top[0].first, il, 0});
+                            }
+                            std::make_heap(heap.begin(), heap.end());
+
+                            float max_s = -std::numeric_limits<float>::infinity();
+                            for (int32_t k = 0; k < k_lim && !heap.empty(); ++k) {
+                                std::pop_heap(heap.begin(), heap.end());
+                                const HeapNode best = heap.back();
+                                heap.pop_back();
+                                top_idx[k] = l_top[best.il].second * ks + r_top[best.ir].second;
+                                const float sc = best.sum * inv_t;
+                                top_w[k] = sc;
+                                if (sc > max_s) max_s = sc;
+                                if (best.ir + 1 < k_lim) {
+                                    heap.push_back({l_top[best.il].first + r_top[best.ir + 1].first, best.il, best.ir + 1});
+                                    std::push_heap(heap.begin(), heap.end());
                                 }
                             }
-                            std::partial_sort(cands.begin(), cands.begin() + kk, cands.end(),
-                                [](const auto & a, const auto & b) { return a.first > b.first; });
 
-                            const size_t base = static_cast<size_t>((t * kh + h) * kk);
-                            float max_s = -std::numeric_limits<float>::infinity();
-                            for (int32_t k = 0; k < kk; ++k) {
-                                pkm_indices_host[base + k] = cands[k].second;
-                                const float sc = cands[k].first * inv_t;
-                                pkm_weights_host[base + k] = sc;
-                                if (sc > max_s) max_s = sc;
-                            }
                             float sum_e = 0.0f;
-                            for (int32_t k = 0; k < kk; ++k) {
-                                pkm_weights_host[base + k] = std::exp(pkm_weights_host[base + k] - max_s);
-                                sum_e += pkm_weights_host[base + k];
+                            for (int32_t k = 0; k < k_lim; ++k) {
+                                top_w[k] = std::exp(top_w[k] - max_s);
+                                sum_e += top_w[k];
                             }
                             const float inv_sum = sum_e > 0.0f ? 1.0f / sum_e : 0.0f;
-                            for (int32_t k = 0; k < kk; ++k) {
-                                pkm_weights_host[base + k] *= inv_sum;
+                            for (int32_t k = 0; k < k_lim; ++k) {
+                                top_w[k] *= inv_sum;
+                            }
+
+                            if (use_mmap_pkm) {
+                                for (int32_t k = 0; k < k_lim; ++k) {
+                                    const int32_t row_id = top_idx[k];
+                                    const float w_k = top_w[k];
+                                    if (row_id < 0 || row_id >= balbal->pkm_values_ne1 || w_k == 0.0f) continue;
+                                    const uint8_t * row_ptr = balbal->pkm_values_ptr +
+                                        static_cast<size_t>(row_id) * balbal->pkm_values_row_bytes;
+                                    if (balbal->pkm_values_type == GGML_TYPE_F32) {
+                                        const float * fptr = reinterpret_cast<const float *>(row_ptr);
+                                        for (int32_t d = 0; d < vd; ++d) mem_dst[d] += w_k * fptr[d];
+                                    } else if (pkm_tt && pkm_tt->to_float) {
+                                        pkm_tt->to_float(row_ptr, row_f32.data(), vd);
+                                        for (int32_t d = 0; d < vd; ++d) mem_dst[d] += w_k * row_f32[d];
+                                    }
+                                }
+                            } else {
+                                const size_t base = static_cast<size_t>((t * kh + h) * kk);
+                                for (int32_t k = 0; k < k_lim; ++k) {
+                                    pkm_indices_host[base + k] = top_idx[k];
+                                    pkm_weights_host[base + k] = top_w[k];
+                                }
                             }
                         }
                     }
                 };
 
-                const int32_t n_workers = (T_enc >= 16 && balbal->threads > 1) ? std::min(balbal->threads, kh) : 1;
+                const int32_t n_workers = (T_enc >= 16 && balbal->threads > 1)
+                    ? std::min<int32_t>(balbal->threads, static_cast<int32_t>(T_enc))
+                    : 1;
                 if (n_workers <= 1) {
-                    process_head(0, kh);
+                    process_frames(0, T_enc);
                 } else {
                     std::vector<std::thread> pool;
                     pool.reserve(n_workers);
                     for (int32_t w = 0; w < n_workers; ++w) {
-                        const int32_t h0 = (w * kh) / n_workers;
-                        const int32_t h1 = ((w + 1) * kh) / n_workers;
-                        if (h0 < h1) pool.emplace_back(process_head, h0, h1);
+                        const int64_t t0 = (static_cast<int64_t>(w) * T_enc) / n_workers;
+                        const int64_t t1 = (static_cast<int64_t>(w + 1) * T_enc) / n_workers;
+                        if (t0 < t1) pool.emplace_back(process_frames, t0, t1);
                     }
                     for (auto & th : pool) th.join();
                 }
@@ -1045,16 +1236,24 @@ avf_status_t avf_balbal_transcribe(
             struct ggml_tensor * dec = rec_in;
             struct ggml_tensor * pkm_idx_in = nullptr;
             struct ggml_tensor * pkm_w_in = nullptr;
+            struct ggml_tensor * pkm_mem_in = nullptr;
             if (has_pkm) {
-                pkm_idx_in = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, static_cast<int64_t>(kk * kh) * T_enc);
-                pkm_w_in = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, kk * kh, 1, T_enc);
-                ggml_set_input(pkm_idx_in);
-                ggml_set_input(pkm_w_in);
+                struct ggml_tensor * pkm_mem = nullptr;
+                if (use_mmap_pkm) {
+                    pkm_mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, vd, T_enc);
+                    ggml_set_input(pkm_mem_in);
+                    pkm_mem = pkm_mem_in;
+                } else {
+                    pkm_idx_in = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, static_cast<int64_t>(kk * kh) * T_enc);
+                    pkm_w_in = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, kk * kh, 1, T_enc);
+                    ggml_set_input(pkm_idx_in);
+                    ggml_set_input(pkm_w_in);
 
-                struct ggml_tensor * fetched = ggml_get_rows(pctx, balbal->get("ctc_extra.acoustic_memory.values.weight"), pkm_idx_in);
-                struct ggml_tensor * fetched_3d = ggml_reshape_3d(pctx, fetched, vd, kk * kh, T_enc);
-                struct ggml_tensor * fetched_t = ggml_cont(pctx, ggml_transpose(pctx, fetched_3d)); // [kk*kh, vd, T_enc]
-                struct ggml_tensor * pkm_mem = ggml_reshape_2d(pctx, ggml_mul_mat(pctx, fetched_t, pkm_w_in), vd, T_enc);
+                    struct ggml_tensor * fetched = ggml_get_rows(pctx, balbal->get("ctc_extra.acoustic_memory.values.weight"), pkm_idx_in);
+                    struct ggml_tensor * fetched_3d = ggml_reshape_3d(pctx, fetched, vd, kk * kh, T_enc);
+                    struct ggml_tensor * fetched_t = ggml_cont(pctx, ggml_transpose(pctx, fetched_3d)); // [kk*kh, vd, T_enc]
+                    pkm_mem = ggml_reshape_2d(pctx, ggml_mul_mat(pctx, fetched_t, pkm_w_in), vd, T_enc);
+                }
 
                 struct ggml_tensor * pkm_key = ggml_norm(pctx, linear_layer(pctx, pkm_mem, balbal->get("ctc_extra.acoustic_memory.key.weight")), 1e-5f);
                 struct ggml_tensor * hid_n = ggml_norm(pctx, rec_in, 1e-5f);
@@ -1111,8 +1310,12 @@ avf_status_t avf_balbal_transcribe(
             ggml_backend_tensor_set(st_in, state_host.data(), 0, state_host.size() * sizeof(float));
             ggml_backend_tensor_set(blp_in, base_lp_host.data(), 0, base_lp_host.size() * sizeof(float));
             if (has_pkm) {
-                ggml_backend_tensor_set(pkm_idx_in, pkm_indices_host.data(), 0, pkm_indices_host.size() * sizeof(int32_t));
-                ggml_backend_tensor_set(pkm_w_in, pkm_weights_host.data(), 0, pkm_weights_host.size() * sizeof(float));
+                if (use_mmap_pkm) {
+                    ggml_backend_tensor_set(pkm_mem_in, pkm_mem_host.data(), 0, pkm_mem_host.size() * sizeof(float));
+                } else {
+                    ggml_backend_tensor_set(pkm_idx_in, pkm_indices_host.data(), 0, pkm_indices_host.size() * sizeof(int32_t));
+                    ggml_backend_tensor_set(pkm_w_in, pkm_weights_host.data(), 0, pkm_weights_host.size() * sizeof(float));
+                }
             }
             if (ggml_backend_sched_graph_compute(balbal->sched, gfb) != GGML_STATUS_SUCCESS) {
                 ggml_backend_sched_reset(balbal->sched);
@@ -1133,6 +1336,14 @@ avf_status_t avf_balbal_transcribe(
     out_result->text = dup_cstr(text);
     std::snprintf(out_result->language, sizeof(out_result->language), "tr");
     return AVF_OK;
+}
+
+avf_status_t avf_balbal_transcribe(
+    avf_balbal_t * balbal,
+    const float * samples_16k_f32,
+    size_t n_samples,
+    avf_stt_result_t * out_result) {
+    return avf_balbal_transcribe_ex(balbal, samples_16k_f32, n_samples, -1, out_result);
 }
 
 } // extern "C"
