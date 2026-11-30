@@ -2141,7 +2141,8 @@ struct Engine::Impl {
 
     float predict_chunk_pure_spl(const std::string & text,
                                  const float * style_dp,
-                                 bool is_continuation) const {
+                                 bool is_continuation,
+                                 float & dur_raw) const {
         const auto f = analyze_chunk_timing(text);
         if (f.n_letters < 10u || !style_dp) return 0.0f;
         std::vector<int32_t> ids_i32;
@@ -2150,7 +2151,7 @@ struct Engine::Impl {
             return 0.0f;
         }
         std::vector<int64_t> ids(ids_i32.begin(), ids_i32.end());
-        float dur_raw = 0.0f;
+        detail::SupertonicSynthSlotLock synth_slot_lock;
         if (!supertonic_duration_forward_ggml(model, ids.data(), static_cast<int>(ids.size()),
                                               style_dp, dur_raw, &err)) {
             return 0.0f;
@@ -2163,7 +2164,8 @@ struct Engine::Impl {
 
     SynthesisResult run_single_chunk(const std::string & text, int seed,
                                      bool is_continuation = false,
-                                     float ref_spl = 0.0f) {
+                                     float ref_spl = 0.0f,
+                                     float preview_duration = 0.0f) {
         detail::SupertonicSynthSlotLock synth_slot_lock;
         const int   steps = opts.steps > 0 ? opts.steps : model.hparams.default_steps;
         const float speed =
@@ -2216,8 +2218,9 @@ struct Engine::Impl {
             throw std::runtime_error("Supertonic Engine: cancelled before duration");
         }
 
-        float duration_raw = 0.0f;
-        if (!supertonic_duration_forward_ggml(model, text_ids.data(), (int) text_ids.size(),
+        float duration_raw = preview_duration;
+        if (!(duration_raw > 0.0f) &&
+            !supertonic_duration_forward_ggml(model, text_ids.data(), (int) text_ids.size(),
                                               style_dp, duration_raw, &error)) {
             throw std::runtime_error("Supertonic Engine: duration failed: " + error);
         }
@@ -2394,7 +2397,6 @@ struct Engine::Impl {
         };
 
         std::vector<float> pending_overlap;
-        bool prev_ended_boundary = false;
         const size_t total_cps = cps.size();
         size_t cp_pos = 0;
         int k = 0;
@@ -2437,30 +2439,36 @@ struct Engine::Impl {
 
         auto next_adaptive_target = [&](int chunk_idx) -> int {
             if (chunk_idx == 0 && first_eff > 0) return first_eff;
-            if (!opts.stream_adaptive || rtf_ema <= 0.0) return base_target;
+            if (!opts.stream_adaptive) return base_target;
             // Keep adaptive chunks within Supertonic's optimal single-sentence alignment
             // window (<= 160 chars) so intra-chunk speaking speed stays uniform.
-            const int adaptive_cap = std::min(effective_ceiling, 160);
+            const int adaptive_cap = std::min(effective_ceiling, std::max(min_chunk, 160));
+            if (rtf_ema <= 0.0) return std::min(base_target, adaptive_cap);
             if (rtf_ema < 0.25) {
                 const double scale = std::clamp(0.25 / std::max(0.08, rtf_ema), 1.0, 2.0);
                 return static_cast<int>(std::min(base_target * scale, static_cast<double>(adaptive_cap)));
             }
             if (rtf_ema > 0.65) {
                 const double scale = std::clamp(0.65 / rtf_ema, 0.55, 1.0);
-                return std::clamp(static_cast<int>(base_target * scale), weak_floor, base_target);
+                return std::clamp(static_cast<int>(base_target * scale), weak_floor, adaptive_cap);
             }
             return std::min(base_target, adaptive_cap);
         };
 
         const int chunk_ceiling = opts.stream_adaptive
-            ? std::min(effective_ceiling, 170)
+            ? std::min(effective_ceiling, std::max(min_chunk, 170))
             : effective_ceiling;
 
-        // Precompute utterance-level median pure speaking rate (ref_spl) from up to
-        // 4 preview chunks (~2-4 ms total) so chunk 0..N all lock to the exact same
-        // voice/language tempo with zero cross-chunk feedback oscillation.
+        // Reuse the preview duration when its text range matches the synthesized chunk.
+        struct Preview { size_t begin = 0; size_t end = 0; float duration = 0.0f; };
+        std::array<Preview, 5> previews{};
+        const std::string preview_voice = opts.voice;
+        const std::string preview_language = opts.language;
+        const size_t first_break = !preserve_segment && total_cps > 0
+            ? detail::pick_next_chunk_break(cps, 0, next_adaptive_target(0), min_chunk, tol_pct, chunk_ceiling, true)
+            : total_cps;
         float utterance_ref_spl = 0.0f;
-        if (!preserve_segment && total_cps > 0) {
+        if (first_break < total_cps) {
             const float * dp_ptr = nullptr;
             if (use_external_voice) {
                 dp_ptr = ext_style_dp.data();
@@ -2472,27 +2480,30 @@ struct Engine::Impl {
                 }
             }
             if (dp_ptr) {
-                std::vector<float> sample_spls;
+                std::array<float, 5> sample_spls{};
+                size_t count = 0;
                 size_t p_pos = 0;
-                for (int pk = 0; pk < 5 && p_pos < total_cps; ++pk) {
-                    const int tgt = next_adaptive_target(pk);
-                    const size_t brk = detail::pick_next_chunk_break(
-                        cps, p_pos, tgt, min_chunk, tol_pct, chunk_ceiling, pk == 0);
+                for (size_t pk = 0; pk < previews.size() && p_pos < total_cps; ++pk) {
+                    if (cancel_flag.load(std::memory_order_acquire)) break;
+                    const size_t begin = p_pos;
+                    const int tgt = next_adaptive_target(static_cast<int>(pk));
+                    const size_t brk = pk == 0 ? first_break : detail::pick_next_chunk_break(
+                        cps, p_pos, tgt, min_chunk, tol_pct, chunk_ceiling, false);
                     const std::string slice = detail::slice_to_string(cps, p_pos, brk, proc_text);
                     p_pos = brk;
                     if (slice.empty()) continue;
-                    // Prefer medium/full chunks when available; still collect chunk 0 if text is short
+                    float raw = 0.0f;
                     const float spl = predict_chunk_pure_spl(
-                        slice, dp_ptr, !chunk_ends_with_sentence_term(slice));
-                    if (spl > 0.0f) sample_spls.push_back(spl);
-                }
-                if (sample_spls.size() >= 2) {
-                    // Drop chunk 0 from the median reference when multiple full chunks exist
-                    if (sample_spls.size() >= 3) {
-                        sample_spls.erase(sample_spls.begin());
+                        slice, dp_ptr, !chunk_ends_with_sentence_term(slice), raw);
+                    if (spl > 0.0f && std::isfinite(spl)) {
+                        sample_spls[count++] = spl;
+                        if (raw > 0.0f && std::isfinite(raw)) previews[pk] = {begin, brk, raw};
                     }
-                    std::sort(sample_spls.begin(), sample_spls.end());
-                    utterance_ref_spl = sample_spls[sample_spls.size() / 2];
+                }
+                if (count >= 2) {
+                    const size_t begin = count >= 3 ? 1 : 0;
+                    std::sort(sample_spls.begin() + begin, sample_spls.begin() + count);
+                    utterance_ref_spl = sample_spls[begin + (count - begin) / 2];
                 }
             }
         }
@@ -2504,6 +2515,7 @@ struct Engine::Impl {
             }
 
             std::string chunk_text;
+            size_t chunk_begin = cp_pos;
             bool is_last = false;
             if (preserve_segment) {
                 if (k > 0) break;
@@ -2511,6 +2523,7 @@ struct Engine::Impl {
                 is_last = true;
             } else {
                 while (cp_pos < total_cps) {
+                    chunk_begin = cp_pos;
                     const int target_this = next_adaptive_target(k);
                     const size_t brk = detail::pick_next_chunk_break(
                         cps, cp_pos, target_this, min_chunk, tol_pct, chunk_ceiling, k == 0);
@@ -2552,11 +2565,20 @@ struct Engine::Impl {
             const bool ends_clause = !ends_sent &&
                 (last_cp == ',' || last_cp == ';' || last_cp == ':');
             const bool is_continuation = !ends_sent;
+            float duration = 0.0f;
+            if (opts.voice == preview_voice && opts.language == preview_language) {
+                for (const auto & p : previews) {
+                    if (p.begin == chunk_begin && p.end == cp_pos) {
+                        duration = p.duration;
+                        break;
+                    }
+                }
+            }
 
             const auto t0 = std::chrono::steady_clock::now();
             SynthesisResult chunk_res = run_single_chunk(
                 chunk_text, opts.seed, is_continuation,
-                preserve_segment ? 0.0f : utterance_ref_spl);
+                utterance_ref_spl, duration);
             const double wall_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
             const double audio_ms = std::max(1.0, static_cast<double>(chunk_res.duration_s) * 1000.0);
@@ -2566,7 +2588,7 @@ struct Engine::Impl {
             const int sr = chunk_res.sample_rate;
             master.process(chunk_res.pcm, /*level_rms=*/true, sr);
             if (!preserve_segment) {
-                const size_t keep_head_ms = (k == 0) ? 40u : (prev_ended_boundary ? 20u : 20u);
+                const size_t keep_head_ms = (k == 0) ? 40u : 20u;
                 const size_t keep_tail_ms = is_last
                     ? 80u
                     : (ends_sent ? 280u : (ends_clause ? 140u : 20u));
@@ -2613,7 +2635,6 @@ struct Engine::Impl {
                     chunk_res.pcm.resize(chunk_res.pcm.size() - ov_n);
                 }
             }
-            prev_ended_boundary = ends_sent || ends_clause;
 
             std::vector<float> emit = out_resampler.process(std::move(chunk_res.pcm));
             if (is_last) {
