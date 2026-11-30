@@ -70,6 +70,10 @@ void fill_spec(avf_model_spec_t & spec,
 
 extern "C" {
 
+const char * avf_version(void) {
+    return AVF_VERSION_STRING;
+}
+
 uint32_t avf_abi_version(void) {
     return AVF_ABI_VERSION;
 }

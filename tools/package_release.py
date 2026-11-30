@@ -25,21 +25,45 @@ def read_match(relative: str, pattern: str) -> str:
     return match.group(1)
 
 
+def python_version(release: str) -> str:
+    match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)(?:\.(\d+))?)?", release)
+    if match is None:
+        raise RuntimeError(f"Unsupported release version: {release}")
+    base, stage, sequence = match.groups()
+    if stage is None:
+        return base
+    suffix = {"alpha": "a", "beta": "b", "rc": "rc"}[stage]
+    return f"{base}{suffix}{sequence or '0'}"
+
+
 def version() -> str:
+    release = read_match("include/assistvoxflow/types.h", r'^#define AVF_VERSION_STRING "([^"]+)"$')
+    numeric = release.split("-", 1)[0]
+    pep440 = python_version(release)
     abi = ".".join(
         read_match("include/assistvoxflow/types.h", rf"^#define AVF_ABI_VERSION_{part} (\d+)$")
         for part in ("MAJOR", "MINOR", "PATCH")
     )
     versions = {
-        "ABI": abi,
-        "CMake": read_match("CMakeLists.txt", r"^project\(assistvoxflow VERSION ([\d.]+) "),
-        "Python metadata": read_match("pyproject.toml", r'^version = "([\d.]+)"$'),
-        "Python SDK": read_match("bindings/python/src/_version.py", r'^__version__ = "([\d.]+)"$'),
-        "Node metadata": json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"],
+        "ABI": (abi, numeric),
+        "CMake": (read_match("CMakeLists.txt", r"^project\(assistvoxflow VERSION ([\d.]+) "), numeric),
+        "Python metadata": (read_match("pyproject.toml", r'^version = "([^"]+)"$'), pep440),
+        "Python SDK": (read_match("bindings/python/src/__init__.py", r'^__version__(?:: str)? = "([^"]+)"$'), pep440),
+        "Changelog": (read_match("CHANGELOG.md", r"^## \[([0-9][^\]]*)\]"), release),
+        "README release link": (read_match("README.md", r"^\[version-url\]: \S+/releases/tag/v(\S+)$"), release),
     }
-    if len(set(versions.values())) != 1:
-        raise RuntimeError(f"Version mismatch: {versions}")
-    return abi
+    for directory in ("", "tools/workbench/server/", "tools/workbench/web/"):
+        metadata = directory + "package.json"
+        versions[metadata] = (json.loads((ROOT / metadata).read_text(encoding="utf-8"))["version"], release)
+        if directory:
+            lock = directory + "package-lock.json"
+            contents = json.loads((ROOT / lock).read_text(encoding="utf-8"))
+            versions[lock] = (contents["version"], release)
+            versions[f"{lock} root package"] = (contents["packages"][""]["version"], release)
+    mismatches = {path: (actual, expected) for path, (actual, expected) in versions.items() if actual != expected}
+    if mismatches:
+        raise RuntimeError(f"Version mismatch (actual, expected): {mismatches}")
+    return release
 
 
 def run(*args: str, cwd: Path = ROOT) -> None:
@@ -52,8 +76,9 @@ def package(build: Path, output: Path, *, sdk_only: bool = False) -> None:
     catalog = (ROOT / "manifests/models.catalog.json").read_bytes()
 
     run(sys.executable, "-m", "build", "--outdir", str(output))
-    wheel = output / f"assistvoxflow-{release}-py3-none-any.whl"
-    sdist = output / f"assistvoxflow-{release}.tar.gz"
+    pep440 = python_version(release)
+    wheel = output / f"assistvoxflow-{pep440}-py3-none-any.whl"
+    sdist = output / f"assistvoxflow-{pep440}.tar.gz"
     run(sys.executable, "-m", "twine", "check", "--strict", str(wheel), str(sdist))
     with zipfile.ZipFile(wheel) as archive:
         if archive.read("assistvoxflow/models.catalog.json") != catalog or "assistvoxflow/py.typed" not in archive.namelist():

@@ -26,13 +26,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: linux-cpu, os: ubuntu-24.04, args: ''}
-          - {name: linux-vulkan, os: ubuntu-24.04, args: '--vulkan'}
+          - {name: linux-cpu, os: ubuntu-24.04, args: '--dependency-prefix .ci-deps/install'}
+          - {name: linux-vulkan, os: ubuntu-24.04, args: '--dependency-prefix .ci-deps/install --vulkan'}
           - {name: macos-cpu, os: macos-15, args: '--dependency-prefix .ci-deps/install'}
           - {name: windows-cpu, os: windows-2022, args: '--dependency-prefix .ci-deps/install'}
     runs-on: ${{ matrix.os }}
     env:
-      ABSEIL_REV: d7aaad83b488fd62bd51c81ecf16cd938532cc0a
+      ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -47,7 +47,7 @@ jobs:
           VULKAN_PACKAGES: ${{ matrix.name == 'linux-vulkan' && 'libvulkan-dev glslc mesa-vulkan-drivers' || '' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libabsl-dev ninja-build ccache $VULKAN_PACKAGES
+          sudo apt-get install -y --no-install-recommends ninja-build ccache $VULKAN_PACKAGES
       - name: Fetch pinned Vulkan and SPIR-V headers
         if: matrix.name == 'linux-vulkan'
         run: |
@@ -57,25 +57,28 @@ jobs:
           git init .ci-deps/spirv
           git -C .ci-deps/spirv fetch --depth=1 https://github.com/KhronosGroup/SPIRV-Headers.git ad9184e76a66b1001c29db9b0a3e87f646c64de0
           git -C .ci-deps/spirv checkout --detach FETCH_HEAD
+          cmake -S .ci-deps/spirv -B .ci-deps/spirv-build -DSPIRV_HEADERS_ENABLE_TESTS=OFF
+          cmake --install .ci-deps/spirv-build --prefix "$PWD/.ci-deps/spirv-install"
           echo "AVF_CI_VULKAN_HEADERS=$PWD/.ci-deps/vulkan/include" >> "$GITHUB_ENV"
-          echo "CPATH=$PWD/.ci-deps/spirv/include" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$PWD/.ci-deps/spirv-install" >> "$GITHUB_ENV"
+          echo "CPATH=$PWD/.ci-deps/spirv-install/include" >> "$GITHUB_ENV"
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: brew install ccache ninja
       - uses: actions/cache@v4
-        if: runner.os != 'Linux'
         id: abseil
         with:
           path: .ci-deps/install
-          key: abseil-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-${{ env.ABSEIL_REV }}
+          key: abseil-${{ matrix.os }}-${{ runner.arch }}-${{ env.ABSEIL_REV }}
       - name: Build pinned Abseil
-        if: runner.os != 'Linux' && steps.abseil.outputs.cache-hit != 'true'
+        if: steps.abseil.outputs.cache-hit != 'true'
         shell: bash
         run: |
           git init .ci-deps/abseil
           git -C .ci-deps/abseil fetch --depth=1 https://github.com/abseil/abseil-cpp.git "$ABSEIL_REV"
           git -C .ci-deps/abseil checkout --detach FETCH_HEAD
-          cmake -S .ci-deps/abseil -B .ci-deps/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
+          cmake -S .ci-deps/abseil -B .ci-deps/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
           cmake --build .ci-deps/build --config Release --parallel 4
           cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
       - uses: actions/cache@v4
@@ -97,7 +100,7 @@ jobs:
         shell: bash
         env:
           NATIVE_ARGS: ${{ matrix.args }}
-          ARCHIVE_ARGS: ${{ inputs.package-native && '--archive-dir native-dist' || '' }}
+          ARCHIVE_ARGS: ${{ (inputs.package-native || matrix.name != 'linux-vulkan') && '--archive-dir native-dist' || '' }}
           MODEL_ARGS: ${{ inputs.package-native && matrix.name == 'linux-cpu' && '--test-models' || '' }}
         run: |
           python -m pip install numpy
@@ -106,11 +109,71 @@ jobs:
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
       - uses: actions/upload-artifact@v4
-        if: inputs.package-native
+        if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:
           name: native-${{ matrix.name }}
           path: native-dist/*.tar.gz
           if-no-files-found: error
+          compression-level: 0
+
+  sdk-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: python -m pip install build twine
+      - run: python tools/package_release.py --sdk-only --output-dir sdk-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-distributions
+          path: |
+            sdk-dist/*.whl
+            sdk-dist/*.tar.gz
+            sdk-dist/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  sdk-compatibility:
+    name: SDK / ${{ matrix.platform.name }} / Python ${{ matrix.runtime.python }} / Node ${{ matrix.runtime.node }}
+    needs: [native, sdk-packages]
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - {name: linux-cpu, os: ubuntu-24.04}
+          - {name: macos-cpu, os: macos-15}
+          - {name: windows-cpu, os: windows-2022}
+        runtime:
+          - {python: '3.10', node: '18'}
+          - {python: '3.11', node: '20'}
+          - {python: '3.12', node: '22'}
+          - {python: '3.13', node: '24'}
+          - {python: '3.14', node: '26'}
+          - {python: '3.15', node: '26'}
+    runs-on: ${{ matrix.platform.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.runtime.python }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.runtime.node }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-${{ matrix.platform.name }}
+          path: native-dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-distributions
+          path: sdk-dist
+      - run: python tools/ci_sdk.py native-dist sdk-dist
 
   sdk-types:
     runs-on: ubuntu-24.04

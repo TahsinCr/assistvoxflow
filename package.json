@@ -1,6 +1,6 @@
 {
   "name": "assistvoxflow",
-  "version": "0.1.0",
+  "version": "1.0.0-beta",
   "description": "Typed Node.js SDK for the AssistVoxFlow local speech and audio runtime",
   "type": "module",
   "main": "./bindings/node/src/index.mjs",

@@ -1,4 +1,4 @@
-import { BACKEND, DEFAULT_CATALOG, type BackendMode } from 'assistvoxflow';
+import { BACKEND, DEFAULT_CATALOG, version, type BackendMode } from 'assistvoxflow';
 import { STT, type SttOptions, type SttStreamOptions } from 'assistvoxflow/stt';
 import { TTS, type TtsOptions } from 'assistvoxflow/tts';
 import { Resampler, type ResamplerOptions } from 'assistvoxflow/audio';
@@ -7,6 +7,7 @@ import { ModelRegistry, type ModelSpec } from 'assistvoxflow/models';
 import { capabilities, type Capabilities } from 'assistvoxflow/runtime';
 
 const backend: BackendMode = 'cpu';
+const releaseVersion: string = version;
 const sttOptions: SttOptions = { backend, model: 'balbal-v2' };
 const ttsOptions: TtsOptions = { backend, language: 'tr' };
 const streamOptions: SttStreamOptions = { mode: 'local_agreement', adaptiveFinalRefinement: true };
@@ -22,7 +23,7 @@ const update: string | undefined = stream.pushPcm(new Float32Array(1600))?.parti
 const tts = await TTS.create(ttsOptions);
 const session = await VoiceSession.create(sessionOptions);
 new Resampler(resamplerOptions).reset();
-void [BACKEND[backend], caps, update, tts, session];
+void [BACKEND[backend], caps, releaseVersion, update, tts, session];
 
 // @ts-expect-error Backend names are checked at compile time.
 await STT.create({ backend: 'unknown' });

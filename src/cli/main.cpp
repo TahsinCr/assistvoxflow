@@ -41,7 +41,7 @@ const char * device_type_str(avf_device_type_t t) {
 
 void print_usage() {
     std::printf(
-        "AssistVoxFlow CLI (ABI %u.%u.%u)\n"
+        "AssistVoxFlow CLI %s\n"
         "Usage: assistvoxflow <command> [options]\n\n"
         "Commands:\n"
         "  info                                      Show capabilities, compute & audio devices\n"
@@ -50,7 +50,7 @@ void print_usage() {
         "  denoise -m <model> -i <in.wav> -o <out>   Denoise 16 kHz audio with GTCRN\n"
         "  vad     -m <model> -i <in.wav> [opts]     Detect speech (--threshold)\n"
         "  live    --stt <model> [opts]              Live Mic -> AEC3/AGC2 -> GTCRN -> VAD -> Whisper (--vad, --denoise, --tts, --no-aec3, --no-agc2)\n",
-        AVF_ABI_VERSION_MAJOR, AVF_ABI_VERSION_MINOR, AVF_ABI_VERSION_PATCH);
+        avf::version());
 }
 
 int cmd_info() {
@@ -311,6 +311,7 @@ int main(int argc, char ** argv) {
     }
     const std::string cmd = argv[1];
     try {
+        if (cmd == "--version") { std::puts(avf::version()); return 0; }
         if (cmd == "info") return cmd_info();
         if (cmd == "stt") return cmd_stt(argc, argv);
         if (cmd == "tts") return cmd_tts(argc, argv);

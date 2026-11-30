@@ -13,10 +13,12 @@ from assistvoxflow import (
     SttResult,
     SttStream,
     VoiceSession,
+    __version__,
 )
 
 
 def check_types(model: Path, session: VoiceSession) -> None:
+    assert_type(__version__.startswith("1."), bool)
     with STT(model, backend="cpu") as stt:
         assert_type(stt, STT)
         assert_type(stt.set_options(balbal=BalbalRuntimeOptions(itn=False)), STT)

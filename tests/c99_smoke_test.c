@@ -1,6 +1,10 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include <string.h>
 
 int main(void) {
+    if (strcmp(avf_version(), AVF_VERSION_STRING) != 0) {
+        return 1;
+    }
     avf_capabilities_t capabilities = {0};
     capabilities.struct_size = sizeof(capabilities);
     if (avf_get_capabilities(&capabilities) != AVF_OK ||

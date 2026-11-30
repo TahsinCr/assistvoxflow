@@ -87,6 +87,7 @@ export function loadAudio(filePath: string, sampleRate?: number, channels?: numb
 export function saveWav(filePath: string, samples: Float32Array, sampleRate: number, channels?: number): void;
 
 export const BACKEND: Readonly<Record<BackendMode, number>>;
+export const version: string;
 export const DEFAULT_CATALOG: readonly Readonly<ModelSpec>[];
 export const defaultRegistry: ModelRegistry;
 
