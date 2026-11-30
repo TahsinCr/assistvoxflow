@@ -55,27 +55,24 @@ jobs:
           pattern: native-*
           path: release-assets
           merge-multiple: true
-      - name: Build SDK distributions
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-distributions
+          path: sdk-dist
+      - name: Verify bundled checksums
         run: |
-          python -m pip install build twine pyright numpy typing-extensions
-          python tools/package_release.py --sdk-only --output-dir release-assets
+          cp sdk-dist/* release-assets/
           cd release-assets
           sha256sum *.whl *.tar.gz *.tgz > SHA256SUMS
           sha256sum --check SHA256SUMS
-      - name: Test installed SDK packages
+      - name: Check installed type declarations
         env:
           SOURCE_DIR: ${{ github.workspace }}
         run: |
-          python -m pip install --no-deps release-assets/*.whl
+          python -m pip install pyright numpy typing-extensions release-assets/*.whl
           test_dir="$(mktemp -d)"
-          tar -xzf release-assets/*-linux-x86_64-cpu.tar.gz --strip-components=1 -C "$test_dir"
-          export ASSISTVOXFLOW_LIB="$test_dir/lib/libassistvoxflow.so"
-          export ASSISTVOXFLOW_NODE_ADDON="$test_dir/lib/assistvoxflow/assistvoxflow_node.node"
-          mkdir "$test_dir/consumer"
-          cd "$test_dir/consumer"
-          python -c 'import assistvoxflow as avf; assert avf.capabilities().abi_version == avf.__version__; assert avf.ModelRegistry().list_models("stt"); avf.Resampler().close()'
+          cd "$test_dir"
           npm install --no-audit --no-fund "$SOURCE_DIR"/release-assets/*.tgz
-          node --input-type=module -e 'import { capabilities } from "assistvoxflow/runtime"; import { Resampler } from "assistvoxflow/audio"; if (!capabilities().sttEnabled) process.exit(1); new Resampler().close()'
           pyright --pythonversion 3.10 "$SOURCE_DIR/bindings/python/tests/typecheck_api.py"
           PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" pyright --verifytypes assistvoxflow --ignoreexternal
           cp "$SOURCE_DIR/bindings/node/tests/types.mts" .
@@ -85,16 +82,15 @@ jobs:
           name: verified-release
           path: release-assets/
           if-no-files-found: error
-      - name: Separate PyPI distributions
-        run: |
-          version="$(python tools/package_release.py --check-version)"
-          mkdir pypi-dist
-          cp release-assets/*.whl "release-assets/assistvoxflow-$version.tar.gz" pypi-dist/
+          compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
           name: python-distributions
-          path: pypi-dist/
+          path: |
+            sdk-dist/*.whl
+            sdk-dist/*.tar.gz
           if-no-files-found: error
+          compression-level: 0
 
   pypi:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -129,6 +125,7 @@ jobs:
         with:
           name: verified-release
           path: dist
+      - run: npm install --global npm@11.21.0
       - name: Publish verified tarball
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
@@ -140,7 +137,12 @@ jobs:
           if [[ -n "$existing" ]]; then
             test "$existing" = "$expected"
           else
-            npm publish "$file" --access public
+            dist_tag=latest
+            if [[ "$version" == *-* ]]; then
+              dist_tag="${version#*-}"
+              dist_tag="${dist_tag%%.*}"
+            fi
+            npm publish "$file" --access public --tag "$dist_tag"
           fi
 
   github-release:
@@ -150,6 +152,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: verified-release
@@ -157,4 +162,16 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { entry = 1; next }
+            entry && (/^## \[/ || /^\[[^]]+\]:/) { exit }
+            entry { print }
+          ' CHANGELOG.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md
+          flags=(--verify-tag --notes-file release-notes.md)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"

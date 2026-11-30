@@ -13,6 +13,8 @@
 
 namespace avf {
 
+inline const char * version() noexcept { return avf_version(); }
+
 class Error : public std::runtime_error {
 public:
     explicit Error(avf_status_t status, const std::string & msg)

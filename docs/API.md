@@ -13,6 +13,16 @@ Use a single thread at a time per inference handle unless an operation is explic
 
 Discover the compiled features, compute devices, and model variants through the runtime API. Status-returning entry points for disabled engines report `AVF_ERR_DISABLED_FEATURE`. CPU and Vulkan are the locally verified execution paths. Accelerator availability depends on the build and device.
 
+## Version information
+
+| Surface | Release version | Native ABI |
+| --- | --- | --- |
+| C99 | `AVF_VERSION_STRING` in the headers and `avf_version()` in the loaded runtime | `avf_abi_version()` |
+| C++17 | `avf::version()` | `avf::capabilities().abi_version` |
+| Python | `assistvoxflow.__version__` in PEP 440 format | `assistvoxflow.capabilities().abi_version` |
+| Node.js and TypeScript | Named `version` export from `assistvoxflow` | `capabilities().abiVersion` from `assistvoxflow/runtime` |
+| CLI | `assistvoxflow --version` | |
+
 ## Speech recognition
 
 `STT` selects the engine from the model file. Use `WhisperOptions` and `BalbalOptions` for load-time settings. Change individual settings on a loaded model with `set_options` in Python or `setOptions` in Node. Whisper and Balbal updates live under separate nested option objects.

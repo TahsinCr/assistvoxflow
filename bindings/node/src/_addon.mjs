@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const version = require('../../../package.json').version;
 
 function loadNativeAddon() {
   const explicit = process.env.ASSISTVOXFLOW_NODE_ADDON;
@@ -19,8 +20,7 @@ function loadNativeAddon() {
   for (const p of candidates) {
     if (!existsSync(p)) continue;
     const addon = require(path.resolve(p));
-    const version = require('../../../package.json').version;
-    const expected = version.split('.').reduce((abi, part) => (abi << 8) | Number(part), 0);
+    const expected = version.split('-', 1)[0].split('.').reduce((abi, part) => (abi << 8) | Number(part), 0);
     if (typeof addon.abiVersion !== 'function' || addon.abiVersion() !== expected) {
       throw new Error(`Native AssistVoxFlow addon ABI does not match Node.js SDK ${version}`);
     }

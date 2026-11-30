@@ -29,6 +29,8 @@ typedef enum avf_barge_in_strategy_t {
 /* Error & Capability Discovery                                               */
 /* -------------------------------------------------------------------------- */
 
+/* Release version of the loaded runtime. The string has static lifetime. */
+AVF_API const char * avf_version(void);
 AVF_API uint32_t avf_abi_version(void);
 AVF_API const char * avf_status_string(avf_status_t status);
 AVF_API const char * avf_last_error(void);

@@ -16,6 +16,8 @@ jobs:
   analyze:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
     permissions:
       contents: read
       security-events: write
@@ -31,14 +33,33 @@ jobs:
       - if: matrix.mode == 'manual'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libabsl-dev libnode-dev ninja-build
+          sudo apt-get install -y --no-install-recommends libnode-dev ninja-build
+      - uses: actions/cache@v4
+        if: matrix.mode == 'manual'
+        id: abseil
+        with:
+          path: .ci-deps/install
+          key: abseil-ubuntu-24.04-${{ runner.arch }}-${{ env.ABSEIL_REV }}
+      - name: Build pinned Abseil
+        if: matrix.mode == 'manual' && steps.abseil.outputs.cache-hit != 'true'
+        run: |
+          git init .ci-deps/abseil
+          git -C .ci-deps/abseil fetch --depth=1 https://github.com/abseil/abseil-cpp.git "$ABSEIL_REV"
+          git -C .ci-deps/abseil checkout --detach FETCH_HEAD
+          cmake -S .ci-deps/abseil -B .ci-deps/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
+          cmake --build .ci-deps/build --config Release --parallel 4
+          cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.mode }}
       - if: matrix.mode == 'manual'
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAVF_ENABLE_VULKAN=OFF -DAVF_BUILD_SHARED=ON -DAVF_ENABLE_NODE_BINDING=ON -DAVF_ENABLE_TESTS=OFF
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/.ci-deps/install" -DBUILD_SHARED_LIBS=OFF \
+            -DAVF_ENABLE_VULKAN=OFF -DAVF_NATIVE_CPU=OFF -DAVF_BUILD_SHARED=ON \
+            -DAVF_ENABLE_NODE_BINDING=ON -DAVF_ENABLE_TESTS=OFF
           cmake --build build --parallel 4
       - uses: github/codeql-action/analyze@v4
         with:

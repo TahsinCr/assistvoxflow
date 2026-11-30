@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.0.0-beta] - 2026-12-01
+
 ### Added
 
 - Established the GPL-3.0-only repository, third-party attribution and license inventory, pinned upstream sources, model catalog, build presets, and continuous integration.
@@ -16,7 +18,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added shared model downloads with checksum verification, standalone Supertonic and Balbal GGUF converters, and catalog entries for available Whisper, Supertonic, Balbal, Silero, and GTCRN weights.
 - Added local speech and synthesis CLI commands, microphone sessions, device discovery, and VAD and denoising commands for audio files.
 - Added native and SDK tests, real-model Python/Node/CLI end-to-end checks, configurable hardware and latency benchmarks, and upstream audit tools.
-- Added cross-platform native and SDK CI, CodeQL, dependency review, and tag-gated publishing to PyPI, npm, and GitHub Releases.
+- Added Linux, macOS, and Windows C/C++ checks and an installed SDK matrix for Python 3.10–3.15 and Node.js 18, 20, 22, 24, and 26. Native builds are shared across SDK jobs, and CI and CodeQL use the same pinned Abseil source.
+- Added CodeQL, dependency review, and tag-gated publishing to PyPI, npm, and GitHub Releases. Beta tags publish to the npm beta channel and create GitHub prereleases.
+- Exposed release version information through the C and C++ APIs, Python, Node.js, and the CLI. The numeric native ABI version is available separately.
 - Added installed CMake package targets, a portable Linux CPU packaging preset, standalone SDK builds with bundled model catalogs, and installed-artifact checks.
 
 ### Changed
@@ -25,6 +29,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added typed standalone streams in Python and Node, named backend and mode options, and engine-specific runtime settings. Matched Node's TypeScript subpath declarations to its exports. Exposed SDK controls for reset and stream delay.
 - Improved Balbal with FFT-based mel extraction, cached embeddings, memory-mapped PKM values, parallel bounded selection, compact refiner transfers, bounded CTC search for uncertain English results, and configurable idle memory release.
 - Improved Supertonic loading with memory mapping, parallel conversion and Vulkan uploads, smaller retained CPU weight formats, and lightweight GPU warm-up. Limited streamed audio buffering, kept punctuation and quoted phrases together, and smoothed gain and speaking-rate transitions across chunks.
+- Set the default Supertonic speaking speed to `1.0`.
 - Reduced audio and session buffer copies, reused denoiser FFT state and GTCRN processing buffers, preserved resampler phase, and aligned the AEC3 reference with playback.
 - Deferred unnecessary hardware probes, consolidated Workbench file and telemetry queries, and applied model-specific default quantization consistently.
 - Added configuration and timing metadata to benchmark reports, including active backends, first-audio latency, real-time factor, and compatible-input comparisons. The Workbench also exposes audio effect comparisons and model resource snapshots.
@@ -40,4 +45,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Compare benchmark runs only when their inputs, backend, and settings match. Record actual session callback timing and avoid loading references for unused benchmark suites.
 - Reject SDK/native ABI mismatches and prevent out-of-bounds device result iteration when the reported device count changes.
 
-[Unreleased]: https://github.com/TahsinCr/assistvoxflow/commits/main
+### Known limitations
+
+- Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target microphone, playback device, and audio routing before relying on it.
+
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.0.0-beta...main
+[1.0.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta

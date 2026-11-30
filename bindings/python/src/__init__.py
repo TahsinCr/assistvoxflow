@@ -1,7 +1,6 @@
 """AssistVoxFlow Python SDK (Python 3.10+ over pure C99 runtime)."""
 
 from ._native import AssistVoxFlowError
-from ._version import __version__
 from ._typing import (
     BackendMode, BargeInStrategy, DenoiseMode, DeviceType, Float32Array,
     ModelKind, PcmInput, ResampleQuality, SttStreamMode, StreamingSttMode,
@@ -33,7 +32,7 @@ from .types import (
     WhisperRuntimeOptions,
 )
 
-
+__version__ = "1.0.0b0"
 
 __all__ = [
     "AssistVoxFlowError",

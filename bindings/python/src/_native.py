@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from ctypes import (
     CDLL,
@@ -22,8 +23,6 @@ from ctypes import (
 )
 from ctypes.util import find_library
 from pathlib import Path
-
-from ._version import __version__
 
 
 def _lib_names() -> list[str]:
@@ -391,10 +390,13 @@ class AssistVoxFlowError(RuntimeError):
 
 
 def _bind_all(lib: CDLL) -> CDLL:
+    from . import __version__
+
     lib.avf_abi_version.argtypes = []
     lib.avf_abi_version.restype = c_uint32
     version = lib.avf_abi_version()
-    expected = sum(int(part) << shift for part, shift in zip(__version__.split("."), (16, 8, 0)))
+    abi = re.split(r"[a-z]", __version__, maxsplit=1)[0]
+    expected = sum(int(part) << shift for part, shift in zip(abi.split("."), (16, 8, 0)))
     if version != expected:
         found = ".".join(str((version >> shift) & 0xff) for shift in (16, 8, 0))
         raise RuntimeError(f"Native AssistVoxFlow ABI {found} does not match Python SDK {__version__}")

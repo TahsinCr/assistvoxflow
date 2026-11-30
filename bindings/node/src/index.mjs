@@ -1,4 +1,4 @@
-export { BACKEND } from './_addon.mjs';
+export { BACKEND, version } from './_addon.mjs';
 export { AudioProcessor, Denoiser, Resampler, VAD, loadAudio, saveWav } from './audio.mjs';
 export { DEFAULT_CATALOG, ModelRegistry, defaultRegistry } from './models.mjs';
 export { capabilities, hardwareProfile, listAudioDevices, listDevices, recommendModel } from './runtime.mjs';

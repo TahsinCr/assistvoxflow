@@ -21,6 +21,15 @@ def run(*args: str, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None
     subprocess.run(args, cwd=cwd, env=env, check=True)
 
 
+def installed_env(stage: Path) -> dict[str, str]:
+    library_name = {"Windows": "assistvoxflow.dll", "Darwin": "libassistvoxflow.dylib"}.get(
+        platform.system(), "libassistvoxflow.so"
+    )
+    library, = stage.rglob(library_name)
+    addon, = stage.rglob("assistvoxflow_node.node")
+    return {**os.environ, "ASSISTVOXFLOW_LIB": str(library), "ASSISTVOXFLOW_NODE_ADDON": str(addon)}
+
+
 def node_sdk(directory: Path, system: str, machine: str) -> list[str]:
     node_version = subprocess.check_output(["node", "--version"], text=True).strip()
     archive = f"node-{node_version}-headers.tar.gz"
@@ -85,10 +94,9 @@ def main() -> None:
     stage = build / "installed"
     run("cmake", "--install", str(build), "--config", "Release", "--prefix", str(stage))
     cli = stage / "bin" / ("assistvoxflow.exe" if system == "windows" else "assistvoxflow")
-    library_name = {"windows": "assistvoxflow.dll", "darwin": "libassistvoxflow.dylib"}.get(system, "libassistvoxflow.so")
-    library, = stage.rglob(library_name)
-    addon, = stage.rglob("assistvoxflow_node.node")
-    env = {**os.environ, "ASSISTVOXFLOW_LIB": str(library), "ASSISTVOXFLOW_NODE_ADDON": str(addon)}
+    env = installed_env(stage)
+    if subprocess.check_output([str(cli), "--version"], cwd=build, text=True).strip() != version():
+        raise RuntimeError("Installed CLI version does not match release metadata")
     run(str(cli), "info", cwd=build)
     if args.test_models:
         test_audio.mkdir(parents=True, exist_ok=True)

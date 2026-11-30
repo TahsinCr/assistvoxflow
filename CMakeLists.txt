@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(assistvoxflow VERSION 0.1.0 LANGUAGES C CXX)
+project(assistvoxflow VERSION 1.0.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -277,6 +277,7 @@ if (AVF_ENABLE_TESTS)
             AVF_GTCRN_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/gtcrn_dns3.safetensors"
         )
         add_test(NAME avf_gtcrn_denoiser_test COMMAND avf_gtcrn_denoiser_test)
+        set_tests_properties(avf_gtcrn_denoiser_test PROPERTIES RUN_SERIAL TRUE)
     endif()
 
     if (AVF_ENABLE_AUDIO_IO)
@@ -289,6 +290,7 @@ if (AVF_ENABLE_TESTS)
         add_executable(avf_webrtc_ap_test tests/webrtc_ap_test.cpp)
         target_link_libraries(avf_webrtc_ap_test PRIVATE assistvoxflow)
         add_test(NAME avf_webrtc_ap_test COMMAND avf_webrtc_ap_test)
+        set_tests_properties(avf_webrtc_ap_test PROPERTIES RUN_SERIAL TRUE)
     endif()
 endif()
 
