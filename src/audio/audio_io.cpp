@@ -279,6 +279,10 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
     assistvoxflow::core::clear_last_error();
 
     if (resampler->use_polyphase_sinc) {
+        if (resampler->sinc.output_frames_for(in_frames) > out_frames_capacity) {
+            *out_frames_written = 0;
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient sinc resampler output capacity");
+        }
         *out_frames_written = resampler->sinc.process(in_f32, in_frames, out_f32, out_frames_capacity);
         return AVF_OK;
     }
@@ -293,6 +297,24 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Resampling failed");
     }
     *out_frames_written = static_cast<size_t>(out_f);
+    return AVF_OK;
+}
+
+avf_status_t avf_resampler_flush(avf_resampler_t * resampler, float * out_f32,
+                                 size_t out_frames_capacity, size_t * out_frames_written) {
+    if (!resampler || !out_f32 || !out_frames_written) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid resampler flush arguments");
+    }
+    *out_frames_written = 0;
+    if (resampler->use_polyphase_sinc) {
+        if (resampler->sinc.output_frames_for(0, true) > out_frames_capacity) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient sinc resampler flush capacity");
+        }
+        *out_frames_written = resampler->sinc.process(nullptr, 0, out_f32, out_frames_capacity, true);
+    } else {
+        ma_data_converter_reset(&resampler->converter);
+    }
+    assistvoxflow::core::clear_last_error();
     return AVF_OK;
 }
 
@@ -386,7 +408,7 @@ avf_status_t avf_audio_load_file(const char * path,
             const size_t in_frames = pcm.size() / ch;
             const size_t out_cap = (in_frames * static_cast<size_t>(target_sample_rate)) / sr + 64;
             std::vector<float> resampled(out_cap * ch);
-            const size_t out_frames = sinc.process(pcm.data(), in_frames, resampled.data(), out_cap);
+            const size_t out_frames = sinc.process(pcm.data(), in_frames, resampled.data(), out_cap, true);
             resampled.resize(out_frames * ch);
             pcm = std::move(resampled);
             sr = static_cast<ma_uint32>(target_sample_rate);
@@ -792,6 +814,10 @@ void avf_resampler_free(avf_resampler_t *) {}
 void avf_resampler_reset(avf_resampler_t *) {}
 avf_status_t avf_resampler_process(avf_resampler_t *, const float *, size_t, float *, size_t, size_t *) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "Audio I/O disabled at compile time");
+}
+
+avf_status_t avf_resampler_flush(avf_resampler_t *, float *, size_t, size_t *) {
+    return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "Audio I/O disabled");
 }
 avf_status_t avf_audio_list_devices(bool, avf_audio_device_info_t *, size_t, size_t *) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "Audio I/O disabled at compile time");

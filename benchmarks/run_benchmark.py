@@ -178,8 +178,8 @@ def ensure_test_audio_16k(custom_wav: str | None) -> tuple[np.ndarray, np.ndarra
         with avf.TTS(model=str(mpath), language="tr", voice="F1", steps=5, prewarm=False) as tts_tr:
             res_tr = tts_tr.synthesize(TR_TEXT)
         with avf.Resampler(res_en.sample_rate, 16000, 1, 1, quality="sinc") as rs:
-            pcm_en = rs.process(res_en.samples)
-            pcm_tr = rs.process(res_tr.samples)
+            pcm_en = np.concatenate((rs.process(res_en.samples), rs.flush()))
+            pcm_tr = np.concatenate((rs.process(res_tr.samples), rs.flush()))
         AUDIO_DIR.mkdir(parents=True, exist_ok=True)
         avf.save_wav(en_wav, pcm_en, 16000, 1)
         avf.save_wav(tr_wav, pcm_tr, 16000, 1)

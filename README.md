@@ -117,6 +117,21 @@ const session = await VoiceSession.create({
 session.start();
 ```
 
+For finite PCM clips, append `Resampler.flush()` to the output of the last
+`process()` call. The native sinc path retains up to 16 input frames of
+lookahead. Continuous capture can keep feeding blocks without flushing.
+
+Live STT queues up to 30 seconds of PCM across pending partial and final work
+(about 1.83 MiB of mono float32 payload, plus allocation overhead and in-flight
+work). Under load it skips interim work first and decodes the retained utterance
+when it ends. If a final utterance cannot fit, the session reports an error
+through `session.on_error(callback)` in Python or `onError` in Node.
+
+Balbal sessions can opt into `adaptive_final_refinement=True` in Python or
+`adaptiveFinalRefinement: true` in Node. This can skip the last refinement
+pass when two passes agree and the emitted tokens have high score margins.
+The default runs all configured final passes.
+
 ---
 
 ## Pre-converted GGUF Models (Hugging Face Hub)

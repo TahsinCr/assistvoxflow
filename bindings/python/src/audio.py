@@ -27,7 +27,7 @@ def save_wav(path: str | Path, samples: Sequence[float] | object, sample_rate: i
 
 
 class Resampler(NativeHandle):
-    """Streaming PCM resampler (linear or Kaiser-windowed sinc)."""
+    """Streaming PCM resampler. Call flush() at the end of a finite clip."""
 
     _free_fn_name = "avf_resampler_free"
 
@@ -66,6 +66,14 @@ class Resampler(NativeHandle):
         out, out_ptr = empty_c_float_array(cap_frames * self._out_ch)
         written = ctypes.c_size_t(0)
         check(self._lib.avf_resampler_process(self._handle, ptr, frames, out_ptr, cap_frames, ctypes.byref(written)))
+        return out[: int(written.value) * self._out_ch]
+
+    def flush(self) -> Float32Array:
+        """Return the last samples and reset the stream."""
+        cap_frames = (16 * self._out_sr) // self._in_sr + 1
+        out, out_ptr = empty_c_float_array(cap_frames * self._out_ch)
+        written = ctypes.c_size_t(0)
+        check(self._lib.avf_resampler_flush(self._handle, out_ptr, cap_frames, ctypes.byref(written)))
         return out[: int(written.value) * self._out_ch]
 
     __call__ = process

@@ -33,7 +33,8 @@ avf_status_t avf_balbal_transcribe_ex(struct avf_balbal * balbal,
                                       const float * samples_16k_f32,
                                       size_t n_samples,
                                       int32_t max_refiner_loops,
-                                      avf_stt_result_t * out_result);
+                                      avf_stt_result_t * out_result,
+                                      bool adaptive_final = false);
 #ifdef __cplusplus
 }
 #endif

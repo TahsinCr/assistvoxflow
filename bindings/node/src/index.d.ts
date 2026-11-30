@@ -91,6 +91,7 @@ export class ModelRegistry {
 export class Resampler {
   constructor(opts?: { inSampleRate?: number; outSampleRate?: number; inChannels?: number; outChannels?: number; quality?: 'linear' | 'sinc' });
   process(samples: Float32Array): Float32Array;
+  flush(): Float32Array;
   readonly closed: boolean;
   close(): void;
   [Symbol.dispose](): void;
@@ -215,6 +216,7 @@ export class VoiceSession {
     vadThreshold?: number;
     sttStreamMode?: SttStreamMode;
     stepMs?: number;
+    adaptiveFinalRefinement?: boolean;
     maxWindowMs?: number;
     alignAttTailFrames?: number;
     denoiseMode?: DenoiseMode;
@@ -230,6 +232,7 @@ export class VoiceSession {
     onUtterance?: ((result: SttResult) => void) | null;
     onPartial?: ((ev: { confirmed: string; partial: string; isFinal: boolean }) => void) | null;
     onVadProb?: ((ev: { prob: number; isSpeaking: boolean }) => void) | null;
+    onError?: ((status: number, message: string) => void) | null;
     registry?: ModelRegistry;
   }): Promise<VoiceSession>;
   start(): void;

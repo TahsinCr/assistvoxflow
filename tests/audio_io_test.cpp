@@ -1,5 +1,6 @@
 #include "assistvoxflow/assistvoxflow.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -96,6 +97,40 @@ int main() {
                 mag_440, mag_alias_2k, rej_db);
     AVF_CHECK(mag_440 > 0.45 && rej_db > 40.0);
     avf_resampler_free(resampler);
+
+    // Arbitrary block boundaries and flush must match a complete sinc stream.
+    for (const auto in_rate : {44100, 16000}) {
+        rcfg.in_sample_rate = in_rate;
+        rcfg.out_sample_rate = in_rate == 44100 ? 16000 : 44100;
+        rcfg.in_channels = rcfg.out_channels = 2;
+        AVF_CHECK(avf_resampler_create(&rcfg, &resampler) == AVF_OK);
+        constexpr size_t frames = 4411;
+        std::vector<float> stereo(frames * 2);
+        for (size_t i = 0; i < stereo.size(); ++i) stereo[i] = std::sin(static_cast<float>(i) * 0.0123f);
+        const size_t capacity = frames * rcfg.out_sample_rate / in_rate + 64;
+        std::vector<float> whole(capacity * 2), blocked(capacity * 2);
+        size_t head = 0, tail = 0;
+        AVF_CHECK(avf_resampler_process(resampler, stereo.data(), frames, whole.data(), 1, &head) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(avf_resampler_process(resampler, stereo.data(), frames, whole.data(), capacity, &head) == AVF_OK);
+        AVF_CHECK(avf_resampler_flush(resampler, whole.data() + head * 2, capacity - head, &tail) == AVF_OK);
+        AVF_CHECK(head + tail == (frames * rcfg.out_sample_rate + in_rate - 1) / in_rate);
+        whole.resize((head + tail) * 2);
+
+        size_t pos = 0, used = 0;
+        while (pos < frames) {
+            const size_t n = std::min(frames - pos, 1 + pos % 197);
+            size_t written = 0;
+            AVF_CHECK(avf_resampler_process(resampler, stereo.data() + pos * 2, n,
+                                           blocked.data() + used * 2, capacity - used, &written) == AVF_OK);
+            pos += n;
+            used += written;
+        }
+        AVF_CHECK(avf_resampler_flush(resampler, blocked.data() + used * 2, capacity - used, &tail) == AVF_OK);
+        blocked.resize((used + tail) * 2);
+        AVF_CHECK(whole == blocked);
+        AVF_CHECK(avf_resampler_flush(resampler, blocked.data(), 0, &tail) == AVF_OK && tail == 0);
+        avf_resampler_free(resampler);
+    }
 
     // 4. WAV Save + Load + Resample round-trip
     const char * tmp_wav = "/tmp/avf_phase4_test.wav";

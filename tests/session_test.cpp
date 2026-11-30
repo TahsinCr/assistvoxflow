@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.hpp"
+#include "../src/pipeline/stt_work_queue.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,33 @@
     } while (0)
 
 int main() {
+    // Simulate a busy worker: B arrives while A is awaiting its final decode.
+    using Queue = assistvoxflow::pipeline::SttWorkQueue;
+    Queue queue(12);
+    const float a[] = {1, 2};
+    const float b[] = {3, 4};
+    AVF_CHECK(queue.push_partial(a, 1));
+    AVF_CHECK(queue.push_partial(a + 1, 1));
+    AVF_CHECK(queue.push_final({1, 2}));
+    AVF_CHECK(queue.push_partial(b, 2));
+    AVF_CHECK(queue.push_final({3, 4}));
+    AVF_CHECK(queue.pop().pcm == std::vector<float>({1, 2}));
+    AVF_CHECK(queue.pop().kind == Queue::Kind::Final);
+    AVF_CHECK(queue.pop().pcm == std::vector<float>({3, 4}));
+    AVF_CHECK(queue.pop().kind == Queue::Kind::Final && queue.empty());
+
+    Queue limited(5);
+    AVF_CHECK(limited.push_final({1, 2, 3}));
+    AVF_CHECK(limited.push_partial(b, 2));
+    AVF_CHECK(!limited.push_partial(b, 2));
+    AVF_CHECK(limited.push_final({3, 4}));
+    AVF_CHECK(!limited.pop().replay);
+    AVF_CHECK(limited.pop().replay);
+    AVF_CHECK(!limited.push_final(std::vector<float>(6)));
+    AVF_CHECK(limited.push_partial(a, 2));
+    AVF_CHECK(limited.pop().kind == Queue::Kind::Reset);
+    AVF_CHECK(limited.pop().kind == Queue::Kind::Partial && limited.empty());
+
     // 1. C++17 RAII wrapper capabilities & device discovery
     const auto caps = avf::capabilities();
     AVF_CHECK(caps.stt_enabled && caps.tts_enabled && caps.vad_enabled);

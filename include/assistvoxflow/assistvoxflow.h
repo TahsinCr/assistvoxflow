@@ -131,6 +131,7 @@ typedef struct avf_stt_stream_config_t {
     int32_t step_ms;                  /* inference interval in ms (0 => auto: 400 GPU / 600 CPU) */
     int32_t max_window_ms;            /* max rolling audio buffer in ms (default 15000) */
     int32_t align_att_tail_frames;    /* AlignAtt tail margin in 10ms frames (default 20 = 200ms) */
+    bool adaptive_final_refinement;  /* Balbal only. Opt in to skip the last pass on stable, high-margin text. */
     avf_stt_stream_callback_t on_transcript;
     void * user_data;
 } avf_stt_stream_config_t;
@@ -317,6 +318,13 @@ AVF_API avf_status_t avf_resampler_process(avf_resampler_t * resampler,
                                            float * out_f32,
                                            size_t out_frames_capacity,
                                            size_t * out_frames_written);
+/* Finish a finite sinc stream, emit the samples waiting for input and reset.
+ * Use output capacity for at least 16 * out_rate / in_rate + 1 frames.
+ * Linear conversion has no additional output at the end of a stream. */
+AVF_API avf_status_t avf_resampler_flush(avf_resampler_t * resampler,
+                                         float * out_f32,
+                                         size_t out_frames_capacity,
+                                         size_t * out_frames_written);
 
 AVF_API avf_status_t avf_audio_list_devices(bool capture,
                                             avf_audio_device_info_t * out_devices,

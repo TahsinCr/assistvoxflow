@@ -551,6 +551,34 @@ static napi_value js_resampler_process(napi_env env, napi_callback_info info) {
     return res;
 }
 
+static napi_value js_resampler_flush(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1];
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 1) {
+        napi_throw_type_error(env, NULL, "Expected resampler handle");
+        return NULL;
+    }
+    NodeResamplerWrap * w = (NodeResamplerWrap *)unwrap_ptr(env, argv[0]);
+    if (!w || !w->h) return NULL;
+    const uint64_t needed = 16u * (uint64_t)w->out_rate / w->in_rate + 1u;
+    if (needed > SIZE_MAX / sizeof(float) / w->out_channels) {
+        napi_throw_range_error(env, NULL, "Resampler output is too large");
+        return NULL;
+    }
+    const size_t cap = (size_t)needed;
+    float * out = (float *)malloc(cap * w->out_channels * sizeof(float));
+    if (!out) {
+        napi_throw_error(env, NULL, "Could not allocate resampler output");
+        return NULL;
+    }
+    size_t written = 0;
+    const avf_status_t status = avf_resampler_flush(w->h, out, cap, &written);
+    napi_value res = check_avf(env, status)
+        ? make_float32_copy(env, out, written * w->out_channels) : NULL;
+    free(out);
+    return res;
+}
+
 static napi_value js_resampler_free(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -1136,7 +1164,37 @@ typedef struct {
     napi_threadsafe_function tsfn_utterance;
     napi_threadsafe_function tsfn_partial;
     napi_threadsafe_function tsfn_vad;
+    napi_threadsafe_function tsfn_error;
 } NodeSessionWrap;
+
+typedef struct {
+    int32_t status;
+    char message[256];
+} ErrorEvent;
+
+static void call_js_session_error(napi_env env, napi_value cb, void * ctx, void * data) {
+    (void)ctx;
+    ErrorEvent * ev = (ErrorEvent *)data;
+    if (env && cb) {
+        napi_value undef, args[2];
+        if (napi_get_undefined(env, &undef) == napi_ok &&
+            napi_create_int32(env, ev->status, &args[0]) == napi_ok &&
+            napi_create_string_utf8(env, ev->message, NAPI_AUTO_LENGTH, &args[1]) == napi_ok) {
+            napi_call_function(env, undef, cb, 2, args, NULL);
+        }
+    }
+    free(ev);
+}
+
+static void c_on_session_error(avf_status_t status, const char * message, void * ud) {
+    NodeSessionWrap * w = (NodeSessionWrap *)ud;
+    if (!w || !w->tsfn_error) return;
+    ErrorEvent * ev = (ErrorEvent *)malloc(sizeof(*ev));
+    if (!ev) return;
+    ev->status = status;
+    snprintf(ev->message, sizeof(ev->message), "%s", message ? message : "");
+    if (napi_call_threadsafe_function(w->tsfn_error, ev, napi_tsfn_nonblocking) != napi_ok) free(ev);
+}
 
 typedef struct {
     bool is_speaking;
@@ -1272,6 +1330,7 @@ static void free_session_wrap(NodeSessionWrap * w) {
     if (w->tsfn_utterance) { napi_release_threadsafe_function(w->tsfn_utterance, napi_tsfn_release); w->tsfn_utterance = NULL; }
     if (w->tsfn_partial) { napi_release_threadsafe_function(w->tsfn_partial, napi_tsfn_release); w->tsfn_partial = NULL; }
     if (w->tsfn_vad) { napi_release_threadsafe_function(w->tsfn_vad, napi_tsfn_release); w->tsfn_vad = NULL; }
+    if (w->tsfn_error) { napi_release_threadsafe_function(w->tsfn_error, napi_tsfn_release); w->tsfn_error = NULL; }
     free(w);
 }
 
@@ -1285,6 +1344,10 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 
     NodeSessionWrap * w = (NodeSessionWrap *)calloc(1, sizeof(NodeSessionWrap));
+    if (!w) {
+        napi_throw_error(env, NULL, "Could not allocate session handle");
+        return NULL;
+    }
     avf_session_config_t cfg = avf_session_config_default();
 
     char * stt_p = NULL, * tts_p = NULL, * vad_p = NULL, * den_p = NULL, * lang = NULL, * prompt = NULL;
@@ -1325,6 +1388,7 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         cfg.stt_stream.step_ms = opt_i32(env, argv[0], "stepMs", cfg.stt_stream.step_ms);
         cfg.stt_stream.max_window_ms = opt_i32(env, argv[0], "maxWindowMs", cfg.stt_stream.max_window_ms);
         cfg.stt_stream.align_att_tail_frames = opt_i32(env, argv[0], "alignAttTailFrames", cfg.stt_stream.align_att_tail_frames);
+        cfg.stt_stream.adaptive_final_refinement = opt_bool(env, argv[0], "adaptiveFinalRefinement", false);
         cfg.denoise_mode = (avf_denoise_mode_t)opt_i32(env, argv[0], "denoiseMode", (int32_t)cfg.denoise_mode);
         cfg.end_silence_ms = opt_i32(env, argv[0], "endSilenceMs", cfg.end_silence_ms);
         cfg.pre_roll_ms = opt_i32(env, argv[0], "preRollMs", cfg.pre_roll_ms);
@@ -1361,8 +1425,26 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         }
     }
     cfg.user_data = w;
-    avf_status_t st = avf_session_create(&cfg, &w->handle);
+    bool error_callback_ok = true;
+    napi_value error_cb = NULL;
+    if (argc > 0 && get_opt_prop(env, argv[0], "onError", &error_cb)) {
+        napi_value name = NULL;
+        error_callback_ok =
+            napi_create_string_utf8(env, "avf_error", NAPI_AUTO_LENGTH, &name) == napi_ok &&
+            napi_create_threadsafe_function(env, error_cb, NULL, name, 16, 1, NULL, NULL, NULL,
+                                           call_js_session_error, &w->tsfn_error) == napi_ok;
+        if (error_callback_ok) {
+            napi_unref_threadsafe_function(env, w->tsfn_error);
+            cfg.on_error = c_on_session_error;
+        }
+    }
+    avf_status_t st = error_callback_ok ? avf_session_create(&cfg, &w->handle) : AVF_ERR_INVALID_ARG;
     free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang); free(prompt);
+    if (!error_callback_ok) {
+        free_session_wrap(w);
+        napi_throw_type_error(env, NULL, "Could not register session onError callback");
+        return NULL;
+    }
     if (!check_avf(env, st)) { free_session_wrap(w); return NULL; }
 
     napi_value ext = NULL;
@@ -1447,6 +1529,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "saveWav", NULL, js_save_wav, NULL, NULL, NULL, napi_default, NULL },
         { "resamplerCreate", NULL, js_resampler_create, NULL, NULL, NULL, napi_default, NULL },
         { "resamplerProcess", NULL, js_resampler_process, NULL, NULL, NULL, napi_default, NULL },
+        { "resamplerFlush", NULL, js_resampler_flush, NULL, NULL, NULL, napi_default, NULL },
         { "resamplerFree", NULL, js_resampler_free, NULL, NULL, NULL, napi_default, NULL },
         { "audioProcCreate", NULL, js_audio_proc_create, NULL, NULL, NULL, napi_default, NULL },
         { "audioProcAnalyzeRender", NULL, js_audio_proc_analyze_render, NULL, NULL, NULL, napi_default, NULL },

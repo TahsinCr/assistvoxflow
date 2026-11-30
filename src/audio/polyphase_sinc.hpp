@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace assistvoxflow::audio {
@@ -25,10 +26,8 @@ public:
         in_sr_ = in_sr;
         out_sr_ = out_sr;
         channels_ = channels;
-        step_ = static_cast<double>(in_sr) / static_cast<double>(out_sr);
-        history_.assign(static_cast<size_t>(kTaps * channels_), 0.0f);
-        hist_len_ = kHalfTaps;
-        in_consumed_ = 0.0;
+        history_.assign(static_cast<size_t>(kTaps) * channels_, 0.0f);
+        reset();
         if (in_sr_ == out_sr_) {
             table_.clear();
             return true;
@@ -39,8 +38,24 @@ public:
 
     void reset() {
         std::fill(history_.begin(), history_.end(), 0.0f);
-        hist_len_ = kHalfTaps;
-        in_consumed_ = 0.0;
+        next_frame_ = 0;
+        phase_ = 0;
+        has_input_ = false;
+    }
+
+    size_t output_frames_for(size_t in_frames, bool final = false) const {
+        if (in_sr_ == out_sr_) return in_frames;
+        if (in_frames == 0 && (!final || !has_input_)) return 0;
+        constexpr auto max_count = std::numeric_limits<size_t>::max();
+        const uint64_t rate = static_cast<uint64_t>(out_sr_);
+        if (in_frames > (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / rate) - kTaps) {
+            return max_count;
+        }
+        const int64_t limit = static_cast<int64_t>(in_frames) - (final ? 0 : kHalfTaps);
+        if (limit <= next_frame_) return 0;
+        const uint64_t ticks = static_cast<uint64_t>(limit - next_frame_) * rate - phase_;
+        const uint64_t frames = 1 + (ticks - 1) / static_cast<uint64_t>(in_sr_);
+        return frames > max_count ? max_count : static_cast<size_t>(frames);
     }
 
     // Stateful streaming process: resamples interleaved float32 frames.
@@ -48,27 +63,25 @@ public:
     size_t process(const float * in_f32,
                    size_t in_frames,
                    float * out_f32,
-                   size_t out_frames_cap) {
-        if (!in_f32 || !out_f32 || in_frames == 0 || out_frames_cap == 0) return 0;
+                   size_t out_frames_cap,
+                   bool final = false) {
+        if ((!in_f32 && in_frames > 0) || !out_f32 || (in_frames == 0 && !final)) return 0;
+        const size_t needed = output_frames_for(in_frames, final);
+        if (needed > out_frames_cap) return 0;
         if (in_sr_ == out_sr_) {
-            const size_t n = std::min(in_frames, out_frames_cap);
-            std::memcpy(out_f32, in_f32, n * static_cast<size_t>(channels_) * sizeof(float));
-            return n;
+            if (in_frames > 0 && out_f32 != in_f32) {
+                std::memmove(out_f32, in_f32, in_frames * static_cast<size_t>(channels_) * sizeof(float));
+            }
+            return in_frames;
         }
 
         const size_t ch = static_cast<size_t>(channels_);
         size_t out_written = 0;
 
-        // Helper to read frame idx where idx < kTaps reads from history_ tail
-        // (anchored so history_ ends right before in_f32[0]) or from in_f32.
-        // We index input position `p` relative to the start of the pre-padded stream:
-        // virtual index in [-kHalfTaps .. in_frames - 1].
-        const double limit = static_cast<double>(in_frames) - 1e-9;
-
         auto sample_at = [&](int64_t idx, size_t c) -> float {
             if (idx < 0) {
-                const int64_t h_idx = static_cast<int64_t>(kHalfTaps) + idx;
-                if (h_idx >= 0 && h_idx < kTaps) {
+                const int64_t h_idx = kTaps + idx;
+                if (h_idx >= 0) {
                     return history_[static_cast<size_t>(h_idx) * ch + c];
                 }
                 return 0.0f;
@@ -79,13 +92,15 @@ public:
             return 0.0f;
         };
 
-        while (in_consumed_ < limit && out_written < out_frames_cap) {
-            const double center = in_consumed_;
-            const int64_t base_i = static_cast<int64_t>(std::floor(center));
-            const double frac = center - static_cast<double>(base_i); // [0, 1)
+        const uint64_t rate = static_cast<uint64_t>(out_sr_);
+        const int64_t step = in_sr_ / out_sr_;
+        const uint64_t step_remainder = static_cast<uint64_t>(in_sr_ % out_sr_);
+        const double phase_scale = static_cast<double>(kPhases) / static_cast<double>(rate);
+        while (out_written < needed) {
+            const int64_t base_i = next_frame_;
 
             // Phase p corresponds to sub-sample offset frac.
-            const double phase_f = frac * static_cast<double>(kPhases);
+            const double phase_f = static_cast<double>(phase_) * phase_scale;
             int32_t p0 = static_cast<int32_t>(phase_f);
             if (p0 >= kPhases) p0 = kPhases - 1;
             const int32_t p1 = p0 + 1;
@@ -133,19 +148,27 @@ public:
             }
 
             ++out_written;
-            in_consumed_ += step_;
+            phase_ += step_remainder;
+            next_frame_ += step;
+            if (phase_ >= rate) {
+                phase_ -= rate;
+                ++next_frame_;
+            }
         }
 
-        // Shift in_f32 tail into history_ and advance in_consumed_ by in_frames
-        if (in_frames >= static_cast<size_t>(kHalfTaps)) {
-            const float * tail = in_f32 + (in_frames - static_cast<size_t>(kHalfTaps)) * ch;
-            std::memcpy(history_.data(), tail, static_cast<size_t>(kHalfTaps) * ch * sizeof(float));
-        } else {
-            const size_t keep = static_cast<size_t>(kHalfTaps) - in_frames;
-            std::memmove(history_.data(), history_.data() + in_frames * ch, keep * ch * sizeof(float));
-            std::memcpy(history_.data() + keep * ch, in_f32, in_frames * ch * sizeof(float));
+        if (final) {
+            reset();
+        } else if (in_frames > 0) {
+            const size_t added = std::min(in_frames, static_cast<size_t>(kTaps));
+            const size_t keep = kTaps - added;
+            if (keep > 0) {
+                std::memmove(history_.data(), history_.data() + added * ch, keep * ch * sizeof(float));
+            }
+            std::memcpy(history_.data() + keep * ch, in_f32 + (in_frames - added) * ch,
+                        added * ch * sizeof(float));
+            next_frame_ -= static_cast<int64_t>(in_frames);
+            has_input_ = true;
         }
-        in_consumed_ -= static_cast<double>(in_frames);
         return out_written;
     }
 
@@ -203,9 +226,9 @@ private:
     int32_t in_sr_ = 48000;
     int32_t out_sr_ = 16000;
     int32_t channels_ = 1;
-    double step_ = 3.0;
-    double in_consumed_ = 0.0;
-    int32_t hist_len_ = kHalfTaps;
+    int64_t next_frame_ = 0;
+    uint64_t phase_ = 0;
+    bool has_input_ = false;
     std::vector<float> history_;
     std::vector<float> table_;
 };
