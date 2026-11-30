@@ -1,4 +1,5 @@
 import express, { Request, Response } from 'express';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -13,6 +14,8 @@ import { encodeWavInt16, float32ToPcm16Bytes, pcm16BytesToFloat32, withTempAudio
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../../..');
 const MODELS_DIR = path.join(ROOT, 'data', 'models');
+const REPORTS_DIR = path.join(ROOT, 'benchmarks', 'reports');
+const BENCH_SCRIPT = path.join(ROOT, 'benchmarks', 'run_benchmark.py');
 const CONFIG_PATH = path.join(ROOT, 'data', 'workbench.config.json');
 const CATALOG_PATH = path.join(ROOT, 'manifests', 'models.catalog.json');
 const WEB_DIST_DIR = path.join(ROOT, 'tools', 'workbench', 'web', 'dist');
@@ -656,6 +659,215 @@ app.post('/api/barge-in-benchmark', async (req: Request, res: Response) => {
   } catch (err: any) {
     res.status(400).json({ detail: err.message });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Hardware Benchmark Suite Runner & Saved Reports (benchmarks/reports/)
+// ---------------------------------------------------------------------------
+
+const REPORT_FILE_RE = /^[A-Za-z0-9_.-]+\.(json|md)$/;
+const ALLOWED_SUITES = new Set(['tts', 'stt', 'vad', 'denoiser', 'audio_proc', 'session']);
+const ALLOWED_BACKENDS = new Set(['auto', 'gpu', 'cpu', 'vulkan']);
+const SAFE_ARG_RE = /^[A-Za-z0-9_,./-]+$/;
+
+function listSavedBenchmarkReports() {
+  fs.mkdirSync(REPORTS_DIR, { recursive: true });
+  const files = fs.readdirSync(REPORTS_DIR).filter((f) => REPORT_FILE_RE.test(f));
+  const grouped = new Map<
+    string,
+    { id: string; json_file: string | null; md_file: string | null; mtime_ms: number; size_kb: number; summary: any }
+  >();
+
+  for (const file of files) {
+    const ext = file.endsWith('.json') ? '.json' : '.md';
+    const id = file.slice(0, -ext.length);
+    const full = path.join(REPORTS_DIR, file);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    let entry = grouped.get(id);
+    if (!entry) {
+      entry = { id, json_file: null, md_file: null, mtime_ms: st.mtimeMs, size_kb: 0, summary: null };
+      grouped.set(id, entry);
+    }
+    if (st.mtimeMs > entry.mtime_ms) entry.mtime_ms = st.mtimeMs;
+    entry.size_kb = Math.round((entry.size_kb + st.size / 1024) * 10) / 10;
+    if (ext === '.json') {
+      entry.json_file = file;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+        const suiteKeys = parsed?.suites && typeof parsed.suites === 'object' ? Object.keys(parsed.suites) : [];
+        entry.summary = {
+          timestamp_utc: parsed?.timestamp_utc || null,
+          primary_device: parsed?.hardware?.primary_device || null,
+          os: parsed?.hardware?.os || null,
+          arch: parsed?.hardware?.arch || null,
+          suites: suiteKeys,
+        };
+      } catch {
+        // Ignore malformed JSON preview metadata
+      }
+    } else {
+      entry.md_file = file;
+    }
+  }
+
+  return Array.from(grouped.values()).sort((a, b) => b.mtime_ms - a.mtime_ms);
+}
+
+app.get('/api/benchmark/reports', (_req: Request, res: Response) => {
+  try {
+    res.json({ reports: listSavedBenchmarkReports() });
+  } catch (err: any) {
+    res.status(500).json({ detail: err.message });
+  }
+});
+
+app.get('/api/benchmark/reports/:filename', (req: Request, res: Response) => {
+  const filename = String(req.params.filename || '');
+  if (!REPORT_FILE_RE.test(filename)) {
+    res.status(400).json({ detail: 'Invalid report filename' });
+    return;
+  }
+  const full = path.join(REPORTS_DIR, filename);
+  if (!fs.existsSync(full)) {
+    res.status(404).json({ detail: 'Report not found' });
+    return;
+  }
+  if (filename.endsWith('.json')) {
+    res.type('application/json').send(fs.readFileSync(full, 'utf8'));
+  } else {
+    res.type('text/markdown; charset=utf-8').send(fs.readFileSync(full, 'utf8'));
+  }
+});
+
+app.post('/api/benchmark/run', (req: Request, res: Response) => {
+  if (!fs.existsSync(BENCH_SCRIPT)) {
+    res.status(404).json({ detail: 'benchmarks/run_benchmark.py not found' });
+    return;
+  }
+  const b = (req.body || {}) as Record<string, any>;
+  const suites = Array.isArray(b.suites)
+    ? b.suites.map((s) => String(s).trim()).filter((s) => ALLOWED_SUITES.has(s))
+    : ['tts', 'stt'];
+  const backends = Array.isArray(b.backends)
+    ? b.backends.map((x) => String(x).trim()).filter((x) => ALLOWED_BACKENDS.has(x))
+    : ['auto'];
+  if (suites.length === 0 || backends.length === 0) {
+    res.status(400).json({ detail: 'Select at least one valid suite and backend' });
+    return;
+  }
+
+  const warmup = Math.max(0, Math.min(10, Math.trunc(asNum(b.warmup, 1))));
+  const runs = Math.max(1, Math.min(20, Math.trunc(asNum(b.runs, 3))));
+  const deviceIdx = Math.trunc(asNum(b.device_index, -1));
+  const threads = Math.max(0, Math.min(64, Math.trunc(asNum(b.threads, 0))));
+  const saveReport = asBool(b.save, true);
+
+  const args = [
+    BENCH_SCRIPT,
+    '--suite',
+    suites.join(','),
+    '--backends',
+    backends.join(','),
+    '--device-index',
+    String(deviceIdx),
+    '--threads',
+    String(threads),
+    '--warmup',
+    String(warmup),
+    '--runs',
+    String(runs),
+  ];
+
+  const ttsModels = String(b.tts_models || '').trim();
+  if (ttsModels && ttsModels !== 'auto' && SAFE_ARG_RE.test(ttsModels)) {
+    args.push('--tts-models', ttsModels);
+  }
+  const sttModels = String(b.stt_models || '').trim();
+  if (sttModels && sttModels !== 'auto' && SAFE_ARG_RE.test(sttModels)) {
+    args.push('--stt-models', sttModels);
+  }
+  const ttsLang = String(b.tts_lang || '').trim();
+  if (ttsLang && SAFE_ARG_RE.test(ttsLang)) args.push('--tts-lang', ttsLang);
+  const sttLang = String(b.stt_lang || '').trim();
+  if (sttLang && SAFE_ARG_RE.test(sttLang)) args.push('--stt-lang', sttLang);
+
+  const compare = String(b.compare || '').trim();
+  if (compare) {
+    if (!REPORT_FILE_RE.test(compare) || !compare.endsWith('.json')) {
+      res.status(400).json({ detail: 'Invalid compare report filename' });
+      return;
+    }
+    const comparePath = path.join(REPORTS_DIR, compare);
+    if (fs.existsSync(comparePath)) args.push('--compare', comparePath);
+  }
+  if (!saveReport) {
+    args.push('--no-save');
+  } else {
+    fs.mkdirSync(REPORTS_DIR, { recursive: true });
+    args.push('--out-dir', REPORTS_DIR);
+  }
+
+  const beforeFiles = new Set(fs.existsSync(REPORTS_DIR) ? fs.readdirSync(REPORTS_DIR) : []);
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendSse = (event: string, data: any) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const venvPy = path.join(ROOT, '.venv', 'bin', 'python');
+  const pythonBin = fs.existsSync(venvPy) ? venvPy : 'python3';
+  const env = { ...process.env };
+  delete env.VK_LOADER_DRIVERS_DISABLE;
+  const sharedLib = path.join(ROOT, 'build', 'libassistvoxflow.so');
+  if (fs.existsSync(sharedLib)) env.ASSISTVOXFLOW_LIB = sharedLib;
+  env.PYTHONUNBUFFERED = '1';
+
+  sendSse('log', { line: `$ ${path.basename(pythonBin)} ${args.map((a) => path.basename(a) === 'run_benchmark.py' ? 'benchmarks/run_benchmark.py' : a).join(' ')}` });
+
+  const child = spawn(pythonBin, args, { cwd: ROOT, env });
+  let closed = false;
+
+  const pushChunk = (buf: Buffer) => {
+    const text = buf.toString('utf8');
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (line) sendSse('log', { line });
+    }
+  };
+
+  child.stdout.on('data', pushChunk);
+  child.stderr.on('data', pushChunk);
+
+  req.on('close', () => {
+    closed = true;
+    if (!child.killed) {
+      child.kill('SIGTERM');
+    }
+  });
+
+  child.on('error', (err) => {
+    sendSse('log', { line: `[ERR] ${err.message}` });
+    sendSse('done', { code: 1, ok: false, new_reports: [] });
+    if (!res.writableEnded) res.end();
+  });
+
+  child.on('close', (code) => {
+    if (closed) return;
+    const afterFiles = fs.existsSync(REPORTS_DIR) ? fs.readdirSync(REPORTS_DIR) : [];
+    const newReports = afterFiles.filter((f) => !beforeFiles.has(f) && REPORT_FILE_RE.test(f));
+    sendSse('done', { code: code ?? 1, ok: code === 0, new_reports: newReports });
+    if (!res.writableEnded) res.end();
+  });
 });
 
 if (fs.existsSync(WEB_DIST_DIR)) {
