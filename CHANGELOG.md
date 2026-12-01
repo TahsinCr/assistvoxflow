@@ -4,18 +4,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-### Changed
-
-- Updated the Workbench frontend to Lucide React 1, Vite 8, and the Vite React plugin 6.
-- Updated GitHub Actions and Workbench build dependencies. The server now uses Express 5 and Multer 2, and both Workbench packages build with TypeScript 7.
-
-### Fixed
-
-- Configured an install destination for public GGML headers when packaging shared backends.
-- Use npm Trusted Publishing in the tag workflow and document the one-time first-package publication.
-- Provisioned virtual duplex audio for Linux CI and used a current Python interpreter for archive extraction while retaining Python 3.10 and 3.11 as SDK test targets.
-- Added a hosted smoke test for Workbench startup and client-side route fallback.
-
 ## [1.0.0-beta] - 2026-12-01
 
 ### Added
@@ -34,6 +22,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added CodeQL, dependency review, and tag-gated publishing to PyPI, npm, and GitHub Releases. Beta tags publish to the npm beta channel and create GitHub prereleases.
 - Exposed release version information through the C and C++ APIs, Python, Node.js, and the CLI. The numeric native ABI version is available separately.
 - Added installed CMake package targets, a portable Linux CPU packaging preset, standalone SDK builds with bundled model catalogs, and installed-artifact checks.
+- Added a hosted smoke test for Workbench startup and client-side route fallback.
 
 ### Changed
 
@@ -46,6 +35,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Deferred unnecessary hardware probes, consolidated Workbench file and telemetry queries, and applied model-specific default quantization consistently.
 - Added configuration and timing metadata to benchmark reports, including active backends, first-audio latency, real-time factor, and compatible-input comparisons. The Workbench also exposes audio effect comparisons and model resource snapshots.
 - Updated documentation, package metadata, release validation, and package discovery for SDKs installed outside the repository.
+- Updated the Workbench frontend to Lucide React 1, Vite 8, and the Vite React plugin 6.
+- Updated GitHub Actions and Workbench build dependencies. The server now uses Express 5 and Multer 2, and both Workbench packages build with TypeScript 7.
 
 ### Fixed
 
@@ -56,6 +47,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Keep the Workbench catalog consistent when files are removed during listing. Scope file operations to valid audio and model assets, and keep browser PCM resampling and playback state continuous.
 - Compare benchmark runs only when their inputs, backend, and settings match. Record actual session callback timing and avoid loading references for unused benchmark suites.
 - Reject SDK/native ABI mismatches and prevent out-of-bounds device result iteration when the reported device count changes.
+- Configured an install destination for public GGML headers when packaging shared backends.
+- Switched the npm tag workflow to Trusted Publishing and documented the one-time initial package publication.
+- Provisioned virtual duplex audio for Linux CI and used a current Python interpreter for archive extraction while retaining Python 3.10 and 3.11 as SDK test targets.
 
 ### Known limitations
 
