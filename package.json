@@ -46,6 +46,7 @@
     "LICENSE",
     "NOTICE",
     "CHANGELOG.md",
+    "README-TR.md",
     "COPYRIGHT",
     "docs/*.md",
     "benchmarks/README.md",

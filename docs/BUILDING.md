@@ -50,12 +50,65 @@ The Release workflow can be run manually to validate and collect artifacts. A ma
 
 CI compiles and tests C and C++ on Linux x86-64 (CPU and Vulkan), macOS arm64, and Windows x86-64. On each CPU platform, CI reuses a single native build to install and exercise the Python wheel on 3.10 through 3.15 and the npm tarball on Node.js 18, 20, 22, 24, and 26. The Python SDK uses ctypes and the Node.js SDK uses Node-API. The Vulkan job verifies build and execution on the runner's available drivers. Release checks also exercise real Whisper, Balbal, Supertonic, and GTCRN models on Linux CPU. Linux and macOS reuse compiler caches, all native platforms cache the pinned Abseil build, and release model downloads are cached separately. CodeQL analyzes C/C++, Python, and JavaScript/TypeScript. Dependency review runs on relevant pull requests and Dependabot tracks supported manifests.
 
-Register the following publishers before pushing the first release tag:
+### Configure PyPI
 
-- **PyPI** — Set up a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for `assistvoxflow`, repository `TahsinCr/assistvoxflow`, workflow `release.yml`, environment `pypi`.
-- **npm** — For a new package, run the release workflow manually to generate the verified tarball. Publish that tarball from an authenticated npm session using the appropriate dist-tag, such as `beta` for a beta release. Then register a [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) on the package for the same repository and workflow, with environment `npm` and direct publish enabled. Tag-triggered runs use OIDC and verify the integrity of versions already on the registry.
+Sign in to [PyPI's account Publishing page](https://pypi.org/manage/account/publishing/) and add a GitHub Actions publisher under **Add a new pending publisher**. A pending publisher creates the project on its first successful upload. PyPI accepts this release as `1.0.0b0`. [PyPI pending publisher documentation](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+
+| PyPI field | Value |
+| --- | --- |
+| Project name | `assistvoxflow` |
+| Owner | `TahsinCr` |
+| Repository name | `assistvoxflow` |
+| Workflow name | `release.yml` |
+| Environment name | `pypi` |
+
+The GitHub workflow already references the `pypi` environment and requests `id-token: write`. Save the pending publisher before pushing the release tag. PyPI assigns the project name on the first successful upload.
+
+### Publish the first npm package
+
+Run the [Release workflow](https://github.com/TahsinCr/assistvoxflow/actions/workflows/release.yml) manually on `main`. Download its `verified-release` artifact from the successful run for the exact commit you intend to tag. Extract it and run the following commands in the directory containing the tarball and `SHA256SUMS`. Use `shasum -a 256 -c SHA256SUMS` on macOS.
+
+```sh
+sha256sum --check SHA256SUMS
+npm login --registry=https://registry.npmjs.org
+npm publish ./assistvoxflow-1.0.0-beta.tgz --access public --tag beta --registry=https://registry.npmjs.org
+npm view assistvoxflow@beta version --registry=https://registry.npmjs.org
+```
+
+Complete npm's two-factor authentication prompt if requested. The final command should return `1.0.0-beta`. The tag workflow checks the exact published tarball integrity before reusing that version. If the release contents change after the initial npm upload, prepare a fresh version before publishing again. [npm public package publishing](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/)
+
+### Configure npm Trusted Publishing
+
+Under **Packages → assistvoxflow → Settings → Trusted publishing** on npmjs.com, add a GitHub Actions publisher with these values.
+
+| npm field | Value |
+| --- | --- |
+| Organization or user | `TahsinCr` |
+| Repository | `assistvoxflow` |
+| Workflow filename | `release.yml` |
+| Environment name | `npm` |
+| Allowed actions | Enable direct publishing with `npm publish` |
+
+Configure the publisher when a new version is ready to publish through OIDC. npm requires a successful publish within two days of registration to keep a new publisher active. The beta tag reuses the verified manual upload. The first OIDC publish happens when the workflow uploads a later version. [npm Trusted Publishing documentation](https://docs.npmjs.com/trusted-publishers/)
+
+### Publish the beta tag
+
+After the npm bootstrap and PyPI setup, tag the same commit used for the verified artifact. Replace `RELEASE_COMMIT_SHA` in the command with the successful run's commit SHA.
+
+```sh
+git tag -a v1.0.0-beta RELEASE_COMMIT_SHA -m "Release v1.0.0-beta"
+git push origin refs/tags/v1.0.0-beta
+```
 
 Successful checks produce the Python wheel and source package, the npm tarball, and the native platform archives. The workflow publishes the verified SDK distributions to PyPI and npm. It then creates a GitHub Release with those packages, the native archives, and SHA-256 checksums. Beta tags publish on npm’s `beta` channel and are marked as prereleases on GitHub. The release workflow keeps registry credentials out of build and test jobs. Registry publications are separate operations, so a failed publishing job can require a rerun after another registry has already accepted the version.
+
+## Native distribution options
+
+The beta distributes the C/C++ runtime through [GitHub Releases](https://github.com/TahsinCr/assistvoxflow/releases). Extract the archive for your target platform, set `CMAKE_PREFIX_PATH` to the extracted prefix, and link `avf::assistvoxflow` as shown above. The native archive also includes the CLI and Node-API addon. Model weights are distributed separately.
+
+A [vcpkg overlay port](https://learn.microsoft.com/en-us/vcpkg/concepts/overlay-ports) fits the existing CMake build. It can pin the source tag and checksum, declare the native dependencies, and test the installed CMake target on each supported platform. A port can later be submitted to the [curated vcpkg registry](https://learn.microsoft.com/en-us/vcpkg/contributing/maintainer-guide) for review.
+
+[Conan Center](https://github.com/conan-io/conan-center-index/tree/master/docs/adding_packages) also accepts recipes through pull requests and builds packages for supported compiler and platform profiles. A vcpkg overlay is a smaller first step for this repository because it can use the existing CMake install rules.
 
 ## Workbench and model-backed tests
 

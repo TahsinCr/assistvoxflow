@@ -23,6 +23,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Exposed release version information through the C and C++ APIs, Python, Node.js, and the CLI. The numeric native ABI version is available separately.
 - Added installed CMake package targets, a portable Linux CPU packaging preset, standalone SDK builds with bundled model catalogs, and installed-artifact checks.
 - Added a hosted smoke test for Workbench startup and client-side route fallback.
+- Added a Turkish README, language navigation, and PyPI and npm badges. Documented first-time registry setup and C/C++ distribution options.
 
 ### Changed
 
@@ -48,7 +49,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Compare benchmark runs only when their inputs, backend, and settings match. Record actual session callback timing and avoid loading references for unused benchmark suites.
 - Reject SDK/native ABI mismatches and prevent out-of-bounds device result iteration when the reported device count changes.
 - Configured an install destination for public GGML headers when packaging shared backends.
-- Switched the npm tag workflow to Trusted Publishing and documented the one-time initial package publication.
+- Switched the npm tag workflow to Trusted Publishing, documented the one-time initial package publication, and pinned the npm packaging toolchain for integrity checks.
 - Provisioned virtual duplex audio for Linux CI and used a current Python interpreter for archive extraction while retaining Python 3.10 and 3.11 as SDK test targets.
 
 ### Known limitations
