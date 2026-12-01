@@ -1045,7 +1045,7 @@ app.post('/api/benchmark/run', (req: Request, res: Response) => {
 
 if (fs.existsSync(WEB_DIST_DIR)) {
   app.use(express.static(WEB_DIST_DIR));
-  app.get('*', (_req: Request, res: Response) => {
+  app.get(/.*/, (_req: Request, res: Response) => {
     res.sendFile(path.join(WEB_DIST_DIR, 'index.html'));
   });
 }

@@ -11,7 +11,7 @@ export function pcm16ToFloat32(buf: ArrayBuffer): Float32Array {
 }
 
 /** Convert 16 kHz mono Float32 PCM in [-1, 1] into Int16 PCM bytes for WebSocket streaming. */
-export function float32ToPcm16(samples: Float32Array): Int16Array {
+export function float32ToPcm16(samples: Float32Array): Int16Array<ArrayBuffer> {
   const out = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
     out[i] = toPcm16Sample(samples[i]);
