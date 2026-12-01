@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- GitHub Releases are published manually using the verified workflow artifacts. Tag pushes still trigger automated publishing to PyPI and npm.
+
 ## [1.0.0-beta] - 2026-12-01
 
 ### Added

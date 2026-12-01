@@ -148,34 +148,3 @@ jobs:
             fi
             npm publish "$file" --access public --tag "$dist_tag"
           fi
-
-  github-release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [pypi, npm]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: verified-release
-          path: dist
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v heading="## [$version]" '
-            index($0, heading) == 1 { entry = 1; next }
-            entry && (/^## \[/ || /^\[[^]]+\]:/) { exit }
-            entry { print }
-          ' CHANGELOG.md > release-notes.md
-          grep -q '[^[:space:]]' release-notes.md
-          flags=(--verify-tag --notes-file release-notes.md)
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}"
