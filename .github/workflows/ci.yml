@@ -34,11 +34,11 @@ jobs:
     env:
       ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.10'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install Linux build dependencies
@@ -65,7 +65,7 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: brew install ccache ninja
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: abseil
         with:
           path: .ci-deps/install
@@ -81,13 +81,13 @@ jobs:
             -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
           cmake --build .ci-deps/build --config Release --parallel 4
           cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: runner.os != 'Windows'
         with:
           path: .ci-ccache
           key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: inputs.package-native && matrix.name == 'linux-cpu'
         with:
           path: data/models
@@ -108,7 +108,7 @@ jobs:
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:
           name: native-${{ matrix.name }}
@@ -119,16 +119,16 @@ jobs:
   sdk-packages:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: python -m pip install build twine
       - run: python tools/package_release.py --sdk-only --output-dir sdk-dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-distributions
           path: |
@@ -158,18 +158,18 @@ jobs:
           - {python: '3.15', node: '26'}
     runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.runtime.python }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.runtime.node }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-${{ matrix.platform.name }}
           path: native-dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sdk-distributions
           path: sdk-dist
@@ -178,11 +178,11 @@ jobs:
   sdk-types:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.10'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - run: python -m pip install numpy pyright
@@ -198,8 +198,8 @@ jobs:
       run:
         working-directory: tools/workbench/${{ matrix.component }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
