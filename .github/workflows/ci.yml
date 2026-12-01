@@ -113,6 +113,7 @@ jobs:
         shell: bash
         env:
           NATIVE_ARGS: ${{ matrix.args }}
+          CL: ${{ runner.os == 'Windows' && '/MP2' || '' }}
           ARCHIVE_ARGS: ${{ (inputs.package-native || matrix.name != 'linux-vulkan') && '--archive-dir native-dist' || '' }}
           MODEL_ARGS: ${{ inputs.package-native && matrix.name == 'linux-cpu' && '--test-models' || '' }}
         run: |
