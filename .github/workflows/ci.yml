@@ -34,11 +34,11 @@ jobs:
     env:
       ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
-      - uses: actions/setup-node@v6
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install Linux build dependencies
@@ -47,7 +47,15 @@ jobs:
           VULKAN_PACKAGES: ${{ matrix.name == 'linux-vulkan' && 'libvulkan-dev glslc mesa-vulkan-drivers' || '' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build ccache $VULKAN_PACKAGES
+          sudo apt-get install -y --no-install-recommends ninja-build ccache pulseaudio pulseaudio-utils $VULKAN_PACKAGES
+      - name: Configure virtual duplex audio
+        if: runner.os == 'Linux'
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=avf_ci
+          pactl set-default-sink avf_ci
+          pactl set-default-source avf_ci.monitor
+          echo "AVF_TEST_REQUIRE_AUDIO_DEVICES=1" >> "$GITHUB_ENV"
       - name: Fetch pinned Vulkan and SPIR-V headers
         if: matrix.name == 'linux-vulkan'
         run: |
@@ -65,7 +73,7 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: brew install ccache ninja
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v6
         id: abseil
         with:
           path: .ci-deps/install
@@ -81,13 +89,18 @@ jobs:
             -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
           cmake --build .ci-deps/build --config Release --parallel 4
           cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
-      - uses: actions/cache@v4
+      - uses: actions/cache/save@v6
+        if: steps.abseil.outputs.cache-hit != 'true'
+        with:
+          path: .ci-deps/install
+          key: ${{ steps.abseil.outputs.cache-primary-key }}
+      - uses: actions/cache@v6
         if: runner.os != 'Windows'
         with:
           path: .ci-ccache
           key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: inputs.package-native && matrix.name == 'linux-cpu'
         with:
           path: data/models
@@ -108,7 +121,7 @@ jobs:
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:
           name: native-${{ matrix.name }}
@@ -119,16 +132,16 @@ jobs:
   sdk-packages:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: python -m pip install build twine
       - run: python tools/package_release.py --sdk-only --output-dir sdk-dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-distributions
           path: |
@@ -158,31 +171,39 @@ jobs:
           - {python: '3.15', node: '26'}
     runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: sdk-python
         with:
           python-version: ${{ matrix.runtime.python }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-python@v7
+        if: matrix.runtime.python == '3.10' || matrix.runtime.python == '3.11'
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.runtime.node }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-${{ matrix.platform.name }}
           path: native-dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: sdk-distributions
           path: sdk-dist
-      - run: python tools/ci_sdk.py native-dist sdk-dist
+      - shell: bash
+        env:
+          SDK_PYTHON: ${{ steps.sdk-python.outputs.python-path }}
+        run: python tools/ci_sdk.py native-dist sdk-dist --python "$SDK_PYTHON"
 
   sdk-types:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.10'
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - run: python -m pip install numpy pyright
@@ -191,18 +212,25 @@ jobs:
 
   workbench:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        component: [server, web]
-    defaults:
-      run:
-        working-directory: tools/workbench/${{ matrix.component }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: tools/workbench/${{ matrix.component }}/package-lock.json
-      - run: npm ci
-      - run: npm run build
+          cache-dependency-path: tools/workbench/*/package-lock.json
+      - name: Build Workbench
+        run: |
+          npm ci --prefix tools/workbench/web
+          npm run build --prefix tools/workbench/web
+          npm ci --prefix tools/workbench/server
+          npm run build --prefix tools/workbench/server
+      - name: Test server and SPA routing
+        run: |
+          PORT=8765 node tools/workbench/server/dist/index.js &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8765/ -o "$RUNNER_TEMP/workbench-index.html"
+          curl --fail --silent --show-error http://127.0.0.1:8765/workbench/test -o "$RUNNER_TEMP/workbench-route.html"
+          cmp "$RUNNER_TEMP/workbench-index.html" "$RUNNER_TEMP/workbench-route.html"
+          curl --fail --silent --show-error http://127.0.0.1:8765/api/config -o /dev/null

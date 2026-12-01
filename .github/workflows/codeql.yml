@@ -29,12 +29,12 @@ jobs:
           - {language: python, mode: none}
           - {language: javascript-typescript, mode: none}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - if: matrix.mode == 'manual'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libnode-dev ninja-build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: matrix.mode == 'manual'
         id: abseil
         with:
