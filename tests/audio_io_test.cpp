@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -157,6 +158,21 @@ int main() {
     AVF_CHECK(loaded.n_samples == out_written);
     avf_audio_buffer_free(&loaded);
     std::remove(tmp_wav);
+
+    avf_audio_stream_config_t oversized = avf_audio_stream_config_default();
+    oversized.ring_buffer_ms = std::numeric_limits<int32_t>::max();
+    avf_audio_stream_t * rejected_stream = nullptr;
+    oversized.mode = AVF_AUDIO_CAPTURE;
+    AVF_CHECK(avf_audio_stream_create(&oversized, &rejected_stream) == AVF_ERR_INVALID_ARG);
+    AVF_CHECK(rejected_stream == nullptr);
+    oversized.mode = AVF_AUDIO_PLAYBACK;
+    oversized.capture_sample_rate = 16000;
+    oversized.playback_sample_rate = 0;
+    oversized.playback_channels = 1;
+    // Fits in the frame count type, but exceeds the signed byte offset range.
+    oversized.ring_buffer_ms = std::numeric_limits<int32_t>::max() / (16 * sizeof(float)) + 1;
+    AVF_CHECK(avf_audio_stream_create(&oversized, &rejected_stream) == AVF_ERR_INVALID_ARG);
+    AVF_CHECK(rejected_stream == nullptr);
 
     // 5. Real-time Duplex Stream create / write_playback / start / stop / clear_playback
     if (cap_count == 0 || pb_count == 0) {

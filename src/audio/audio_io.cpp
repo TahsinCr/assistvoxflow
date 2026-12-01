@@ -20,6 +20,21 @@
 
 namespace {
 
+bool audio_ring_capacity(int32_t sample_rate, int32_t channels, int32_t duration_ms,
+                         ma_uint32 fallback_frames, ma_uint32 & capacity_frames) {
+    // Miniaudio reserves the high offset bit for wraparound and aligns the buffer.
+    constexpr uint64_t max_bytes = std::numeric_limits<int32_t>::max() - (MA_SIMD_ALIGNMENT - 1);
+    const uint64_t bytes_per_frame = static_cast<uint64_t>(channels) * sizeof(float);
+    const uint64_t requested_frames =
+        static_cast<uint64_t>(sample_rate) * static_cast<uint64_t>(duration_ms) / 1000;
+    const uint64_t frames = requested_frames == 0 ? fallback_frames : requested_frames;
+    if (frames > max_bytes / bytes_per_frame) {
+        return false;
+    }
+    capacity_frames = static_cast<ma_uint32>(frames);
+    return true;
+}
+
 inline void avf_rb_write_f32(ma_pcm_rb * rb, const float * src, size_t frames, ma_uint32 channels) {
     ma_uint32 remaining = static_cast<ma_uint32>(frames);
     size_t offset_frames = 0;
@@ -499,14 +514,27 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         config->period_size_ms <= 0 || config->ring_buffer_ms <= 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid sample rates, channels, or buffer sizes");
     }
+    const int32_t playback_sample_rate =
+        config->playback_sample_rate == 0 ? config->capture_sample_rate : config->playback_sample_rate;
+    ma_uint32 capture_ring_frames = 0;
+    ma_uint32 playback_ring_frames = 0;
+    if (config->mode != AVF_AUDIO_PLAYBACK && !config->on_capture &&
+        !audio_ring_capacity(config->capture_sample_rate, config->capture_channels,
+                             config->ring_buffer_ms, 1600, capture_ring_frames)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Capture ring buffer exceeds the supported byte capacity");
+    }
+    if (config->mode != AVF_AUDIO_CAPTURE &&
+        !audio_ring_capacity(playback_sample_rate, config->playback_channels,
+                             config->ring_buffer_ms, 4800, playback_ring_frames)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Playback ring buffer exceeds the supported byte capacity");
+    }
     assistvoxflow::core::clear_last_error();
 
     auto * stream = new avf_audio_stream();
     stream->mode = config->mode;
     stream->capture_sample_rate = config->capture_sample_rate;
     stream->capture_channels = config->capture_channels;
-    stream->playback_sample_rate =
-        (config->playback_sample_rate == 0) ? config->capture_sample_rate : config->playback_sample_rate;
+    stream->playback_sample_rate = playback_sample_rate;
     stream->playback_channels = config->playback_channels;
     stream->on_capture = config->on_capture;
     stream->user_data = config->user_data;
@@ -561,12 +589,9 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
             dev_cfg.capture.pDeviceID = &cap_infos[config->capture_device_index].id;
         }
         if (!stream->on_capture) {
-            const ma_uint32 cap_rb_frames = static_cast<ma_uint32>(
-                (static_cast<uint64_t>(stream->capture_sample_rate) *
-                 static_cast<uint64_t>(config->ring_buffer_ms)) / 1000ULL);
             if (ma_pcm_rb_init(ma_format_f32,
                                static_cast<ma_uint32>(stream->capture_channels),
-                               cap_rb_frames > 0 ? cap_rb_frames : 1600,
+                               capture_ring_frames,
                                nullptr, nullptr, &stream->capture_rb) != MA_SUCCESS) {
                 avf_audio_stream_free(stream);
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init capture ring buffer");
@@ -614,12 +639,9 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
             }
             dev_cfg.playback.pDeviceID = &pb_infos[config->playback_device_index].id;
         }
-        const ma_uint32 pb_rb_frames = static_cast<ma_uint32>(
-            (static_cast<uint64_t>(stream->playback_sample_rate) *
-             static_cast<uint64_t>(config->ring_buffer_ms)) / 1000ULL);
         if (ma_pcm_rb_init(ma_format_f32,
                            static_cast<ma_uint32>(stream->playback_channels),
-                           pb_rb_frames > 0 ? pb_rb_frames : 4800,
+                           playback_ring_frames,
                            nullptr, nullptr, &stream->playback_rb) != MA_SUCCESS) {
             avf_audio_stream_free(stream);
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init playback ring buffer");
@@ -627,7 +649,7 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         stream->playback_rb_init = true;
         if (ma_pcm_rb_init(ma_format_f32,
                            static_cast<ma_uint32>(stream->playback_channels),
-                           pb_rb_frames > 0 ? pb_rb_frames : 4800,
+                           playback_ring_frames,
                            nullptr, nullptr, &stream->render_tap_rb) == MA_SUCCESS) {
             stream->render_tap_rb_init = true;
         }
