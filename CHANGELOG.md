@@ -8,6 +8,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - GitHub Releases are published manually using the verified workflow artifacts. Tag pushes still trigger automated publishing to PyPI and npm.
 
+### Fixed
+
+- Limit requests to Workbench settings, model management, and benchmark routes. Allow one benchmark process at a time and stop it when its streaming client disconnects.
+- Calculate Balbal acoustic-memory tensor dimensions in 64-bit arithmetic.
+
 ## [1.0.0-beta] - 2026-12-01
 
 ### Added
