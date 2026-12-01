@@ -13,6 +13,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Limit requests to Workbench settings, model management, and benchmark routes. Allow one benchmark process at a time and stop it when its streaming client disconnects.
 - Calculate Balbal acoustic-memory tensor dimensions in 64-bit arithmetic.
 - Reject audio stream ring buffers beyond miniaudio's byte capacity before narrowing their frame counts or opening an audio device.
+- Bound audio ring-buffer read and write requests before miniaudio converts frame counts to bytes.
 
 ## [1.0.0-beta] - 2026-12-01
 

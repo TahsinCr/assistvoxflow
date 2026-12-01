@@ -3,6 +3,7 @@
 #include "audio/polyphase_sinc.hpp"
 #include "core/error.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -35,30 +36,30 @@ bool audio_ring_capacity(int32_t sample_rate, int32_t channels, int32_t duration
     return true;
 }
 
-inline void avf_rb_write_f32(ma_pcm_rb * rb, const float * src, size_t frames, ma_uint32 channels) {
-    ma_uint32 remaining = static_cast<ma_uint32>(frames);
-    size_t offset_frames = 0;
-    while (remaining > 0) {
-        ma_uint32 to_write = remaining;
+inline size_t avf_rb_write_f32(ma_pcm_rb * rb, const float * src, size_t frames, ma_uint32 channels) {
+    const size_t capacity = ma_pcm_rb_get_subbuffer_size(rb);
+    size_t total_written = 0;
+    while (total_written < frames) {
+        // Miniaudio converts the request to bytes before applying its ring limits.
+        ma_uint32 to_write = static_cast<ma_uint32>((std::min)(frames - total_written, capacity));
         void * dst_ptr = nullptr;
         if (ma_pcm_rb_acquire_write(rb, &to_write, &dst_ptr) != MA_SUCCESS || to_write == 0) {
             break;
         }
         std::memcpy(dst_ptr,
-                    src + offset_frames * channels,
+                    src + total_written * channels,
                     static_cast<size_t>(to_write) * channels * sizeof(float));
         ma_pcm_rb_commit_write(rb, to_write);
-        offset_frames += to_write;
-        remaining -= to_write;
+        total_written += to_write;
     }
+    return total_written;
 }
 
 inline size_t avf_rb_read_f32(ma_pcm_rb * rb, float * dst, size_t max_frames, ma_uint32 channels) {
-    const ma_uint32 max_u32 = std::numeric_limits<ma_uint32>::max();
-    ma_uint32 remaining = max_frames > max_u32 ? max_u32 : static_cast<ma_uint32>(max_frames);
+    const size_t capacity = ma_pcm_rb_get_subbuffer_size(rb);
     size_t total_read = 0;
-    while (remaining > 0) {
-        ma_uint32 to_read = remaining;
+    while (total_read < max_frames) {
+        ma_uint32 to_read = static_cast<ma_uint32>((std::min)(max_frames - total_read, capacity));
         void * src_ptr = nullptr;
         if (ma_pcm_rb_acquire_read(rb, &to_read, &src_ptr) != MA_SUCCESS || to_read == 0) {
             break;
@@ -68,7 +69,6 @@ inline size_t avf_rb_read_f32(ma_pcm_rb * rb, float * dst, size_t max_frames, ma
                     static_cast<size_t>(to_read) * channels * sizeof(float));
         ma_pcm_rb_commit_read(rb, to_read);
         total_read += to_read;
-        remaining -= to_read;
     }
     return total_read;
 }
@@ -752,24 +752,8 @@ avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream,
     }
     assistvoxflow::core::clear_last_error();
 
-    const ma_uint32 ch = static_cast<ma_uint32>(stream->playback_channels);
-    const size_t max_chunk = static_cast<size_t>(std::numeric_limits<ma_uint32>::max());
-    size_t remaining = n_frames;
-    size_t written = 0;
-    while (remaining > 0) {
-        const size_t chunk = remaining < max_chunk ? remaining : max_chunk;
-        ma_uint32 to_write = static_cast<ma_uint32>(chunk);
-        void * dst_ptr = nullptr;
-        if (ma_pcm_rb_acquire_write(&stream->playback_rb, &to_write, &dst_ptr) != MA_SUCCESS || to_write == 0) {
-            break;
-        }
-        std::memcpy(dst_ptr,
-                    samples_f32 + written * ch,
-                    static_cast<size_t>(to_write) * ch * sizeof(float));
-        ma_pcm_rb_commit_write(&stream->playback_rb, to_write);
-        written += to_write;
-        remaining -= to_write;
-    }
+    const size_t written = avf_rb_write_f32(&stream->playback_rb, samples_f32, n_frames,
+                                            static_cast<ma_uint32>(stream->playback_channels));
     if (out_frames_written) *out_frames_written = written;
     return AVF_OK;
 }
