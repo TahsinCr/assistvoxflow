@@ -66,16 +66,23 @@ The GitHub workflow already references the `pypi` environment and requests `id-t
 
 ### Publish the first npm package
 
-Run the [Release workflow](https://github.com/TahsinCr/assistvoxflow/actions/workflows/release.yml) manually on `main`. Download its `verified-release` artifact from the successful run for the exact commit you intend to tag. Extract it and run the following commands in the directory containing the tarball and `SHA256SUMS`. Use `shasum -a 256 -c SHA256SUMS` on macOS.
+1. Run the [Release workflow](https://github.com/TahsinCr/assistvoxflow/actions/workflows/release.yml) manually on `main`. Open the successful run for the exact commit you intend to tag. Under **Artifacts**, download **verified-release**.
+2. Extract the ZIP and open a terminal in the folder containing `assistvoxflow-1.0.0-beta.tgz` and `SHA256SUMS`. Run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Check that each file reports `OK`.
+3. Sign in with your npm account. Follow the browser login prompt, then use `npm whoami` to check the account in the terminal.
 
-```sh
-sha256sum --check SHA256SUMS
-npm login --registry=https://registry.npmjs.org
-npm publish ./assistvoxflow-1.0.0-beta.tgz --access public --tag beta --registry=https://registry.npmjs.org
-npm view assistvoxflow@beta version --registry=https://registry.npmjs.org
-```
+   ```sh
+   npm login --registry=https://registry.npmjs.org
+   npm whoami --registry=https://registry.npmjs.org
+   ```
 
-Complete npm's two-factor authentication prompt if requested. The final command should return `1.0.0-beta`. The tag workflow checks the exact published tarball integrity before reusing that version. If the release contents change after the initial npm upload, prepare a fresh version before publishing again. [npm public package publishing](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/)
+4. In the same folder, publish the verified file under the `beta` tag. Complete npm's two-factor authentication prompt if requested. The last command should return `1.0.0-beta`.
+
+   ```sh
+   npm publish ./assistvoxflow-1.0.0-beta.tgz --access public --tag beta --registry=https://registry.npmjs.org
+   npm view assistvoxflow@beta version --registry=https://registry.npmjs.org
+   ```
+
+The tag workflow checks the published tarball's integrity before reusing that version. If the release contents change after the initial npm upload, prepare a fresh version before publishing again. [npm public package publishing](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/)
 
 ### Configure npm Trusted Publishing
 

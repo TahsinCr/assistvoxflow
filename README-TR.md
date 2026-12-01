@@ -1,11 +1,10 @@
 # AssistVoxFlow
 
 [![CI][ci-shield]][ci-url]
-[![Sürüm v1.0.0-beta][version-shield]][version-url]
 [![Python 3.10+][python-shield]][python-url]
 [![Node.js 18+][node-shield]][node-url]
-[![PyPI SDK][pypi-shield]][pypi-url]
-[![npm SDK][npm-shield]][npm-url]
+[![PyPI 1.0.0b0][pypi-shield]][pypi-url]
+[![npm 1.0.0-beta][npm-shield]][npm-url]
 [![C99 / C++17][native-shield]][api-url]
 [![TypeScript tanımları][typescript-shield]][api-url]
 [![GPL-3.0-only][license-shield]][license-url]
@@ -25,7 +24,7 @@ AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işlem
 
 ## Beta sürümünü kurma
 
-Beta yayımlandığında platformunuza ait yerel arşivi [GitHub Releases][releases-url] üzerinden indirip açın. Arşivde komut satırı aracı, C/C++ başlıkları, paylaşılan çalışma zamanı ve Node-API eklentisi bulunur. PyPI ve npm paketleri SDK ile model kataloğunu içerir. İlgili SDK’yı kurup arşivdeki çalışma zamanının veya eklentinin yolunu aşağıdaki gibi ayarlayın. Yayından önce betayı kaynak koddan derleyerek deneyebilirsiniz.
+Beta yayımlandığında platformunuza ait yerel arşivi [GitHub sürüm sayfasından][version-url] indirip açın. Arşivde komut satırı aracı, C/C++ başlıkları, paylaşılan çalışma zamanı ve Node-API eklentisi bulunur. PyPI ve npm paketleri SDK ile model kataloğunu içerir. İlgili SDK’yı kurup arşivdeki çalışma zamanının veya eklentinin yolunu aşağıdaki gibi ayarlayın. Yayından önce betayı kaynak koddan derleyerek deneyebilirsiniz.
 
 | Platform | `ASSISTVOXFLOW_LIB` için çalışma zamanı | `ASSISTVOXFLOW_NODE_ADDON` için eklenti |
 | --- | --- | --- |
@@ -131,18 +130,17 @@ int main() {
 
 AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenlere ilişkin atıflar için [NOTICE][notice-url] ve [üçüncü taraf lisanslarına][third-party-url] bakın. Proje politikaları [katkı rehberinde][contributing-url] ve [güvenlik politikasında][security-url] yer alır.
 
-[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&style=for-the-badge&label=CI
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-shield]: https://img.shields.io/badge/version-v1.0.0--beta-b7a3e3.svg?style=for-the-badge
 [version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
-[pypi-shield]: https://img.shields.io/badge/PyPI-SDK-3775A9.svg?style=for-the-badge&logo=pypi&logoColor=white
-[pypi-url]: https://pypi.org/project/assistvoxflow/
-[npm-shield]: https://img.shields.io/badge/npm-SDK-CB3837.svg?style=for-the-badge&logo=npm&logoColor=white
-[npm-url]: https://www.npmjs.com/package/assistvoxflow
+[pypi-shield]: https://img.shields.io/badge/PyPI-1.0.0b0-3775A9.svg?style=for-the-badge&logo=pypi&logoColor=white
+[pypi-url]: https://pypi.org/project/assistvoxflow/1.0.0b0/
+[npm-shield]: https://img.shields.io/badge/npm-1.0.0--beta-CB3837.svg?style=for-the-badge&logo=npm&logoColor=white
+[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.0.0-beta
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge
@@ -154,7 +152,6 @@ AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenler
 [benchmarks-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/benchmarks/README.md
 [fork-url]: https://github.com/TahsinCr/assistvoxflow/fork
 [issues-url]: https://github.com/TahsinCr/assistvoxflow/issues
-[releases-url]: https://github.com/TahsinCr/assistvoxflow/releases
 [models-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/manifests/models.catalog.json
 [notice-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/NOTICE
 [third-party-url]: https://github.com/TahsinCr/assistvoxflow/tree/main/manifests/licenses

@@ -27,6 +27,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Changed
 
+- Linked the README package badges to their exact registry versions, added the GitHub logo to the CI badge, and removed the standalone version badge.
+
 - Unified Whisper and Balbal behind the same STT interface and organized the native model code by engine. Kept configuration defaults available independently of compiled model support.
 - Added typed standalone streams in Python and Node, named backend and mode options, and engine-specific runtime settings. Matched Node's TypeScript subpath declarations to its exports. Exposed SDK controls for reset and stream delay.
 - Improved Balbal with FFT-based mel extraction, cached embeddings, memory-mapped PKM values, parallel bounded selection, compact refiner transfers, bounded CTC search for uncertain English results, and configurable idle memory release.
