@@ -4,9 +4,13 @@
 [![Version v1.0.0-beta][version-shield]][version-url]
 [![Python 3.10+][python-shield]][python-url]
 [![Node.js 18+][node-shield]][node-url]
+[![PyPI SDK][pypi-shield]][pypi-url]
+[![npm SDK][npm-shield]][npm-url]
 [![C99 / C++17][native-shield]][api-url]
 [![TypeScript declarations][typescript-shield]][api-url]
 [![GPL-3.0-only][license-shield]][license-url]
+
+**English** | [Türkçe][readme-tr]
 
 [API guide][api-url] · [Build and release guide][build-url] · [Changelog][changelog-url] · [Benchmarks][benchmarks-url] · [Fork][fork-url] · [Issues][issues-url]
 
@@ -21,7 +25,7 @@ AssistVoxFlow is a native runtime for local speech recognition, speech synthesis
 
 ## Install the beta
 
-Download the native archive for your platform from [GitHub Releases][releases-url] and extract it. The archive contains the CLI, C/C++ headers, the shared runtime, and the Node-API addon. Python and npm packages contain the SDK and model catalog. Install the matching SDK and set the path to the extracted runtime or addon as shown below.
+Once the beta is published, download the native archive for your platform from [GitHub Releases][releases-url] and extract it. The archive contains the CLI, C/C++ headers, the shared runtime, and the Node-API addon. The PyPI and npm packages contain the SDK and model catalog. Install the matching SDK and set the path to the extracted runtime or addon as shown below. Use the source build instructions to try the beta before publication.
 
 | Platform | Shared runtime for `ASSISTVOXFLOW_LIB` | Addon for `ASSISTVOXFLOW_NODE_ADDON` |
 | --- | --- | --- |
@@ -135,10 +139,15 @@ AssistVoxFlow is [GPL-3.0-only](https://github.com/TahsinCr/assistvoxflow/blob/m
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
+[pypi-shield]: https://img.shields.io/badge/PyPI-SDK-3775A9.svg?style=for-the-badge&logo=pypi&logoColor=white
+[pypi-url]: https://pypi.org/project/assistvoxflow/
+[npm-shield]: https://img.shields.io/badge/npm-SDK-CB3837.svg?style=for-the-badge&logo=npm&logoColor=white
+[npm-url]: https://www.npmjs.com/package/assistvoxflow
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge
 [license-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/LICENSE
+[readme-tr]: https://github.com/TahsinCr/assistvoxflow/blob/main/README-TR.md
 [api-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/API.md
 [build-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/BUILDING.md
 [changelog-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/CHANGELOG.md

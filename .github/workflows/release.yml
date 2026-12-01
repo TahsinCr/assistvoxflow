@@ -130,7 +130,7 @@ jobs:
         run: |
           status="$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' https://registry.npmjs.org/assistvoxflow)"
           if [[ "$status" == 404 ]]; then
-            echo "::error::Publish the first verified npm tarball and register its Trusted Publisher before using the tag workflow."
+            echo "::error::Publish the first verified npm tarball from an authenticated npm session before using the tag workflow."
             exit 1
           fi
           test "$status" = 200
