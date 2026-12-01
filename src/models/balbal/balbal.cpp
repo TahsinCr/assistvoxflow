@@ -148,7 +148,7 @@ avf_status_t avf_balbal_transcribe_ex(
     }
 
     // Digital silence is safe to shorten; keep context around the speech edges.
-    constexpr float silence_floor = 1.0e-7f;
+    static constexpr float silence_floor = 1.0e-7f;
     constexpr size_t silence_context = 2560; // 160 ms at 16 kHz
     constexpr size_t min_trim = 1600;
     const auto is_silent = [](float sample) { return std::abs(sample) <= silence_floor; };
