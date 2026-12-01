@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -401,13 +402,21 @@ avf_status_t avf_balbal_transcribe_ex(
     const int32_t ks = balbal->hp.pkm_subkeys;
     const int32_t kk = balbal->hp.pkm_top_k;
     const int32_t vd = balbal->hp.pkm_value_dim;
+    const int64_t pkm_slots = static_cast<int64_t>(kk) * kh;
+    const bool need_pkm_inputs = effective_loops > 0 && has_pkm && !use_mmap_pkm;
+    constexpr size_t max_pkm_entries = std::numeric_limits<size_t>::max() / sizeof(float);
+    if (need_pkm_inputs && (kk <= 0 || kh <= 0 || T_enc <= 0 ||
+        static_cast<uint64_t>(pkm_slots) > max_pkm_entries / static_cast<uint64_t>(T_enc))) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Balbal acoustic-memory dimensions are invalid");
+    }
 
     // Reusable scratch buffers across all refiner passes
     std::vector<float> recalled_host(effective_loops > 0 ? static_cast<size_t>(rw * T_enc) : 0);
     std::vector<float> sl_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
     std::vector<float> sr_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
-    std::vector<int32_t> pkm_indices_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
-    std::vector<float> pkm_weights_host((effective_loops > 0 && has_pkm && !use_mmap_pkm) ? static_cast<size_t>(kk * T_enc * kh) : 0);
+    const int64_t pkm_entries = need_pkm_inputs ? pkm_slots * T_enc : 0;
+    std::vector<int32_t> pkm_indices_host(pkm_entries);
+    std::vector<float> pkm_weights_host(pkm_entries);
     std::vector<float> pkm_mem_host((effective_loops > 0 && use_mmap_pkm) ? static_cast<size_t>(vd * T_enc) : 0);
     std::string previous_text;
     std::string stable_text;
@@ -629,13 +638,13 @@ avf_status_t avf_balbal_transcribe_ex(
                     ggml_set_input(pkm_mem_in);
                     pkm_mem = pkm_mem_in;
                 } else {
-                    pkm_idx_in = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, static_cast<int64_t>(kk * kh) * T_enc);
-                    pkm_w_in = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, kk * kh, 1, T_enc);
+                    pkm_idx_in = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, pkm_entries);
+                    pkm_w_in = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, pkm_slots, 1, T_enc);
                     ggml_set_input(pkm_idx_in);
                     ggml_set_input(pkm_w_in);
 
                     struct ggml_tensor * fetched = ggml_get_rows(pctx, balbal->get("ctc_extra.acoustic_memory.values.weight"), pkm_idx_in);
-                    struct ggml_tensor * fetched_3d = ggml_reshape_3d(pctx, fetched, vd, kk * kh, T_enc);
+                    struct ggml_tensor * fetched_3d = ggml_reshape_3d(pctx, fetched, vd, pkm_slots, T_enc);
                     struct ggml_tensor * fetched_t = ggml_cont(pctx, ggml_transpose(pctx, fetched_3d)); // [kk*kh, vd, T_enc]
                     pkm_mem = ggml_reshape_2d(pctx, ggml_mul_mat(pctx, fetched_t, pkm_w_in), vd, T_enc);
                 }

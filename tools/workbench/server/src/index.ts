@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { Request, RequestHandler, Response } from 'express';
 import { ChildProcess, fork, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -438,6 +438,27 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 128 * 1024 * 1024 } });
 app.use(express.json({ limit: '16mb' }));
 
+function limitRequests(maxRequests: number): RequestHandler {
+  const windowMs = 60_000;
+  let resetAt = 0;
+  let accepted = 0;
+
+  return (_req, res, next) => {
+    const now = performance.now();
+    if (now >= resetAt) {
+      resetAt = now + windowMs;
+      accepted = 0;
+    }
+    if (accepted >= maxRequests) {
+      res.setHeader('Retry-After', Math.ceil((resetAt - now) / 1000));
+      res.status(429).json({ detail: 'Too many requests. Try again later.' });
+      return;
+    }
+    accepted++;
+    next();
+  };
+}
+
 const asBool = (v: any, def = false): boolean => {
   if (v === undefined || v === null || v === '') return def;
   if (typeof v === 'boolean') return v;
@@ -498,7 +519,7 @@ app.get('/api/info', async (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/config', (_req: Request, res: Response) => {
+app.get('/api/config', limitRequests(120), (_req: Request, res: Response) => {
   try {
     if (!fs.existsSync(CONFIG_PATH)) {
       res.json({});
@@ -511,7 +532,7 @@ app.get('/api/config', (_req: Request, res: Response) => {
   }
 });
 
-app.post('/api/config', (req: Request, res: Response) => {
+app.post('/api/config', limitRequests(60), (req: Request, res: Response) => {
   try {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       res.status(400).json({ detail: 'Invalid config object' });
@@ -605,7 +626,7 @@ app.get('/api/system/usage', async (_req: Request, res: Response) => {
   }
 });
 
-app.post('/api/models/download', (req: Request, res: Response) => {
+app.post('/api/models/download', limitRequests(20), (req: Request, res: Response) => {
   const filename = String(req.body?.filename || '').trim();
   const entry = readCatalog().find((m) => m.filename === filename);
   if (!entry) {
@@ -630,7 +651,7 @@ app.post('/api/models/download', (req: Request, res: Response) => {
   res.json({ status: 'started', filename });
 });
 
-app.post('/api/models/delete', async (req: Request, res: Response) => {
+app.post('/api/models/delete', limitRequests(20), async (req: Request, res: Response) => {
   const filename = String(req.body?.filename || '').trim();
   if (!filename || filename === '.' || filename === '..' ||
       filename !== path.posix.basename(filename) || filename !== path.win32.basename(filename)) {
@@ -899,7 +920,7 @@ app.get('/api/benchmark/reports', (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/benchmark/reports/:filename', (req: Request, res: Response) => {
+app.get('/api/benchmark/reports/:filename', limitRequests(120), (req: Request, res: Response) => {
   const filename = String(req.params.filename || '');
   if (!REPORT_FILE_RE.test(filename)) {
     res.status(400).json({ detail: 'Invalid report filename' });
@@ -917,7 +938,12 @@ app.get('/api/benchmark/reports/:filename', (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/benchmark/run', (req: Request, res: Response) => {
+let benchmarkRunning = false;
+app.post('/api/benchmark/run', limitRequests(10), (req: Request, res: Response) => {
+  if (benchmarkRunning) {
+    res.status(429).json({ detail: 'A benchmark is already running.' });
+    return;
+  }
   if (!fs.existsSync(BENCH_SCRIPT)) {
     res.status(404).json({ detail: 'benchmarks/run_benchmark.py not found' });
     return;
@@ -993,7 +1019,7 @@ app.post('/api/benchmark/run', (req: Request, res: Response) => {
   res.flushHeaders?.();
 
   const sendSse = (event: string, data: any) => {
-    if (res.writableEnded) return;
+    if (res.destroyed || res.writableEnded) return;
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
@@ -1008,7 +1034,7 @@ app.post('/api/benchmark/run', (req: Request, res: Response) => {
   sendSse('log', { line: `$ ${path.basename(pythonBin)} ${args.map((a) => path.basename(a) === 'run_benchmark.py' ? 'benchmarks/run_benchmark.py' : a).join(' ')}` });
 
   const child = spawn(pythonBin, args, { cwd: ROOT, env });
-  let closed = false;
+  benchmarkRunning = true;
 
   const pushChunk = (buf: Buffer) => {
     const text = buf.toString('utf8');
@@ -1021,9 +1047,8 @@ app.post('/api/benchmark/run', (req: Request, res: Response) => {
   child.stdout.on('data', pushChunk);
   child.stderr.on('data', pushChunk);
 
-  req.on('close', () => {
-    closed = true;
-    if (!child.killed) {
+  res.on('close', () => {
+    if (!res.writableEnded && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');
     }
   });
@@ -1035,7 +1060,8 @@ app.post('/api/benchmark/run', (req: Request, res: Response) => {
   });
 
   child.on('close', (code) => {
-    if (closed) return;
+    benchmarkRunning = false;
+    if (res.destroyed || res.writableEnded) return;
     const afterFiles = fs.existsSync(REPORTS_DIR) ? fs.readdirSync(REPORTS_DIR) : [];
     const newReports = afterFiles.filter((f) => !beforeFiles.has(f) && REPORT_FILE_RE.test(f));
     sendSse('done', { code: code ?? 1, ok: code === 0, new_reports: newReports });
