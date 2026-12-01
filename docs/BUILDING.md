@@ -107,7 +107,11 @@ git tag -a v1.0.0-beta RELEASE_COMMIT_SHA -m "Release v1.0.0-beta"
 git push origin refs/tags/v1.0.0-beta
 ```
 
-Successful checks produce the Python wheel and source package, the npm tarball, and the native platform archives. The workflow publishes the verified SDK distributions to PyPI and npm. It then creates a GitHub Release with those packages, the native archives, and SHA-256 checksums. Beta tags publish on npm’s `beta` channel and are marked as prereleases on GitHub. The release workflow keeps registry credentials out of build and test jobs. Registry publications are separate operations, so a failed publishing job can require a rerun after another registry has already accepted the version.
+Successful checks produce the Python wheel and source package, the npm tarball, and the native platform archives. The workflow publishes the verified SDK distributions to PyPI and npm. Beta tags publish on npm’s `beta` channel. The release workflow keeps registry credentials out of build and test jobs. Registry publications are separate operations, so a failed publishing job can require a rerun after another registry has already accepted the version.
+
+### Publish the GitHub Release manually
+
+After the tag workflow succeeds, download its **verified-release** artifact and validate it with `sha256sum --check SHA256SUMS`. Create the GitHub Release for the existing tag, copy the matching entry from [the changelog](../CHANGELOG.md), and attach the verified packages, native archives, and `SHA256SUMS`. Select **Set as a pre-release** for beta tags.
 
 ## Native distribution options
 
