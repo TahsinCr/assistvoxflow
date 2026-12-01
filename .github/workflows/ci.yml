@@ -73,7 +73,7 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: brew install ccache ninja
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         id: abseil
         with:
           path: .ci-deps/install
@@ -89,6 +89,11 @@ jobs:
             -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
           cmake --build .ci-deps/build --config Release --parallel 4
           cmake --install .ci-deps/build --config Release --prefix "$PWD/.ci-deps/install"
+      - uses: actions/cache/save@v6
+        if: steps.abseil.outputs.cache-hit != 'true'
+        with:
+          path: .ci-deps/install
+          key: ${{ steps.abseil.outputs.cache-primary-key }}
       - uses: actions/cache@v6
         if: runner.os != 'Windows'
         with:
