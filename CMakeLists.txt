@@ -361,9 +361,20 @@ foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda gg
             if(DEFINED AVF_INSTALL_ORIGIN)
                 set_target_properties(${backend_target} PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}")
             endif()
+            # GGML declares its public header paths relative to the vendored project root.
+            get_target_property(backend_headers ${backend_target} PUBLIC_HEADER)
+            if(backend_headers)
+                set(absolute_backend_headers)
+                foreach(backend_header IN LISTS backend_headers)
+                    cmake_path(ABSOLUTE_PATH backend_header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qvac-ggml")
+                    list(APPEND absolute_backend_headers "${backend_header}")
+                endforeach()
+                set_property(TARGET ${backend_target} PROPERTY PUBLIC_HEADER "${absolute_backend_headers}")
+            endif()
             install(TARGETS ${backend_target}
                 LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
                 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/assistvoxflow/ggml
             )
         endif()
     endif()
