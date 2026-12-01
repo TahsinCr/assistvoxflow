@@ -192,10 +192,12 @@ int main() {
     AVF_CHECK(stream != nullptr);
     AVF_CHECK(!avf_audio_stream_is_running(stream));
 
-    std::vector<float> silence_48k(4800, 0.0f); // 100ms
+    const size_t playback_capacity = static_cast<size_t>(scfg.playback_sample_rate) * scfg.ring_buffer_ms / 1000;
+    std::vector<float> silence_48k(playback_capacity + 1, 0.0f);
     size_t pb_written = 0;
     AVF_CHECK(avf_audio_stream_write_playback(stream, silence_48k.data(), silence_48k.size(), &pb_written) == AVF_OK);
-    AVF_CHECK(pb_written == 4800);
+    AVF_CHECK(pb_written == playback_capacity);
+    AVF_CHECK(avf_audio_stream_playback_available(stream) == 0);
 
     AVF_CHECK(avf_audio_stream_start(stream) == AVF_OK);
     AVF_CHECK(avf_audio_stream_is_running(stream));
