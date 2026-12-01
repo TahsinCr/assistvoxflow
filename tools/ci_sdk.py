@@ -17,6 +17,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native", type=Path, help="Directory containing one native archive")
     parser.add_argument("sdk", type=Path, help="Directory containing the wheel and npm tarball")
+    parser.add_argument("--python", default=sys.executable, help="Python interpreter under test")
     args = parser.parse_args()
     release = version()
     native_archive, = args.native.glob("*.tar.gz")
@@ -31,9 +32,9 @@ def main() -> None:
         consumer = work / "consumer"
         consumer.mkdir()
         npm = "npm.cmd" if sys.platform == "win32" else "npm"
-        run(sys.executable, "-m", "pip", "install", str(wheel), cwd=consumer)
+        run(args.python, "-m", "pip", "install", str(wheel), cwd=consumer)
         run(npm, "install", "--no-audit", "--no-fund", str(npm_tarball), cwd=consumer)
-        run(sys.executable, "-c", """
+        run(args.python, "-c", """
 import sys
 from importlib.metadata import version
 import assistvoxflow as avf

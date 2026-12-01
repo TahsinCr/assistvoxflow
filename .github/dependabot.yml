@@ -17,3 +17,9 @@ updates:
       - /tools/workbench/web
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+    groups:
+      workbench-compatible:
+        update-types: [minor, patch]

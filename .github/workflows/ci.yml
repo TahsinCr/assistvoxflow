@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.10'
+          python-version: '3.13'
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -47,7 +47,15 @@ jobs:
           VULKAN_PACKAGES: ${{ matrix.name == 'linux-vulkan' && 'libvulkan-dev glslc mesa-vulkan-drivers' || '' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build ccache $VULKAN_PACKAGES
+          sudo apt-get install -y --no-install-recommends ninja-build ccache pulseaudio pulseaudio-utils $VULKAN_PACKAGES
+      - name: Configure virtual duplex audio
+        if: runner.os == 'Linux'
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=avf_ci
+          pactl set-default-sink avf_ci
+          pactl set-default-source avf_ci.monitor
+          echo "AVF_TEST_REQUIRE_AUDIO_DEVICES=1" >> "$GITHUB_ENV"
       - name: Fetch pinned Vulkan and SPIR-V headers
         if: matrix.name == 'linux-vulkan'
         run: |
@@ -160,8 +168,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
+        id: sdk-python
         with:
           python-version: ${{ matrix.runtime.python }}
+      - uses: actions/setup-python@v6
+        if: matrix.runtime.python == '3.10' || matrix.runtime.python == '3.11'
+        with:
+          python-version: '3.13'
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.runtime.node }}
@@ -173,7 +186,10 @@ jobs:
         with:
           name: sdk-distributions
           path: sdk-dist
-      - run: python tools/ci_sdk.py native-dist sdk-dist
+      - shell: bash
+        env:
+          SDK_PYTHON: ${{ steps.sdk-python.outputs.python-path }}
+        run: python tools/ci_sdk.py native-dist sdk-dist --python "$SDK_PYTHON"
 
   sdk-types:
     runs-on: ubuntu-24.04
@@ -191,18 +207,25 @@ jobs:
 
   workbench:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        component: [server, web]
-    defaults:
-      run:
-        working-directory: tools/workbench/${{ matrix.component }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: tools/workbench/${{ matrix.component }}/package-lock.json
-      - run: npm ci
-      - run: npm run build
+          cache-dependency-path: tools/workbench/*/package-lock.json
+      - name: Build Workbench
+        run: |
+          npm ci --prefix tools/workbench/web
+          npm run build --prefix tools/workbench/web
+          npm ci --prefix tools/workbench/server
+          npm run build --prefix tools/workbench/server
+      - name: Test server and SPA routing
+        run: |
+          PORT=8765 node tools/workbench/server/dist/index.js &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8765/ -o "$RUNNER_TEMP/workbench-index.html"
+          curl --fail --silent --show-error http://127.0.0.1:8765/workbench/test -o "$RUNNER_TEMP/workbench-route.html"
+          cmp "$RUNNER_TEMP/workbench-index.html" "$RUNNER_TEMP/workbench-route.html"
+          curl --fail --silent --show-error http://127.0.0.1:8765/api/config -o /dev/null
