@@ -159,6 +159,11 @@ int main() {
     std::remove(tmp_wav);
 
     // 5. Real-time Duplex Stream create / write_playback / start / stop / clear_playback
+    if (cap_count == 0 || pb_count == 0) {
+        AVF_CHECK(std::getenv("AVF_TEST_REQUIRE_AUDIO_DEVICES") == nullptr);
+        std::printf("Skipping duplex stream test because a capture or playback device is unavailable.\n");
+        return 0;
+    }
     avf_audio_stream_config_t scfg = avf_audio_stream_config_default();
     scfg.mode = AVF_AUDIO_DUPLEX;
     scfg.capture_sample_rate = 16000;

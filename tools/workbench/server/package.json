@@ -8,15 +8,15 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "express": "^4.21.2",
-    "multer": "^1.4.5-lts.2",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
     "ws": "^8.18.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
-    "@types/multer": "^1.4.12",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.13.0",
     "@types/ws": "^8.5.14",
-    "typescript": "^5.7.2"
+    "typescript": "^7.0.2"
   }
 }
