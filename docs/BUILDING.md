@@ -53,11 +53,13 @@ CI compiles and tests C and C++ on Linux x86-64 (CPU and Vulkan), macOS arm64, a
 Register the following publishers before pushing the first release tag:
 
 - **PyPI** — Set up a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) for `assistvoxflow`, repository `TahsinCr/assistvoxflow`, workflow `release.yml`, environment `pypi`.
-- **npm** — For the initial publication, configure `NPM_BOOTSTRAP_TOKEN` in the GitHub `npm` environment with permission to create the public package. Once the package exists, register a [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) for the same repository and workflow, environment `npm`, with direct publish enabled. Remove the bootstrap secret when the trusted publisher is configured.
+- **npm** — For a new package, run the release workflow manually to generate the verified tarball. Publish that tarball from an authenticated npm session using the appropriate dist-tag, such as `beta` for a beta release. Then register a [Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) on the package for the same repository and workflow, with environment `npm` and direct publish enabled. Tag-triggered runs use OIDC and verify the integrity of versions already on the registry.
 
 Successful checks produce the Python wheel and source package, the npm tarball, and the native platform archives. The workflow publishes the verified SDK distributions to PyPI and npm. It then creates a GitHub Release with those packages, the native archives, and SHA-256 checksums. Beta tags publish on npm’s `beta` channel and are marked as prereleases on GitHub. The release workflow keeps registry credentials out of build and test jobs. Registry publications are separate operations, so a failed publishing job can require a rerun after another registry has already accepted the version.
 
 ## Workbench and model-backed tests
+
+The Workbench frontend requires Node.js 20.19 or newer on the 20.x line, or Node.js 22.12 and newer. CI tests the Workbench with Node.js 22.
 
 ```sh
 npm ci --prefix tools/workbench/server
