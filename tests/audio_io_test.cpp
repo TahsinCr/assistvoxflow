@@ -228,17 +228,29 @@ int main() {
 
     AVF_CHECK(avf_audio_stream_start(stream) == AVF_OK);
     AVF_CHECK(avf_audio_stream_is_running(stream));
-    const auto wait_until = [](const auto & ready) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto wait_until = [stream](const char * phase, const auto & ready) {
+        // PulseAudio's virtual devices can take about two seconds to start
+        // delivering PCM. CI also runs the model tests on the same runner.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (!ready()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (std::chrono::steady_clock::now() >= deadline) {
+                avf_audio_stream_telemetry_t counters{};
+                avf_audio_stream_get_telemetry(stream, &counters);
+                std::fprintf(stderr,
+                    "Timed out waiting for %s (capture=%llu, written=%llu, rendered=%llu, underrun=%llu frames)\n",
+                    phase, static_cast<unsigned long long>(counters.capture_input_frames),
+                    static_cast<unsigned long long>(counters.playback_frames_written),
+                    static_cast<unsigned long long>(counters.playback_frames_rendered),
+                    static_cast<unsigned long long>(counters.playback_underrun_frames));
+                return false;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         return true;
     };
     avf_audio_stream_telemetry_t telemetry{};
     const auto snapshot = [&] { AVF_CHECK(avf_audio_stream_get_telemetry(stream, &telemetry)); };
-    AVF_CHECK(wait_until([&] {
+    AVF_CHECK(wait_until("initial playback", [&] {
         snapshot();
         return telemetry.playback_frames_rendered > 0;
     }));
@@ -249,7 +261,7 @@ int main() {
     constexpr size_t next_frames = 480;
     const auto write_next = [&] {
         size_t accepted = 0;
-        return wait_until([&] {
+        return wait_until("PCM acceptance after clear", [&] {
             size_t written = 0;
             AVF_CHECK(avf_audio_stream_write_playback(
                 stream, silence_48k.data() + accepted, next_frames - accepted, &written) == AVF_OK);
@@ -259,7 +271,7 @@ int main() {
     };
     const auto initially_rendered = telemetry.playback_frames_rendered;
     AVF_CHECK(write_next());
-    AVF_CHECK(wait_until([&] {
+    AVF_CHECK(wait_until("playback after clear", [&] {
         snapshot();
         return avf_audio_stream_playback_available(stream) == playback_capacity &&
             telemetry.playback_frames_rendered >= initially_rendered + next_frames;
@@ -274,7 +286,7 @@ int main() {
     avf_audio_stream_clear_playback(stream);
     avf_audio_stream_set_playback_expected(stream, true);
     AVF_CHECK(write_next());
-    AVF_CHECK(wait_until([&] {
+    AVF_CHECK(wait_until("playback underrun", [&] {
         snapshot();
         return telemetry.playback_underrun_frames > 0;
     }));
