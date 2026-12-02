@@ -181,7 +181,7 @@ typedef struct avf_tts_config_t {
     int32_t stream_first_chunk_tokens;  /* default 45 for low TTFA; 0 = same as stream_chunk_tokens */
     int32_t stream_min_chunk_tokens;    /* default 30 hard floor to prevent phoneme glitches */
     int32_t stream_chunk_tolerance_pct; /* default 30 boundary-snap window (%) */
-    int32_t stream_max_chunk_tokens;    /* default 240 adaptive ceiling; 0 => 240 (user base_target is never clamped down) */
+    int32_t stream_max_chunk_tokens;    /* Unicode code-point limit when chunking is enabled; 0 => 240 */
     bool stream_adaptive;               /* default true; scale chunk size dynamically by hardware RTF EMA */
 } avf_tts_config_t;
 
@@ -493,13 +493,13 @@ AVF_API avf_status_t avf_session_start(avf_session_t * session);
 AVF_API avf_status_t avf_session_stop(avf_session_t * session);
 AVF_API bool avf_session_is_running(const avf_session_t * session);
 
-/* Synthesize text via Supertonic 3 stream, feed playback & AEC3 render reference. */
+/* Synthesize via Supertonic 3 and feed playback and AEC3. Call outside capture and synthesis callbacks. */
 AVF_API avf_status_t avf_session_speak_text(avf_session_t * session, const char * text);
 
 /* Instant barge-in: cancel active TTS synthesis and drain playback buffer. */
 AVF_API void avf_session_interrupt(avf_session_t * session);
 
-/* Feed 16 kHz mono capture PCM directly (useful when enable_audio_io=false or in tests). */
+/* Feed 16 kHz mono capture PCM directly. Call outside capture and synthesis callbacks. */
 AVF_API avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                                   const float * samples_16k_f32,
                                                   size_t n_samples);

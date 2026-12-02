@@ -1270,6 +1270,7 @@ typedef struct {
     napi_threadsafe_function tsfn_partial;
     napi_threadsafe_function tsfn_vad;
     napi_threadsafe_function tsfn_error;
+    bool stop_pending;
 } NodeSessionWrap;
 
 typedef struct {
@@ -1592,42 +1593,108 @@ static napi_value js_session_start(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
-    if (w) check_avf(env, avf_session_start(w->handle));
+    if (w && w->stop_pending) {
+        napi_throw_error(env, NULL, "Wait for session stop to complete before restarting");
+    } else if (w) check_avf(env, avf_session_start(w->handle));
     return NULL;
+}
+
+typedef struct {
+    NodeSessionWrap * wrap;
+    napi_async_work work;
+    napi_ref external;
+    napi_deferred promise;
+    avf_status_t status;
+    char message[256];
+} SessionStopWork;
+
+static void execute_session_stop(napi_env env, void *data) {
+    (void)env;
+    SessionStopWork *stop = data;
+    stop->status = avf_session_stop(stop->wrap->handle);
+    if (stop->status != AVF_OK) {
+        const char *message = avf_last_error();
+        snprintf(stop->message, sizeof(stop->message), "%s",
+                 message && message[0] ? message : avf_status_string(stop->status));
+    }
+}
+
+static bool queue_session_drain(napi_env env, napi_threadsafe_function queue, napi_deferred deferred) {
+    UtteranceEvent *marker = calloc(1, sizeof(*marker));
+    if (!marker) return false;
+    marker->drained = deferred;
+    marker->drain_queue = queue;
+    if (napi_ref_threadsafe_function(env, queue) != napi_ok) {
+        free(marker);
+        return false;
+    }
+    if (napi_call_threadsafe_function(queue, marker, napi_tsfn_nonblocking) != napi_ok) {
+        napi_unref_threadsafe_function(env, queue);
+        free(marker);
+        return false;
+    }
+    return true;
+}
+
+static void complete_session_stop(napi_env env, napi_status status, void *data) {
+    SessionStopWork *stop = data;
+    NodeSessionWrap *w = stop->wrap;
+    const char *message = NULL;
+    if (status != napi_ok) {
+        message = "Could not complete asynchronous session stop";
+    } else if (stop->status != AVF_OK) {
+        message = stop->message;
+    } else if (w->tsfn_utterance) {
+        if (!queue_session_drain(env, w->tsfn_utterance, stop->promise)) {
+            message = "Could not drain session utterance callbacks";
+        }
+    } else {
+        napi_value undef;
+        napi_get_undefined(env, &undef);
+        napi_resolve_deferred(env, stop->promise, undef);
+    }
+    if (message) {
+        napi_value error_text, error, code = NULL;
+        if (stop->status != AVF_OK) {
+            char code_text[16];
+            snprintf(code_text, sizeof(code_text), "AVF_%d", (int)stop->status);
+            napi_create_string_utf8(env, code_text, NAPI_AUTO_LENGTH, &code);
+        }
+        napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &error_text);
+        napi_create_error(env, code, error_text, &error);
+        napi_reject_deferred(env, stop->promise, error);
+    }
+    w->stop_pending = false;
+    napi_delete_reference(env, stop->external);
+    napi_delete_async_work(env, stop->work);
+    free(stop);
 }
 
 static napi_value js_session_stop(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
-    if (!w || !check_avf(env, avf_session_stop(w->handle))) return NULL;
-    napi_value promise;
-    napi_deferred drained;
-    if (napi_create_promise(env, &drained, &promise) != napi_ok) return NULL;
-    if (!w->tsfn_utterance) {
-        napi_value undef;
-        napi_get_undefined(env, &undef);
-        napi_resolve_deferred(env, drained, undef);
-        return promise;
-    }
-    UtteranceEvent * marker = (UtteranceEvent *)calloc(1, sizeof(*marker));
-    if (!marker) {
-        napi_throw_error(env, NULL, "Could not allocate session drain marker");
+    if (!w) return NULL;
+    if (w->stop_pending) {
+        napi_throw_error(env, NULL, "Session stop is already pending");
         return NULL;
     }
-    marker->drained = drained;
-    marker->drain_queue = w->tsfn_utterance;
-    if (napi_ref_threadsafe_function(env, w->tsfn_utterance) != napi_ok) {
-        free(marker);
-        napi_throw_error(env, NULL, "Could not reference session callback queue");
+    SessionStopWork *stop = calloc(1, sizeof(*stop));
+    napi_value promise, name;
+    if (!stop ||
+        napi_create_string_utf8(env, "assistvoxflow:sessionStop", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_reference(env, argv[0], 1, &stop->external) != napi_ok ||
+        napi_create_async_work(env, NULL, name, execute_session_stop, complete_session_stop, stop, &stop->work) != napi_ok ||
+        napi_create_promise(env, &stop->promise, &promise) != napi_ok) {
+        if (stop && stop->work) napi_delete_async_work(env, stop->work);
+        if (stop && stop->external) napi_delete_reference(env, stop->external);
+        free(stop);
+        napi_throw_error(env, NULL, "Could not prepare asynchronous session stop");
         return NULL;
     }
-    if (napi_call_threadsafe_function(w->tsfn_utterance, marker, napi_tsfn_nonblocking) != napi_ok) {
-        napi_unref_threadsafe_function(env, w->tsfn_utterance);
-        free(marker);
-        napi_throw_error(env, NULL, "Could not drain session callback queue");
-        return NULL;
-    }
+    stop->wrap = w;
+    w->stop_pending = true;
+    if (napi_queue_async_work(env, stop->work) != napi_ok) complete_session_stop(env, napi_generic_failure, stop);
     return promise;
 }
 
@@ -1636,6 +1703,10 @@ static napi_value js_session_push_pcm(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
     if (!w) return NULL;
+    if (w->stop_pending) {
+        napi_throw_error(env, NULL, "Session stop is pending");
+        return NULL;
+    }
     const float * ptr = NULL; size_t n = 0;
     if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
     check_avf(env, avf_session_push_capture_pcm(w->handle, ptr, n));
@@ -1647,6 +1718,10 @@ static napi_value js_session_speak(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
     if (!w) return NULL;
+    if (w->stop_pending) {
+        napi_throw_error(env, NULL, "Session stop is pending");
+        return NULL;
+    }
     char * text = dup_js_str(env, argv[1]);
     avf_status_t st = avf_session_speak_text(w->handle, text);
     free(text);
@@ -1667,7 +1742,12 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
     if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 1) return NULL;
     void * data = NULL;
     if (napi_get_value_external(env, argv[0], &data) == napi_ok && data) {
-        release_session_resources((NodeSessionWrap *)data, napi_tsfn_abort);
+        NodeSessionWrap *w = data;
+        if (w->stop_pending) {
+            napi_throw_error(env, NULL, "Wait for session stop to complete before closing");
+            return NULL;
+        }
+        release_session_resources(w, napi_tsfn_abort);
     }
     return NULL;
 }

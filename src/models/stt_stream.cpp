@@ -2,6 +2,7 @@
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
 #include "models/stt_internal.hpp"
+#include "models/stt_window.hpp"
 #include "models/text_normalizer.hpp"
 
 #include <algorithm>
@@ -298,18 +299,7 @@ struct avf_stt_stream {
     avf_status_t complete_window() {
         // At the configured limit prefer a cut inside a quiet span near the end.
         // Every sample before the cut is finalized, and the entire tail stays queued.
-        constexpr size_t quiet_span = 1600;
-        constexpr size_t search_span = 16000;
-        const size_t count = window_size();
-        size_t cut = count;
-        size_t quiet = 0;
-        for (size_t i = count; i > count - std::min(count, search_span); --i) {
-            quiet = std::abs(audio_window[i - 1]) < 0.015f ? quiet + 1 : 0;
-            if (quiet == quiet_span) {
-                cut = i - 1 + quiet_span / 2;
-                break;
-            }
-        }
+        const size_t cut = assistvoxflow::stt::choose_window_cut(audio_window.data(), window_size());
         const auto status = run_step(cut, true, false);
         if (status != AVF_OK) return status;
         completed_text = confirmed_text;

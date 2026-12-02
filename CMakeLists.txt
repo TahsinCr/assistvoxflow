@@ -251,12 +251,18 @@ if (AVF_ENABLE_TESTS)
 
     if (AVF_ENABLE_STT)
         add_executable(avf_balbal_stt_test tests/balbal_stt_test.cpp)
+        target_include_directories(avf_balbal_stt_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(avf_balbal_stt_test PRIVATE assistvoxflow)
         target_compile_definitions(avf_balbal_stt_test PRIVATE
             AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
             AVF_BALBAL_TEST_WAV="${AVF_TEST_WAV_TR}"
             AVF_BALBAL_TEST_WAV_EN="${AVF_TEST_WAV_EN}"
         )
+        if (AVF_ENABLE_GTCRN)
+            target_compile_definitions(avf_balbal_stt_test PRIVATE
+                AVF_SESSION_TEST_DENOISER="${CMAKE_CURRENT_SOURCE_DIR}/data/models/gtcrn_dns3.safetensors"
+            )
+        endif()
         add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
 
         add_executable(avf_whisper_stt_test tests/whisper_stt_test.cpp)
@@ -271,6 +277,7 @@ if (AVF_ENABLE_TESTS)
 
     if (AVF_ENABLE_TTS)
         add_executable(avf_supertonic_tts_test tests/supertonic_tts_test.cpp)
+        target_include_directories(avf_supertonic_tts_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(avf_supertonic_tts_test PRIVATE assistvoxflow)
         target_compile_definitions(avf_supertonic_tts_test PRIVATE
             AVF_SUPERTONIC_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/supertonic-3-q8_0.gguf"

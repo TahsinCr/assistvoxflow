@@ -159,7 +159,7 @@ typedef enum avf_stt_stream_mode_t {
     AVF_STT_STREAM_NONE            = 0, /* Turn-based: decode once at speech end (lightest CPU/energy) */
     AVF_STT_STREAM_AUTO            = 1, /* GPU/NPU => AlignAtt, iGPU/CPU => LocalAgreement-2 */
     AVF_STT_STREAM_LOCAL_AGREEMENT = 2, /* Prefix agreement across consecutive windows (flash_attn safe) */
-    AVF_STT_STREAM_ALIGN_ATT       = 3  /* Cross-attention DTW alignment early-stop (SimulStreaming) */
+    AVF_STT_STREAM_ALIGN_ATT       = 3  /* Approximate token-timestamp alignment for Whisper */
 } avf_stt_stream_mode_t;
 
 typedef enum avf_denoise_mode_t {

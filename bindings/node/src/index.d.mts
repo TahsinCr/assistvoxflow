@@ -358,6 +358,7 @@ export class VoiceSession {
   private constructor();
   static create(opts?: VoiceSessionOptions): Promise<VoiceSession>;
   start(): void;
+  /** Finalizes speech off the event loop and waits for queued utterance callbacks. */
   stop(): Promise<void>;
   pushCapturePcm(samples16k: Float32Array): void;
   speak(text: string): void;

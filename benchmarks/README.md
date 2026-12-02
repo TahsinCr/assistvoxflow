@@ -33,6 +33,7 @@ make benchmark ARGS="--compare benchmarks/reports/<previous>.json --no-save"
 ## Recorded speech and longer streams
 
 Create a UTF-8 JSONL manifest with one recording and human transcript per line. Audio paths are relative to the manifest. Use `auto` for code-switching cases and keep a separate result group for those cases.
+For automatic language detection on a monolingual clip, set `"language": "auto"` and `"reference_language": "tr"` or `"reference_language": "en"`. The latter controls scoring only.
 
 ```json
 {"id":"tr-01","audio":"recordings/tr-01.wav","reference":"Bugün hava çok güzel.","language":"tr"}

@@ -49,7 +49,7 @@ Audio buffers contain interleaved float32 PCM with their sample rate and channel
 
 `VoiceSession` combines optional STT, TTS, VAD, denoising, audio processing, and device I/O. Configure barge-in independently of language and backend selection. Use the asynchronous iterator for turn-based applications, or register callbacks for partial transcripts, speech state, VAD probability, completed utterances, and errors. Session iterators retain up to 64 completed utterances and drop the oldest when full. Use the utterance callback to consume each event directly. Node session synthesis is synchronous and can be run in a worker.
 
-Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select `AUTO` or a concrete streaming mode to receive partial transcripts. Select a denoise mode to load and apply a denoiser. Stop the session from outside its callbacks to finalize active speech and drain queued STT work. In Node.js, use `await session.stop()` to receive queued final utterances before closing or restarting the session.
+Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select `AUTO` or a concrete streaming mode to receive partial transcripts. Whisper's `ALIGN_ATT` mode estimates alignment using token timestamps. Select a denoise mode to load and apply a denoiser. Invoke lifecycle, capture and synthesis calls from outside the C session's callbacks. In Node.js, `await session.stop()` finalizes speech off the event loop and delivers queued final utterances before closing or restarting. Speech-state, VAD and partial callbacks are dispatched independently.
 
 ## Models and versions
 

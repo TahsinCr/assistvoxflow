@@ -1,9 +1,13 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "models/stt_window.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -15,6 +19,16 @@
 } while (0)
 
 int main() {
+    {
+        using assistvoxflow::stt::choose_window_cut;
+        std::vector<float> pcm(16000, 0.2f);
+        CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size());
+        std::fill_n(pcm.end() - 960, 320, 0.05f);
+        CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size() - 800);
+        std::fill_n(pcm.end() - 2400, 1600, 0.0f);
+        CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size() - 1600);
+    }
+
     avf_balbal_config_t cfg = avf_balbal_config_default();
     CHECK(cfg.struct_size == sizeof(avf_balbal_config_t));
     CHECK(cfg.backend == AVF_BACKEND_AUTO);
@@ -142,6 +156,9 @@ int main() {
             int partials = 0;
             int finals = 0;
             avf_status_t callback_stop = AVF_OK;
+            avf_status_t callback_push = AVF_OK;
+            size_t captured_samples = 0;
+            std::vector<float> pcm;
         } state;
         auto session_cfg = avf_session_config_default();
         session_cfg.stt = scfg;
@@ -153,9 +170,17 @@ int main() {
         session_cfg.on_partial_transcript = [](const char *, const char *, bool, void * data) {
             ++static_cast<SessionState *>(data)->partials;
         };
-        session_cfg.on_utterance = [](const avf_stt_result_t *, const float *, size_t, void * data) {
+        session_cfg.on_speech_state = [](bool active, void * data) {
+            if (!active) return;
+            auto & state = *static_cast<SessionState *>(data);
+            const float sample = 0.0f;
+            state.callback_push = avf_session_push_capture_pcm(state.session, &sample, 1);
+        };
+        session_cfg.on_utterance = [](const avf_stt_result_t *, const float * pcm, size_t count, void * data) {
             auto & state = *static_cast<SessionState *>(data);
             ++state.finals;
+            state.captured_samples = count;
+            state.pcm.assign(pcm, pcm + count);
             state.callback_stop = avf_session_stop(state.session);
         };
         CHECK(avf_session_create(&session_cfg, &state.session) == AVF_OK);
@@ -165,8 +190,43 @@ int main() {
             CHECK(avf_session_stop(state.session) == AVF_OK);
             CHECK(state.finals == run && state.partials == 0);
             CHECK(state.callback_stop != AVF_OK);
+            CHECK(state.callback_push != AVF_OK);
+            CHECK(state.captured_samples == wav.n_samples);
         }
         avf_session_free(state.session);
+
+#ifdef AVF_SESSION_TEST_DENOISER
+        if (std::filesystem::exists(AVF_SESSION_TEST_DENOISER)) {
+            auto den_cfg = avf_denoiser_config_default();
+            den_cfg.model_path = AVF_SESSION_TEST_DENOISER;
+            avf_denoiser_t * denoiser = nullptr;
+            CHECK(avf_denoiser_create(&den_cfg, &denoiser) == AVF_OK);
+            avf_audio_buffer_t offline{};
+            CHECK(avf_denoiser_denoise_offline(denoiser, wav.samples, wav.n_samples, &offline) == AVF_OK);
+            CHECK(offline.n_samples == wav.n_samples);
+            avf_denoiser_free(denoiser);
+            session_cfg.denoiser = den_cfg;
+            session_cfg.enable_denoiser = true;
+            for (const auto mode : {AVF_DENOISE_VAD_ONLY, AVF_DENOISE_STT_ONLY, AVF_DENOISE_FULL}) {
+                state = {};
+                session_cfg.denoise_mode = mode;
+                CHECK(avf_session_create(&session_cfg, &state.session) == AVF_OK);
+                CHECK(avf_session_start(state.session) == AVF_OK);
+                constexpr size_t blocks[] = {1, 127, 128, 159, 160, 161, 255, 256, 257, 511, 512, 1024};
+                for (size_t offset = 0, block = 0; offset < wav.n_samples; ++block) {
+                    const size_t count = std::min(wav.n_samples - offset, blocks[block % std::size(blocks)]);
+                    CHECK(avf_session_push_capture_pcm(state.session, wav.samples + offset, count) == AVF_OK);
+                    offset += count;
+                }
+                CHECK(avf_session_stop(state.session) == AVF_OK);
+                CHECK(state.finals == 1 && state.captured_samples == wav.n_samples);
+                const float * expected = mode == AVF_DENOISE_VAD_ONLY ? wav.samples : offline.samples;
+                for (size_t i = 0; i < wav.n_samples; ++i) CHECK(std::abs(state.pcm[i] - expected[i]) <= 1e-6f);
+                avf_session_free(state.session);
+            }
+            avf_audio_buffer_free(&offline);
+        }
+#endif
 
         avf_audio_buffer_free(&wav);
         avf_balbal_free(handle);

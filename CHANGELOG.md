@@ -12,6 +12,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Align the raw and GTCRN capture paths on the same PCM samples and drain both paths when a session stops.
+- Reject reentrant session capture and synthesis calls, and finalize Node.js sessions off the event loop.
+- Enforce Supertonic's configured Unicode chunk limit, including the first chunk and closing punctuation.
+- Prefer a low-energy STT boundary for continuous speech when the window contains no quiet span.
+- Score automatic-language corpus runs against the independently declared reference language.
+
 - Limit requests to Workbench settings, model management, and benchmark routes. Allow one benchmark process at a time and stop it when its streaming client disconnects.
 - Calculate Balbal acoustic-memory tensor dimensions in 64-bit arithmetic.
 - Reject audio stream ring buffers beyond miniaudio's byte capacity before narrowing their frame counts or opening an audio device.

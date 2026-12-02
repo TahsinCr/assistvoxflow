@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "models/supertonic/chunk_audio_master.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -35,6 +36,27 @@ double rms_dbfs(const float * data, size_t n) {
 } // namespace
 
 int main() {
+    // Filter state survives split PCM blocks. RMS leveling has its own
+    // chunk policy, so disable it when checking filter equivalence.
+    {
+        using tts_cpp::supertonic::detail::ChunkAudioMaster;
+        std::vector<float> input(2048);
+        for (size_t i = 0; i < input.size(); ++i) {
+            input[i] = 1.1f * std::sin(static_cast<float>(i) * 0.042f) + 0.04f;
+        }
+        auto whole = input;
+        ChunkAudioMaster{}.process(whole, false, 44100);
+        ChunkAudioMaster split;
+        std::vector<float> left(input.begin(), input.begin() + 511);
+        std::vector<float> right(input.begin() + 511, input.end());
+        split.process(left, false, 44100);
+        split.process(right, false, 44100);
+        left.insert(left.end(), right.begin(), right.end());
+        CHECK(whole == left);
+        CHECK(all_finite(whole.data(), whole.size()));
+        for (const float sample : whole) CHECK(std::abs(sample) <= 0.98f);
+    }
+
     avf_tts_config_t cfg = avf_tts_config_default();
     CHECK(cfg.struct_size == sizeof(avf_tts_config_t));
     CHECK(cfg.stream_chunk_tokens > 0);
@@ -139,6 +161,16 @@ int main() {
         const avf_status_t cst = avf_tts_synthesize_stream(tts, multi_text, cb, &cctx);
         CHECK(cst == AVF_ERR_RUNTIME || cst == AVF_OK);
         CHECK(cctx.chunks == 1);
+
+        ropts.stream_chunk_tokens = 80;
+        ropts.stream_first_chunk_tokens = 75;
+        ropts.stream_min_chunk_tokens = 30;
+        ropts.stream_max_chunk_tokens = 16;
+        ropts.stream_adaptive = 0;
+        CHECK(avf_tts_set_options(tts, &ropts) == AVF_OK);
+        StreamCtx capped;
+        CHECK(avf_tts_synthesize_stream(tts, "Bugün yeni bir ses testi yapıyoruz.", cb, &capped) == AVF_OK);
+        CHECK(capped.chunks >= 3 && capped.saw_last);
 
         avf_tts_free(tts);
     }
