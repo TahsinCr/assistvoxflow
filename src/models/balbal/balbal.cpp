@@ -413,8 +413,8 @@ avf_status_t avf_balbal_transcribe_ex(
 
     // Reusable scratch buffers across all refiner passes
     std::vector<float> recalled_host(effective_loops > 0 ? static_cast<size_t>(rw * T_enc) : 0);
-    std::vector<float> sl_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
-    std::vector<float> sr_host((effective_loops > 0 && has_pkm) ? static_cast<size_t>(ks * T_enc * kh) : 0);
+    std::vector<float> sl_host;
+    std::vector<float> sr_host;
     const int64_t pkm_entries = need_pkm_inputs ? pkm_slots * T_enc : 0;
     std::vector<int32_t> pkm_indices_host(pkm_entries);
     std::vector<float> pkm_weights_host(pkm_entries);
@@ -494,9 +494,18 @@ avf_status_t avf_balbal_transcribe_ex(
             }
             ggml_backend_tensor_get(recalled, recalled_host.data(), 0, recalled_host.size() * sizeof(float));
             if (has_pkm) {
-                const size_t n_scores = sl_host.size();
-                ggml_backend_tensor_get(s_l, sl_host.data(), 0, n_scores * sizeof(float));
-                ggml_backend_tensor_get(s_r, sr_host.data(), 0, n_scores * sizeof(float));
+                // Graph compute has synchronized. Host score buffers remain valid
+                // until all frame workers join and the scheduler is reset.
+                const auto scores = [](const ggml_tensor * tensor, std::vector<float> & scratch) {
+                    if (ggml_backend_buffer_is_host(tensor->buffer)) {
+                        return static_cast<const float *>(tensor->data);
+                    }
+                    scratch.resize(static_cast<size_t>(ggml_nelements(tensor)));
+                    ggml_backend_tensor_get(tensor, scratch.data(), 0, scratch.size() * sizeof(float));
+                    return static_cast<const float *>(scratch.data());
+                };
+                const float * sl_scores = scores(s_l, sl_host);
+                const float * sr_scores = scores(s_r, sr_host);
 
                 if (use_mmap_pkm) {
                     std::fill(pkm_mem_host.begin(), pkm_mem_host.end(), 0.0f);
@@ -527,8 +536,9 @@ avf_status_t avf_balbal_transcribe_ex(
                             const float inv_t = h < static_cast<int32_t>(balbal->inv_temp_host.size())
                                 ? balbal->inv_temp_host[h]
                                 : 10.0f;
-                            const float * sl_row = sl_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
-                            const float * sr_row = sr_host.data() + static_cast<size_t>((h * T_enc + t) * ks);
+                            const size_t score_offset = static_cast<size_t>((h * T_enc + t) * ks);
+                            const float * sl_row = sl_scores + score_offset;
+                            const float * sr_row = sr_scores + score_offset;
                             for (int32_t i = 0; i < ks; ++i) {
                                 l_top[i] = {sl_row[i], i};
                                 r_top[i] = {sr_row[i], i};

@@ -7,6 +7,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Changed
 
 - GitHub Releases are published manually using the verified workflow artifacts. Tag pushes still trigger automated publishing to PyPI and npm.
+- Read Balbal acoustic-memory score tensors in place when the backend exposes host-accessible buffers, eliminating duplicate score arrays.
+- Reuse the Workbench resampler's window coefficients across phases during initialization.
 
 ### Fixed
 
