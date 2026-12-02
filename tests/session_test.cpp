@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #define AVF_CHECK(cond)                                                               \
@@ -104,6 +105,67 @@ int main() {
     AVF_CHECK(!session.is_running());
     std::printf("Session VAD events: starts=%d ends=%d\n", speech_starts, speech_ends);
     AVF_CHECK(speech_starts >= 1 && speech_ends >= 1);
+
+    // AVF3-17: VAD threshold NaN / out-of-range validation
+    {
+        avf_vad_config_t bad_vcfg = avf_vad_config_default();
+        bad_vcfg.model_path = AVF_SILERO_TEST_MODEL;
+        bad_vcfg.threshold = std::numeric_limits<float>::quiet_NaN();
+        avf_vad_t * bad_vad = nullptr;
+        AVF_CHECK(avf_vad_create(&bad_vcfg, &bad_vad) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(bad_vad == nullptr);
+
+        bad_vcfg.threshold = 1.25f;
+        AVF_CHECK(avf_vad_create(&bad_vcfg, &bad_vad) == AVF_ERR_INVALID_ARG);
+
+        bad_vcfg.threshold = 0.5f;
+        avf_vad_t * ok_vad = nullptr;
+        AVF_CHECK(avf_vad_create(&bad_vcfg, &ok_vad) == AVF_OK);
+        avf_vad_set_threshold(ok_vad, std::numeric_limits<float>::quiet_NaN());
+        avf_vad_set_threshold(ok_vad, -0.1f);
+        avf_vad_set_threshold(ok_vad, std::numeric_limits<float>::infinity());
+        avf_vad_set_threshold(ok_vad, 0.4f);
+        bool is_speech_sil = true;
+        std::vector<float> vad_sil(512, 0.0f);
+        AVF_CHECK(avf_vad_detect(ok_vad, vad_sil.data(), vad_sil.size(), &is_speech_sil) == AVF_OK);
+        AVF_CHECK(!is_speech_sil);
+        avf_vad_free(ok_vad);
+    }
+
+    // AVF3-18: max_utterance_ms closes utterance cleanly via physical clock even during pause shorter than end_silence_ms
+    {
+        avf_session_config_t mcfg = avf_session_config_default();
+        mcfg.vad.model_path = AVF_SILERO_TEST_MODEL;
+        mcfg.vad.threshold = 0.25f;
+        mcfg.vad.min_speech_ms = 100;
+        mcfg.enable_audio_io = false;
+        mcfg.pre_roll_ms = 100;
+        mcfg.end_silence_ms = 5000;
+        mcfg.max_utterance_ms = 800;
+
+        int max_starts = 0;
+        int max_ends = 0;
+        struct MaxState { int * starts; int * ends; } max_state{ &max_starts, &max_ends };
+        mcfg.user_data = &max_state;
+        mcfg.on_speech_state = [](bool speaking, void * ud) {
+            auto * st = static_cast<MaxState *>(ud);
+            if (speaking) (*st->starts)++;
+            else (*st->ends)++;
+        };
+
+        avf::Session max_sess(mcfg);
+        max_sess.start();
+        for (int f = 0; f < 60; ++f) {
+            fill_speech(f);
+            max_sess.push_capture_pcm(speech_chunk.data(), speech_chunk.size());
+        }
+        // Push silence shorter than end_silence_ms (5000ms) so total pushed span exceeds max_utterance_ms (800ms).
+        for (int f = 0; f < 50; ++f) {
+            max_sess.push_capture_pcm(silence_chunk.data(), silence_chunk.size());
+        }
+        AVF_CHECK(max_starts == 1 && max_ends == 1);
+        max_sess.stop();
+    }
 
     // 3. Also test avf_denoiser_process_pcm symbol linkage & validation
     size_t written = 0;
