@@ -4,6 +4,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish verified packages to PyPI (skip-existing) and npm'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -15,16 +21,20 @@ concurrency:
 jobs:
   version:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - run: |
+      - id: ver
+        run: |
           version="$(python3 tools/package_release.py --check-version)"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: version
@@ -93,7 +103,7 @@ jobs:
           compression-level: 0
 
   pypi:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: package
     runs-on: ubuntu-24.04
     environment: pypi
@@ -109,8 +119,8 @@ jobs:
           skip-existing: true
 
   npm:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: package
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: [version, package]
     runs-on: ubuntu-24.04
     environment: npm
     permissions:
@@ -119,7 +129,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
@@ -134,10 +143,11 @@ jobs:
             exit 1
           fi
           test "$status" = 200
-          version="${GITHUB_REF_NAME#v}"
-          file="dist/assistvoxflow-$version.tgz"
+          version="${{ needs.version.outputs.version }}"
+          file="./dist/assistvoxflow-$version.tgz"
+          test -f "$file"
           expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
-          existing="$(npm view "assistvoxflow@$version" dist.integrity || true)"
+          existing="$(npm view "assistvoxflow@$version" dist.integrity 2>/dev/null || true)"
           if [[ -n "$existing" ]]; then
             test "$existing" = "$expected"
           else
@@ -146,5 +156,5 @@ jobs:
               dist_tag="${version#*-}"
               dist_tag="${dist_tag%%.*}"
             fi
-            npm publish "$file" --access public --tag "$dist_tag"
+            npm publish "$file" --provenance --access public --tag "$dist_tag"
           fi
