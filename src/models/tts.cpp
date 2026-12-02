@@ -12,12 +12,31 @@
 #include <malloc.h>
 #endif
 #include <memory>
+#include <atomic>
 #include <string>
 
 struct avf_tts {
+    std::atomic_flag busy = ATOMIC_FLAG_INIT;
     std::unique_ptr<assistvoxflow::tts::TtsEngine> engine;
     std::string active_backend;
 };
+
+namespace {
+
+class TtsOperation {
+public:
+    explicit TtsOperation(avf_tts & tts)
+        : tts_(tts), acquired_(!tts_.busy.test_and_set(std::memory_order_acquire)) {}
+    ~TtsOperation() {
+        if (acquired_) tts_.busy.clear(std::memory_order_release);
+    }
+    explicit operator bool() const { return acquired_; }
+private:
+    avf_tts & tts_;
+    bool acquired_;
+};
+
+} // namespace
 
 extern "C" {
 
@@ -75,6 +94,10 @@ avf_status_t avf_tts_synthesize(avf_tts_t * tts,
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
     try {
+        const TtsOperation operation(*tts);
+        if (!operation) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "TTS handle is busy");
+        }
         auto res = tts->engine->synthesize(text);
 
         const size_t bytes = res.pcm.size() * sizeof(float);
@@ -107,6 +130,10 @@ avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts, text, or callback");
     }
     try {
+        const TtsOperation operation(*tts);
+        if (!operation) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "TTS handle is busy");
+        }
         tts->engine->synthesize_stream(text, [&](const float * pcm,
                                                  size_t samples,
                                                  int32_t sr,
@@ -132,6 +159,10 @@ avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts or avf_tts_runtime_options_t");
     }
     try {
+        const TtsOperation operation(*tts);
+        if (!operation) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "TTS handle is busy");
+        }
         tts->engine->set_options(*options);
         assistvoxflow::core::clear_last_error();
         return AVF_OK;

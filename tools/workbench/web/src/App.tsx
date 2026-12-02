@@ -1135,9 +1135,13 @@ export default function App() {
       } else if (msg.type === 'tts_end' || msg.type === 'tts_done') {
         setTtsActive(false);
         addLog(`TTS_END (${msg.wall_ms ?? 0} ms)`, 'ok');
-      } else if (msg.type === 'barge_in') {
+      } else if (msg.type === 'barge_in' || msg.type === 'interrupted') {
         player.stop();
-        addLog(`BARGE_IN (${msg.source})`, 'warn');
+        setTtsActive(false);
+        addLog(msg.type === 'barge_in' ? `BARGE_IN (${msg.source})` : 'Playback interrupted', 'warn');
+      } else if (msg.type === 'stopped' && msg.audio_telemetry) {
+        const t = msg.audio_telemetry;
+        addLog(`Capture drops ${t.captureInputFramesDropped} device frames, ${t.captureRingFramesDropped} ring frames. Playback underrun ${t.playbackUnderrunFrames} frames.`);
       } else if (msg.type === 'llm_reply') {
         addLog(`LLM_REPLY: "${msg.text}"`, 'ok');
       } else if (msg.type === 'error') {
@@ -2145,7 +2149,7 @@ export default function App() {
                     <div className="field">
                       <label>Audio I/O Source</label>
                       <select value={audioSource} onChange={(e) => setAudioSource(e.target.value as any)} disabled={duplexRunning}>
-                        <option value="native">Native Miniaudio (Hardware AEC3 + Low Latency)</option>
+                        <option value="native">Native Miniaudio (device capture and playback + AEC3)</option>
                         <option value="browser">Browser Mic (WebAudio → WebSocket PCM)</option>
                       </select>
                     </div>

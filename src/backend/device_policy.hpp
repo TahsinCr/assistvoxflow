@@ -8,6 +8,7 @@ namespace assistvoxflow::backend {
 
 struct ResolvedDevice {
     bool use_gpu = false;
+    avf_device_type_t type = AVF_DEVICE_CPU;
     int32_t ggml_index = -1;
     int32_t vulkan_index = -1;
     std::string backend_label; // e.g. "vulkan:1 (NVIDIA GeForce RTX 3060 Laptop GPU)" or "cpu"

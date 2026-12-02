@@ -2090,7 +2090,7 @@ namespace {
 
 struct SupertonicTlSlot {
     std::recursive_mutex mtx;
-    std::vector<std::function<void()>> thunks;
+    std::vector<SupertonicCacheRegistration *> caches;
 };
 
 std::mutex & tl_registry_mu() {
@@ -2111,10 +2111,8 @@ struct SupertonicTlSlotHolder {
     }
     ~SupertonicTlSlotHolder() {
         std::lock_guard<std::mutex> reg_lk(tl_registry_mu());
-        auto & vec = tl_registry_slots();
-        vec.erase(std::remove(vec.begin(), vec.end(), &slot), vec.end());
-        std::lock_guard<std::recursive_mutex> slot_lk(slot.mtx);
-        slot.thunks.clear();
+        auto & slots = tl_registry_slots();
+        slots.erase(std::remove(slots.begin(), slots.end(), &slot), slots.end());
     }
 };
 
@@ -2125,18 +2123,27 @@ SupertonicTlSlot & current_tl_slot() {
 
 } // namespace
 
-void register_supertonic_tl_thunk(std::function<void()> fn) {
-    auto & s = current_tl_slot();
-    std::lock_guard<std::recursive_mutex> lk(s.mtx);
-    s.thunks.push_back(std::move(fn));
+SupertonicCacheRegistration::SupertonicCacheRegistration(std::function<void(uint64_t)> release)
+    : release_(std::move(release)), slot_(&current_tl_slot()) {
+    auto & slot = *static_cast<SupertonicTlSlot *>(slot_);
+    std::lock_guard<std::recursive_mutex> lock(slot.mtx);
+    slot.caches.push_back(this);
 }
 
-void release_all_supertonic_thread_local_caches() {
-    std::lock_guard<std::mutex> reg_lk(tl_registry_mu());
-    for (SupertonicTlSlot * s : tl_registry_slots()) {
-        std::lock_guard<std::recursive_mutex> slot_lk(s->mtx);
-        for (auto & fn : s->thunks) {
-            if (fn) fn();
+SupertonicCacheRegistration::~SupertonicCacheRegistration() {
+    auto & slot = *static_cast<SupertonicTlSlot *>(slot_);
+    std::lock_guard<std::recursive_mutex> lock(slot.mtx);
+    auto & caches = slot.caches;
+    caches.erase(std::remove(caches.begin(), caches.end(), this), caches.end());
+    release_(0);
+}
+
+void release_supertonic_thread_local_caches(uint64_t generation) {
+    std::lock_guard<std::mutex> registry_lock(tl_registry_mu());
+    for (auto * slot : tl_registry_slots()) {
+        std::lock_guard<std::recursive_mutex> slot_lock(slot->mtx);
+        for (const auto * cache : slot->caches) {
+            cache->release_(generation);
         }
     }
 }
@@ -4374,26 +4381,10 @@ bool load_supertonic_gguf_metadata_only(const std::string & path,
 }
 
 void free_supertonic_model(supertonic_model & model) {
-    // Drive every per-stage thread_local graph cache populated on this
-    // thread through its normal `free_<type>_cache` path WHILE the
-    // backend is still alive — that way the gallocr inside each
-    // cache gets its complete `ggml_gallocr_free` (CPU bookkeeping +
-    // backend buffer release), not the dead-backend skip path in
-    // `supertonic_safe_gallocr_free` which leaks the gallocr's hash
-    // tables / per-leaf records (several KB per cache, 22+ caches on
-    // a single supertonic synth → tens of MB / engine cycle without
-    // this).  Only releases caches on the CALLING thread; other
-    // threads that populated their own thread_local caches fall back
-    // to the lazy-on-next-miss path (unchanged from prior behaviour;
-    // matches the documented one-Engine-per-thread contract).
-    if (model.backend) {
-        release_all_supertonic_thread_local_caches();
+    // Free this model's graph buffers on every worker while the backend is alive.
+    if (model.backend && model.generation_id != 0) {
+        release_supertonic_thread_local_caches(model.generation_id);
     }
-    // Unregister BEFORE freeing the backend so any concurrent / subsequent
-    // free_*_cache() call on a stale thread_local cache (e.g. on another
-    // thread that didn't get its caches released by the calls above)
-    // sees the generation as no-longer-alive and skips ggml_gallocr_free
-    // against the soon-to-be-dead backend.
     if (model.generation_id != 0) {
         unregister_supertonic_alive(model.generation_id);
     }

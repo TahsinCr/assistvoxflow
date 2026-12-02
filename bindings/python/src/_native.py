@@ -339,6 +339,23 @@ class AvfAudioProcConfig(Structure):
     ]
 
 
+class AvfAudioStreamTelemetry(Structure):
+    _fields_ = [
+        ("capture_input_frames", c_uint64),
+        ("capture_input_frames_dropped", c_uint64),
+        ("capture_output_frames", c_uint64),
+        ("capture_ring_frames_dropped", c_uint64),
+        ("capture_resampler_errors", c_uint64),
+        ("render_frames_dropped", c_uint64),
+        ("playback_frames_written", c_uint64),
+        ("playback_frames_rendered", c_uint64),
+        ("playback_underrun_frames", c_uint64),
+        ("capture_input_rate", c_int32),
+        ("capture_output_rate", c_int32),
+        ("playback_rate", c_int32),
+    ]
+
+
 class AvfSessionConfig(Structure):
     _fields_ = [
         ("struct_size", c_uint32),
@@ -578,6 +595,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_interrupt.restype = None
     lib.avf_session_push_capture_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
     lib.avf_session_push_capture_pcm.restype = c_int32
+    if hasattr(lib, "avf_session_get_audio_telemetry"):
+        lib.avf_session_get_audio_telemetry.argtypes = [c_void_p, POINTER(AvfAudioStreamTelemetry)]
+        lib.avf_session_get_audio_telemetry.restype = c_bool
     lib.avf_session_last_vad_prob.argtypes = [c_void_p]
     lib.avf_session_last_vad_prob.restype = c_float
     return lib

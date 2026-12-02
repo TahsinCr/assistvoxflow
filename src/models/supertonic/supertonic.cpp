@@ -2505,10 +2505,6 @@ void Engine::cancel() {
     pimpl_->cancel_flag.store(true, std::memory_order_release);
 }
 
-void Engine::release_thread_resources() noexcept {
-    detail::release_all_supertonic_thread_local_caches();
-}
-
 // follow-up — explicit first-synth pre-warm.
 // Forwards to the in-place `synthesize` and discards the PCM,
 // gated on the same `wants_warm_up()` short-circuit the auto-
@@ -2691,13 +2687,6 @@ public:
             engine_->backend_device() != tts_cpp::BackendDevice::CPU) {
             engine_->warm_up(warm_text);
         }
-    }
-
-    ~SupertonicTtsEngine() override {
-        if (engine_) {
-            engine_->release_thread_resources();
-        }
-        engine_.reset();
     }
 
     TtsSynthesis synthesize(const std::string & text) override {

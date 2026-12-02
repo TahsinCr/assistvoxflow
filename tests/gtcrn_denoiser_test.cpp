@@ -188,6 +188,14 @@ int main() {
     AVF_CHECK(out_audio.sample_rate == 16000);
     AVF_CHECK(out_audio.n_samples == pcm.size());
     avf_audio_buffer_free(&out_audio);
+    std::vector<float> buffered(32000);
+    size_t written = 0;
+    AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), buffered.size(), nullptr, 0, &written) == AVF_OK);
+    AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), 1, nullptr, 0, &written) == AVF_ERR_INVALID_ARG);
+    buffered.resize(256);
+    AVF_CHECK(avf_denoiser_process_pcm(den, nullptr, 0, buffered.data(), buffered.size(), &written) == AVF_OK);
+    AVF_CHECK(written == 256);
+    AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), 1, nullptr, 0, &written) == AVF_OK);
     avf_denoiser_free(den);
 
     std::remove(model_path.c_str());

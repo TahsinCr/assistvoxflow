@@ -13,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -161,6 +162,14 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_denoiser_process_pcm");
     }
     *out_written = 0;
+    constexpr size_t max_pending = 2 * 16000;
+    constexpr size_t max_batch = 16 * 16000;
+    const size_t pending = denoiser->in_fifo.size() - denoiser->in_fifo_head;
+    const size_t writable = out_capacity - out_capacity % kGtcrnHop;
+    if (n_samples > max_batch ||
+        (pending + n_samples > writable && pending + n_samples - writable > max_pending)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Denoiser input exceeds bounded PCM capacity; drain pending output first");
+    }
     try {
         if (n_samples > 0) {
             denoiser->in_fifo.insert(denoiser->in_fifo.end(), in_16k_f32, in_16k_f32 + n_samples);
@@ -179,6 +188,8 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
             denoiser->has_previous_hop = true;
             consumed += kGtcrnHop;
             written += kGtcrnHop;
+            denoiser->in_fifo_head = consumed;
+            *out_written = written;
         }
 
         denoiser->in_fifo_head = consumed;
@@ -203,7 +214,8 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
                                           const float * samples_16k_f32,
                                           size_t n_samples,
                                           avf_audio_buffer_t * out_audio) {
-    if (!denoiser || !samples_16k_f32 || n_samples == 0 || !out_audio) {
+    if (!denoiser || !samples_16k_f32 || n_samples == 0 || !out_audio ||
+        n_samples > std::numeric_limits<size_t>::max() / sizeof(float)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid denoiser, input PCM, or out_audio");
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
@@ -214,7 +226,8 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
         std::array<float, kGtcrnHop> scratch_hop{};
         std::array<float, kGtcrnHop> out_hop{};
 
-        float * buf = static_cast<float *>(std::malloc(n_samples * sizeof(float)));
+        std::unique_ptr<float, decltype(&std::free)> buf(
+            static_cast<float *>(std::malloc(n_samples * sizeof(float))), &std::free);
         if (!buf) {
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating denoised PCM");
         }
@@ -236,11 +249,11 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
             }
             denoiser->process_hop(*sess, scratch_hop.data(), prev_hop, overlap, out_hop.data());
             const size_t emit = std::min(kGtcrnHop, n_samples - out_pos);
-            std::copy_n(out_hop.data(), emit, buf + out_pos);
+            std::copy_n(out_hop.data(), emit, buf.get() + out_pos);
             out_pos += emit;
         }
 
-        out_audio->samples = buf;
+        out_audio->samples = buf.release();
         out_audio->n_samples = n_samples;
         out_audio->sample_rate = 16000;
         out_audio->channels = 1;

@@ -43,7 +43,7 @@ bool matches_mode(const avf_device_info_t & d, avf_backend_mode_t mode) {
         case AVF_BACKEND_NPU:
             return d.type == AVF_DEVICE_NPU;
         case AVF_BACKEND_VULKAN:
-            return is_gpu_type(d.type) && (d.vulkan_index >= 0 || lname.find("vulkan") != std::string::npos);
+            return is_gpu_type(d.type) && d.vulkan_index >= 0;
         case AVF_BACKEND_METAL:
             return is_gpu_type(d.type) && lname.find("metal") != std::string::npos;
         case AVF_BACKEND_CUDA:
@@ -104,7 +104,9 @@ std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
         } else {
             info.type = AVF_DEVICE_CPU;
         }
-        if (lname.find("vulkan") != std::string::npos) {
+        const auto registry = ggml_backend_dev_backend_reg(dev);
+        const char * registry_name = registry ? ggml_backend_reg_name(registry) : nullptr;
+        if (registry_name && to_lower(registry_name) == "vulkan") {
             info.vulkan_index = vk_idx++;
         }
 
@@ -127,6 +129,7 @@ avf_status_t resolve_device(avf_backend_mode_t mode,
         out.ggml_index = 0;
         out.vulkan_index = -1;
         out.use_gpu = false;
+        out.type = AVF_DEVICE_CPU;
         out.backend_label = "cpu";
         out.qvac_backend = "cpu";
         return AVF_OK;
@@ -175,6 +178,7 @@ avf_status_t resolve_device(avf_backend_mode_t mode,
 
     out.ggml_index = chosen->index;
     out.vulkan_index = chosen->vulkan_index;
+    out.type = chosen->type;
     out.use_gpu = is_gpu_type(chosen->type);
 
     if (!out.use_gpu) {

@@ -1234,13 +1234,15 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         await callWorker('duplex_interrupt', { wsId });
         sendJson(ws, { type: 'interrupted' });
       } else if (msg.cmd === 'stop') {
+        let telemetry = null;
         if (worker) {
           const out = await callWorker('duplex_stop', { wsId });
+          telemetry = out?.audio_telemetry ?? null;
           if (out && out.remaining_models === 0 && !out.active_duplex) {
             void recycleWorkerIfIdle();
           }
         }
-        sendJson(ws, { type: 'stopped' });
+        sendJson(ws, { type: 'stopped', audio_telemetry: telemetry });
       }
     } catch (err: any) {
       sendJson(ws, { type: 'error', detail: err.message });

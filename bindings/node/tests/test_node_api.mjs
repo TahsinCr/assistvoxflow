@@ -151,6 +151,27 @@ async function main() {
   console.log('Node VoiceSession VAD events:', events);
   assert.ok(events.includes(true) && events.includes(false));
   assert.deepEqual(errors, []);
+
+  const balbal = path.join(ROOT, 'data/models/balbal-v2-manas-q8_0.gguf');
+  if (existsSync(balbal)) {
+    let delivered = 0;
+    const saturated = await VoiceSession.create({
+      sttModel: balbal, ttsModel: null, vadModel: null, backend: 'cpu',
+      sttThreads: 2, audioIo: false, aec3: false, agc2: false, maxUtteranceMs: 96,
+      onUtterance: () => { ++delivered; },
+    });
+    try {
+      assert.equal(saturated.audioTelemetry(), null);
+      saturated.start();
+      saturated.pushCapturePcm(new Float32Array(1536 * 48));
+      // Silence finalizes cheaply while the event loop is blocked, filling the queue.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+      await assert.rejects(saturated.stop(), { code: 'AVF_SESSION_OVERLOAD' });
+      assert.ok(delivered >= 16);
+    } finally {
+      saturated.close();
+    }
+  }
   console.log('Node.js N-API + ModelRegistry tests PASSED.');
 }
 

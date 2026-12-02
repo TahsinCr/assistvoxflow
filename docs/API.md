@@ -55,4 +55,12 @@ Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select 
 
 The model registry resolves local paths, cached model entries, and then configured downloads. Explicit model and quantization requests are checked against the catalog. When provided by the catalog, SHA-256 is verified before a downloaded file enters the cache.
 
+Start a voice session before pushing capture PCM or synthesizing speech. Node.js `speakAsync()` leaves the event loop available for interruption. Its `stop()` drains pending final callbacks and rejects with `AVF_SESSION_OVERLOAD` if final events could not be queued. The async iterator reports its own backlog overflow after delivering buffered results.
+
+The `confirmed` field is the current agreed transcript and may be revised until the final event. Silero retains context across streaming frames. File transcription resets its optional VAD before screening each recording. Use a separate handle for live streaming when that stream must retain its state.
+
+Native audio telemetry is available through `avf_audio_stream_get_telemetry()`, `VoiceSession.audio_telemetry()` in Python and `VoiceSession.audioTelemetry()` in Node.js. Capture input, capture output and playback counters each report their sample rate. For a standalone playback stream, mark whether more PCM is expected to measure underruns. Native Workbench duplex uses device capture and playback through VoiceSession. Browser mode uses WebAudio capture and playback with a headless STT session.
+
+Balbal supports up to 60 seconds per inference window. Use the streaming API to process longer recordings in bounded windows. GTCRN streaming accepts up to 16 seconds per call and at most two seconds of pending input. Drain output and retry a rejected batch without advancing the input.
+
 Set `ASSISTVOXFLOW_CACHE` to share a model directory between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.

@@ -21,6 +21,7 @@ from ._marshal import (
 )
 from ._typing import BackendMode, BargeInStrategy, DenoiseMode, PcmInput, SttStreamMode
 from ._native import (
+    AvfAudioStreamTelemetry,
     SESSION_ERROR_CB,
     SESSION_PARTIAL_CB,
     SESSION_SPEECH_CB,
@@ -279,6 +280,15 @@ class VoiceSession(NativeHandle):
     def push_capture_pcm(self, samples_16k: PcmInput) -> None:
         ptr, n, _keep = to_c_float_array(samples_16k)
         check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
+
+    def audio_telemetry(self) -> dict[str, int] | None:
+        """Read audio-device counters. Headless sessions return None."""
+        if self.closed or not hasattr(self._lib, "avf_session_get_audio_telemetry"):
+            return None
+        snapshot = AvfAudioStreamTelemetry()
+        if not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
+            return None
+        return {name: getattr(snapshot, name) for name, _ctype in snapshot._fields_}
 
     @property
     def last_vad_prob(self) -> float:

@@ -143,6 +143,39 @@ int main() {
         CHECK(lower.find("merhaba") != std::string::npos || lower.find("hava") != std::string::npos);
         avf_stt_result_free(&res);
 
+#ifdef AVF_SILERO_TEST_MODEL
+        if (std::filesystem::exists(AVF_SILERO_TEST_MODEL)) {
+            auto vcfg = avf_vad_config_default();
+            vcfg.model_path = AVF_SILERO_TEST_MODEL;
+            avf_vad_t * vad = nullptr;
+            CHECK(avf_vad_create(&vcfg, &vad) == AVF_OK);
+
+            std::vector<float> silence(512, 0.0f);
+            const char * clip_path = "avf_test_independent_vad.wav";
+            avf_audio_buffer_t clip{};
+            clip.samples = silence.data();
+            clip.n_samples = silence.size();
+            clip.sample_rate = 16000;
+            clip.channels = 1;
+            CHECK(avf_audio_save_wav(clip_path, &clip) == AVF_OK);
+
+            CHECK(avf_stt_transcribe_file(stt, clip_path, nullptr, vad, &res) == AVF_OK);
+            CHECK(res.text && res.text[0] == '\0');
+            const float independent_prob = avf_vad_last_prob(vad);
+            avf_stt_result_free(&res);
+
+            bool ignored = false;
+            CHECK(avf_vad_detect(vad, wav.samples, wav.n_samples, &ignored) == AVF_OK);
+            CHECK(avf_stt_transcribe_file(stt, clip_path, nullptr, vad, &res) == AVF_OK);
+            CHECK(res.text && res.text[0] == '\0');
+            CHECK(avf_vad_last_prob(vad) == independent_prob);
+            avf_stt_result_free(&res);
+
+            avf_vad_free(vad);
+            std::remove(clip_path);
+        }
+#endif
+
         // Runtime option mutation without reload
         avf_stt_runtime_options_t ropts = avf_stt_runtime_options_default();
         ropts.no_timestamps = 1;

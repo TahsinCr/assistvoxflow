@@ -4,6 +4,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Expose sample-rate-aware native audio telemetry in C, Python, Node.js, and Workbench.
+
+### Changed
+
+- Route local-device Workbench duplex through native VoiceSession capture and playback.
+
+### Fixed
+
+- Preserve linear resampler state on output-capacity errors and bound streaming GTCRN buffering.
+- Validate Balbal inference tensor shapes and limits, and release graph and worker resources on failure.
+- Distinguish playback end from underruns and order ring clearing before new PCM writes.
+- Preserve spoken repetitions, require agreed text for STT-confirmed interruption, and reject overlapping TTS inference and option changes.
+- Release Supertonic graph caches held by live synthesis workers before freeing their model backend.
+- Reserve a Node.js final-transcript drain slot, surface overload, and scope Workbench synthesis cancellation to its connection.
+- Reset Silero state before screening an independently transcribed file.
+- Publish the verified npm tarball using its absolute path.
+
 ## [1.1.0-beta] - 2026-12-02
 
 ### Changed

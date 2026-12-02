@@ -189,7 +189,15 @@ int main() {
         size_t lin_written = 999;
         AVF_CHECK(avf_resampler_process(lin, lin_in.data(), lin_in.size(),
                                         lin_out.data(), lin_out.size(), &lin_written) == AVF_ERR_INVALID_ARG);
-        AVF_CHECK(lin_written <= lin_out.size());
+        AVF_CHECK(lin_written == 0);
+        std::vector<float> retry(64), reference(64);
+        size_t ref_written = 0;
+        AVF_CHECK(avf_resampler_process(lin, lin_in.data(), lin_in.size(),
+                                        retry.data(), retry.size(), &lin_written) == AVF_OK);
+        avf_resampler_reset(lin);
+        AVF_CHECK(avf_resampler_process(lin, lin_in.data(), lin_in.size(),
+                                        reference.data(), reference.size(), &ref_written) == AVF_OK);
+        AVF_CHECK(lin_written == ref_written && retry == reference);
         avf_resampler_free(lin);
     }
 
@@ -220,16 +228,62 @@ int main() {
 
     AVF_CHECK(avf_audio_stream_start(stream) == AVF_OK);
     AVF_CHECK(avf_audio_stream_is_running(stream));
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    const auto wait_until = [](const auto & ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!ready()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    };
+    avf_audio_stream_telemetry_t telemetry{};
+    const auto snapshot = [&] { AVF_CHECK(avf_audio_stream_get_telemetry(stream, &telemetry)); };
+    AVF_CHECK(wait_until([&] {
+        snapshot();
+        return telemetry.playback_frames_rendered > 0;
+    }));
 
-    // Instant barge-in playback clear while running
+    // A write immediately after an interrupt waits for the consumer's
+    // acknowledgement. The first accepted frames must survive the clear.
     avf_audio_stream_clear_playback(stream);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    constexpr size_t next_frames = 480;
+    const auto write_next = [&] {
+        size_t accepted = 0;
+        return wait_until([&] {
+            size_t written = 0;
+            AVF_CHECK(avf_audio_stream_write_playback(
+                stream, silence_48k.data() + accepted, next_frames - accepted, &written) == AVF_OK);
+            accepted += written;
+            return accepted == next_frames;
+        });
+    };
+    const auto initially_rendered = telemetry.playback_frames_rendered;
+    AVF_CHECK(write_next());
+    AVF_CHECK(wait_until([&] {
+        snapshot();
+        return avf_audio_stream_playback_available(stream) == playback_capacity &&
+            telemetry.playback_frames_rendered >= initially_rendered + next_frames;
+    }));
+    AVF_CHECK(telemetry.playback_frames_written == playback_capacity + next_frames);
+    AVF_CHECK(telemetry.playback_underrun_frames == 0);
+    AVF_CHECK(telemetry.capture_input_rate == 48000 && telemetry.capture_output_rate == 16000);
+    AVF_CHECK(telemetry.playback_rate == 48000);
+
+    // The short completed write above is a normal end. Only a starvation
+    // while the caller still expects more PCM counts as an underrun.
+    avf_audio_stream_clear_playback(stream);
+    avf_audio_stream_set_playback_expected(stream, true);
+    AVF_CHECK(write_next());
+    AVF_CHECK(wait_until([&] {
+        snapshot();
+        return telemetry.playback_underrun_frames > 0;
+    }));
+    avf_audio_stream_set_playback_expected(stream, false);
 
     std::vector<float> cap_buf(4096, 0.0f);
     size_t cap_read = 0;
     AVF_CHECK(avf_audio_stream_read_capture(stream, cap_buf.data(), cap_buf.size(), &cap_read) == AVF_OK);
-    std::printf("Duplex stream ran 60ms: capture_read=%zu frames, avail=%zu\n",
+    std::printf("Duplex stream: capture_read=%zu frames, avail=%zu\n",
                 cap_read, avf_audio_stream_capture_available(stream));
 
     AVF_CHECK(avf_audio_stream_stop(stream) == AVF_OK);

@@ -10,6 +10,8 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -33,10 +35,18 @@ bool load_balbal_gguf(avf_balbal & b,
 
     auto get_u32 = [&](const char * k, int32_t def) -> int32_t {
         const int64_t idx = gguf_find_key(b.gguf_ctx, k);
-        return idx >= 0 ? static_cast<int32_t>(gguf_get_val_u32(b.gguf_ctx, idx)) : def;
+        if (idx < 0) return def;
+        if (gguf_get_kv_type(b.gguf_ctx, idx) != GGUF_TYPE_UINT32 ||
+            gguf_get_val_u32(b.gguf_ctx, idx) > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+            throw std::runtime_error(std::string("Invalid Balbal GGUF metadata type or value: ") + k);
+        }
+        return static_cast<int32_t>(gguf_get_val_u32(b.gguf_ctx, idx));
     };
     const int64_t fam_idx = gguf_find_key(b.gguf_ctx, "balbal.family");
-    if (fam_idx >= 0) b.hp.family = gguf_get_val_str(b.gguf_ctx, fam_idx);
+    if (fam_idx >= 0) {
+        if (gguf_get_kv_type(b.gguf_ctx, fam_idx) != GGUF_TYPE_STRING) return load_fail("Invalid balbal.family");
+        b.hp.family = gguf_get_val_str(b.gguf_ctx, fam_idx);
+    }
     b.hp.d_model = get_u32("balbal.d_model", 512);
     b.hp.n_layers = get_u32("balbal.n_layers", 18);
     b.hp.n_heads = get_u32("balbal.n_heads", 8);
@@ -57,14 +67,16 @@ bool load_balbal_gguf(avf_balbal & b,
         b.hp.n_layers <= 0 || b.hp.n_layers > 64 || b.hp.vocab_size <= 0 || b.hp.n_mels <= 0 ||
         b.hp.refiner_width <= 0 || b.hp.refiner_heads <= 0 ||
         (b.hp.refiner_width % b.hp.refiner_heads) != 0 ||
-        b.hp.refiner_layers < 0 || b.hp.refiner_loops < 0) {
+        b.hp.refiner_layers < 0 || b.hp.refiner_layers > 8 ||
+        b.hp.refiner_loops < 0 || b.hp.refiner_loops > 8 ||
+        b.hp.d_model > 4096 || b.hp.refiner_width > 4096 || b.hp.n_mels > 512 ||
+        b.hp.vocab_size > 65536 || b.hp.n_heads > 16 || b.hp.refiner_heads > 16) {
         return load_fail("Invalid Balbal architecture hyperparameters in GGUF metadata");
     }
     if (b.hp.pkm_heads > 0 &&
         (b.hp.pkm_subkeys <= 0 || b.hp.pkm_key_dim <= 0 || b.hp.pkm_value_dim <= 0 ||
          b.hp.pkm_top_k <= 0 ||
-         static_cast<int64_t>(b.hp.pkm_top_k) >
-             static_cast<int64_t>(b.hp.pkm_subkeys) * static_cast<int64_t>(b.hp.pkm_subkeys))) {
+         b.hp.pkm_top_k > b.hp.pkm_subkeys || b.hp.pkm_subkeys > 46340)) {
         return load_fail("Invalid Balbal PKM hyperparameters in GGUF metadata");
     }
 
@@ -80,7 +92,12 @@ bool load_balbal_gguf(avf_balbal & b,
 
     const int64_t tok_idx = gguf_find_key(b.gguf_ctx, "balbal.tokens");
     if (tok_idx >= 0) {
+        if (gguf_get_kv_type(b.gguf_ctx, tok_idx) != GGUF_TYPE_ARRAY ||
+            gguf_get_arr_type(b.gguf_ctx, tok_idx) != GGUF_TYPE_STRING) {
+            return load_fail("Invalid balbal.tokens table");
+        }
         const size_t n = gguf_get_arr_n(b.gguf_ctx, tok_idx);
+        if (n > 65537) return load_fail("Balbal token table exceeds supported size");
         b.tokens.reserve(n);
         for (size_t i = 0; i < n; ++i) {
             b.tokens.emplace_back(gguf_get_arr_str(b.gguf_ctx, tok_idx, i));
@@ -95,10 +112,10 @@ bool load_balbal_gguf(avf_balbal & b,
     ggml_backend_cpu_set_n_threads(b.cpu_backend, b.threads);
 
     if (dev.use_gpu) {
-        const bool vk_compatible = dev.qvac_backend.empty() || dev.qvac_backend == "vulkan";
+        const bool vk_compatible = dev.vulkan_index >= 0;
         if (vk_compatible) {
 #ifdef GGML_USE_VULKAN
-            const int vk_idx = dev.vulkan_index >= 0 ? dev.vulkan_index : 0;
+            const int vk_idx = dev.vulkan_index;
             b.backend = ggml_backend_vk_init(static_cast<size_t>(vk_idx));
             if (b.backend) {
                 b.active_backend = std::string("Vulkan") + std::to_string(vk_idx) + " (GGML)";
@@ -154,6 +171,7 @@ bool load_balbal_gguf(avf_balbal & b,
         if (!mt) return false;
         const size_t nb = ggml_nbytes(mt);
         const size_t offset = gguf_get_tensor_offset(b.gguf_ctx, i);
+        if (data_off > std::numeric_limits<size_t>::max() - offset) return load_fail("Balbal tensor offset overflow");
         if (has_mmap) {
             const size_t len = b.pkm_mmap.size();
             if (data_off > len || offset > len - data_off || nb > len - data_off - offset) return false;
@@ -182,43 +200,128 @@ bool load_balbal_gguf(avf_balbal & b,
         uploads.push_back({dt, off});
         b.tensors.emplace(name, dt);
     }
-    metadata.reset();
-
-    auto require_tensor = [&](const std::string & tname) -> bool {
-        if (!b.get(tname)) {
-            return load_fail("Missing required Balbal GGUF tensor: " + tname);
+    // Validate the tensors used by each graph before allocating device weights.
+    auto tensor = [&](const std::string & name) {
+        if (name == "ctc_extra.acoustic_memory.values.weight" && b.pkm_values_ptr) {
+            return ggml_get_tensor(meta_ctx, name.c_str());
+        }
+        return b.get(name);
+    };
+    auto shape = [&](const std::string & name, int64_t n0, int64_t n1 = 1,
+                     int64_t n2 = 1, int64_t n3 = 1, bool f32 = false, bool optional = false) {
+        const auto *t = tensor(name);
+        if (!t && optional) return true;
+        if (!t || (n0 > 0 && t->ne[0] != n0) || (n1 > 0 && t->ne[1] != n1) ||
+            (n2 > 0 && t->ne[2] != n2) || (n3 > 0 && t->ne[3] != n3) ||
+            (f32 && t->type != GGML_TYPE_F32)) {
+            return load_fail("Missing or incompatible Balbal GGUF tensor: " + name);
         }
         return true;
     };
-    if (!require_tensor("encoder.pre_encode.conv.0.weight") ||
-        !require_tensor("encoder.pre_encode.out.weight") ||
-        !require_tensor("decoder.decoder_layers.0.weight")) {
-        return false;
+    auto linear = [&](const std::string & name, int64_t in, int64_t out) {
+        const auto key = name + ".weight";
+        if (!shape(key, in, out)) return false;
+        const auto * weight = tensor(key);
+        const auto type = weight->type;
+        if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16 && type != GGML_TYPE_Q8_0)
+            return load_fail("Unsupported Balbal weight type: " + key);
+        return shape(name + ".bias", weight->ne[1], 1, 1, 1, true, true);
+    };
+    auto norm = [&](const std::string & name, int64_t width) {
+        return shape(name + ".weight", width, 1, 1, 1, true) &&
+               shape(name + ".bias", width, 1, 1, 1, true, true);
+    };
+    auto conv = [&](const std::string & name, int64_t kernel, int64_t in, int64_t out) {
+        return shape(name + ".weight", kernel, kernel, in, out, true) &&
+               shape(name + ".bias", tensor(name + ".weight")->ne[3], 1, 1, 1, true, true);
+    };
+    const int64_t dm = b.hp.d_model, rw = b.hp.refiner_width, vocab = b.hp.vocab_size + 1;
+    const std::string stem = "encoder.pre_encode.conv.";
+    if (!conv(stem + "0", 3, 1, 0)) return false;
+    const int64_t channels = tensor(stem + "0.weight")->ne[3];
+    int64_t stem_width = (b.hp.n_mels + 3) / 4;
+    int64_t stem_channels = channels;
+    if (tensor(stem + "3.weight")) {
+        if (!conv(stem + "2", 3, 1, channels) || !conv(stem + "3", 1, channels, channels) ||
+            !conv(stem + "5", 3, 1, channels) || !conv(stem + "6", 1, channels, channels)) return false;
+        stem_width = (stem_width + 1) / 2;
+    } else {
+        if (!conv(stem + "2", 3, channels, 0)) return false;
+        stem_channels = tensor(stem + "2.weight")->ne[3];
     }
+    if (!linear("encoder.pre_encode.out", stem_width * stem_channels, dm) ||
+        !linear("decoder.decoder_layers.0", dm, vocab)) return false;
     for (int32_t l = 0; l < b.hp.n_layers; ++l) {
         const std::string pfx = "encoder.layers." + std::to_string(l) + ".";
-        if (!require_tensor(pfx + "norm_feed_forward1.weight") ||
-            !require_tensor(pfx + "feed_forward1.linear1.weight") ||
-            !require_tensor(pfx + "feed_forward1.linear2.weight") ||
-            !require_tensor(pfx + "norm_self_att.weight") ||
-            !require_tensor(pfx + "self_attn.linear_q.weight") ||
-            !require_tensor(pfx + "self_attn.linear_k.weight") ||
-            !require_tensor(pfx + "self_attn.linear_v.weight") ||
-            !require_tensor(pfx + "self_attn.linear_pos.weight") ||
-            !require_tensor(pfx + "self_attn.pos_bias_u") ||
-            !require_tensor(pfx + "self_attn.pos_bias_v") ||
-            !require_tensor(pfx + "self_attn.linear_out.weight") ||
-            !require_tensor(pfx + "norm_conv.weight") ||
-            !require_tensor(pfx + "conv.pointwise_conv1.weight") ||
-            !require_tensor(pfx + "conv.depthwise_conv.weight") ||
-            !require_tensor(pfx + "conv.pointwise_conv2.weight") ||
-            !require_tensor(pfx + "norm_feed_forward2.weight") ||
-            !require_tensor(pfx + "feed_forward2.linear1.weight") ||
-            !require_tensor(pfx + "feed_forward2.linear2.weight") ||
-            !require_tensor(pfx + "norm_out.weight")) {
-            return false;
+        for (const char *name : {"norm_feed_forward1", "norm_feed_forward2", "norm_self_att", "norm_conv", "norm_out"}) {
+            if (!norm(pfx + name, dm)) return false;
+        }
+        for (const char *name : {"linear_q", "linear_k", "linear_v", "linear_pos", "linear_out"}) {
+            if (!linear(pfx + "self_attn." + name, dm, dm)) return false;
+        }
+        for (const char *name : {"pos_bias_u", "pos_bias_v"}) {
+            const auto key = pfx + "self_attn." + name;
+            const auto * t = tensor(key);
+            if (!t || ggml_nelements(t) != dm || t->type != GGML_TYPE_F32)
+                return load_fail("Invalid Balbal position bias: " + key);
+        }
+        for (const char *name : {"feed_forward1.", "feed_forward2."}) {
+            const std::string ff = pfx + name;
+            if (!linear(ff + "linear1", dm, 0) ||
+                !linear(ff + "linear2", tensor(ff + "linear1.weight")->ne[1], dm)) return false;
+        }
+        const auto dw = pfx + "conv.depthwise_conv.weight";
+        if (!linear(pfx + "conv.pointwise_conv1", dm, 2 * dm) ||
+            !linear(pfx + "conv.pointwise_conv2", dm, dm) ||
+            !shape(dw, 0, 1, dm, 1, true) || tensor(dw)->ne[0] % 2 == 0 ||
+            !shape(pfx + "conv.depthwise_conv.bias", dm, 1, 1, 1, true, true)) return false;
+    }
+    if (!norm("ctc_extra.memory.0", dm) ||
+        !shape("ctc_extra.memory.memory.1.weight", dm, rw) ||
+        !shape("ctc_extra.memory.1.bias", rw, 1, 1, 1, true, true) ||
+        !norm("ctc_extra.memory.2", rw)) return false;
+    if (b.hp.refiner_loops > 0) {
+        if (!shape("ctc_extra.embedding.weight", rw, vocab) ||
+            !norm("ctc_extra.input_norm", rw) || !norm("ctc_extra.block.norm", rw) ||
+            !norm("ctc_extra.state_norm", rw) || !shape("ctc_extra.mix_logit", rw, 1, 1, 1, true) ||
+            !linear("ctc_extra.output", rw, vocab)) return false;
+        for (int32_t l = 0; l < b.hp.refiner_layers; ++l) {
+            const auto block = "ctc_extra.block.layers." + std::to_string(l) + ".";
+            for (const char *name : {"norm1", "norm2", "norm3"}) {
+                if (!norm(block + name, rw)) return false;
+            }
+            for (const char *attn : {"self_attn.", "multihead_attn."}) {
+                const auto prefix = block + attn;
+                for (const char *name : {"q_proj", "k_proj", "v_proj", "out_proj"}) {
+                    if (!linear(prefix + name, rw, rw)) return false;
+                }
+                if (!shape(prefix + "mha.out_proj.bias", rw, 1, 1, 1, true, true)) return false;
+            }
+            if (!linear(block + "linear1", rw, 0) ||
+                !linear(block + "linear2", tensor(block + "linear1.weight")->ne[1], rw)) return false;
         }
     }
+    const std::string pkm = "ctc_extra.acoustic_memory.";
+    if (tensor(pkm + "query.weight")) {
+        const int64_t kd = b.hp.pkm_key_dim, kh = b.hp.pkm_heads;
+        const int64_t ks = b.hp.pkm_subkeys, vd = b.hp.pkm_value_dim;
+        const int64_t query_width = 2 * kd * kh;
+        const auto *values = tensor(pkm + "values.weight");
+        if (kh <= 0 || kh > 32 || b.hp.pkm_context_frames != 3 ||
+            !shape(pkm + "query.weight", rw * 3, query_width) ||
+            !shape(pkm + "keys", kd, ks, 2, kh, true) ||
+            !shape(pkm + "values.weight", vd, ks * ks) ||
+            (values->type != GGML_TYPE_F32 && !ggml_get_type_traits(values->type)->to_float) ||
+            !shape(pkm + "value.weight", vd, rw) || !shape(pkm + "key.weight", vd, rw) ||
+            !shape(pkm + "gate_bias", 1, 1, 1, 1, true) ||
+            !shape(pkm + "inv_temp", kh, 1, 1, 1, true, true)) return false;
+        for (int32_t pass = 0; pass < b.hp.refiner_loops; ++pass) {
+            const auto qn = pkm + "query_norm." + std::to_string(pass);
+            if (!shape(qn + ".running_mean", query_width, 1, 1, 1, true) ||
+                !shape(qn + ".inv_std", query_width, 1, 1, 1, true)) return false;
+        }
+    }
+    metadata.reset();
 
     b.weight_buf = ggml_backend_alloc_ctx_tensors(b.weight_ctx, b.backend);
     if (!b.weight_buf) return false;

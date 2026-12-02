@@ -480,10 +480,6 @@ public:
                              int stream_max_chunk_tokens = -1,
                              int stream_adaptive = -1);
 
-    // Release inference caches on the calling thread while this engine is alive.
-    // Call after its last synthesis on a worker, before that worker exits.
-    void release_thread_resources() noexcept;
-
     // follow-up — first-synth-latency pre-warming.
     //
     // Runs one throwaway synth on `text` to force every per-stage
@@ -2407,30 +2403,22 @@ bool load_supertonic_gguf_metadata_only(const std::string & path,
 // env-disabled one-graph fallbacks are not modelled -- each measure refuses
 // them with a "not modelled" error (the fitter maps that to
 // compute-path-not-supported; see fit.h).
-// Per-TU thread-local cache release helpers — called from
-// `free_supertonic_model` BEFORE `ggml_backend_free`, so the
-// gallocators inside each per-stage thread_local graph cache
-// hit their normal `ggml_gallocr_free` path against a live
-// backend instead of the dead-backend skip in
-// `supertonic_safe_gallocr_free` (the skip is correct — it
-// avoids a crash in the backend dylib finaliser — but each
-// skipped free leaks the gallocr's internal hash tables /
-// per-leaf records / per-buffer-type allocators, on the order
-// of several KB per cache).
-//
-// Multi-thread caveat: each helper only releases caches on
-// the CALLING thread.  Other threads that have populated their
-// own thread_local caches (multi-threaded synth hosts that
-// share an Engine across threads) fall back to the lazy
-// release-on-next-cache-miss path with the skip-and-leak
-// semantics.  This matches the documented Engine threading
-// contract (one Engine per thread; concurrent `synthesize()`
-// on the same Engine is not safe) so the SDK pattern is
-// fully covered.  See `register_supertonic_alive` for the
-// per-engine generation_id machinery the dead-backend skip
-// hangs off of.
-void register_supertonic_tl_thunk(std::function<void()> fn);
-void release_all_supertonic_thread_local_caches();
+// Register after constructing a thread-local graph cache so it is cleared
+// under the slot lock before the cache itself is destroyed.
+class SupertonicCacheRegistration {
+public:
+    explicit SupertonicCacheRegistration(std::function<void(uint64_t)> release);
+    ~SupertonicCacheRegistration();
+    SupertonicCacheRegistration(const SupertonicCacheRegistration &) = delete;
+    SupertonicCacheRegistration & operator=(const SupertonicCacheRegistration &) = delete;
+
+private:
+    friend void release_supertonic_thread_local_caches(uint64_t generation);
+    std::function<void(uint64_t)> release_;
+    void * slot_;
+};
+
+void release_supertonic_thread_local_caches(uint64_t generation);
 
 struct SupertonicSynthSlotLock {
     SupertonicSynthSlotLock();
@@ -2440,11 +2428,6 @@ struct SupertonicSynthSlotLock {
 private:
     void * slot_ = nullptr;
 };
-
-void release_vector_estimator_thread_local_caches();
-void release_text_encoder_thread_local_caches();
-void release_vocoder_thread_local_caches();
-void release_duration_thread_local_caches();
 
 // True when the per-stage CPU fast paths exist AND the model runs on them.
 // Those paths (conv1d_f32, dense_matmul_time, the tail update) are compiled
@@ -2960,20 +2943,9 @@ bool supertonic_vector_trace_proj_ggml(const supertonic_model & model,
 // Across the ~30 per-stage caches a single Supertonic synth
 // populates, that's tens of MB leaked per Engine cycle.
 //
-// The primary fix for the SDK pattern (one Engine per thread,
-// loaded + run + destroyed on the same thread) is the
-// `release_*_thread_local_caches` machinery declared at the top of
-// this header: free_supertonic_model invokes those BEFORE the
-// backend is freed, so every cache on the destruction thread gets
-// its normal ggml_gallocr_free path against a live backend.  The
-// skip-and-leak fallback below remains for the harder multi-thread
-// pattern (Engine on thread A populates caches, then thread B
-// destroys it without first releasing thread A's caches — not safe
-// per the Engine contract, but the skip keeps us from crashing).
-//
-// Thread-safe: backed by a single std::mutex.  Lookup is on the
-// hot per-call path inside free_*_cache(), but the lock is held only
-// for an unordered_set::find() so contention is minimal.
+// Model teardown releases the registered caches on each live worker before
+// freeing its backend. The generation check keeps stale graph allocators from
+// reaching a backend that has already been released.
 void register_supertonic_alive(uint64_t generation_id);
 void unregister_supertonic_alive(uint64_t generation_id);
 bool is_supertonic_alive(uint64_t generation_id);

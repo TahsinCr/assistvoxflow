@@ -200,6 +200,8 @@ let activeDuplex: {
   wsId: string;
   sess: any;
   sttStreamMode: string;
+  nativeAudio: boolean;
+  ttsConfig: Record<string, any>;
   markClosed: () => void;
 } | null = null;
 let duplexStart: { gen: number; wsId: string } | null = null;
@@ -878,7 +880,12 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       if (!sp || !vp) throw new Error('STT and VAD models are required for duplex');
 
       const sttOnly = cfg.duplex_mode === 'stt_only';
-      const tp = (!sttOnly && cfg.tts_model) ? await resolveModelPath('tts', String(cfg.tts_model || 'auto')) : null;
+      const nativeAudio = cfg.audio_io === true;
+      const ttsPath = nativeAudio && !sttOnly
+        ? await resolveModelPath('tts', String(cfg.tts_model || 'auto'))
+        : null;
+      if (nativeAudio && !sttOnly && !ttsPath) throw new Error('TTS model is required for native duplex');
+      if (ttsPath) unloadKind('tts');
       if (duplexStart !== start || duplexSessionGen !== gen) throw new Error('Duplex start was cancelled');
       const isBalbal = isBalbalFile(sp);
       const effectiveStreamMode = String(cfg.stt_stream_mode ?? 'auto');
@@ -890,7 +897,21 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
       const sess = await avf.VoiceSession.create({
         sttModel: sp,
-        ttsModel: tp,
+        ttsModel: ttsPath,
+        ttsOptions: {
+          voice: cfg.tts_voice || null,
+          language: cfg.tts_language || undefined,
+          steps: cfg.tts_steps,
+          speed: cfg.tts_speed,
+          seed: cfg.tts_seed,
+          streamChunkTokens: cfg.stream_chunk_tokens,
+          streamFirstChunkTokens: cfg.stream_first_chunk_tokens,
+          streamMinChunkTokens: cfg.stream_min_chunk_tokens,
+          streamChunkTolerancePct: cfg.stream_chunk_tolerance_pct,
+          streamMaxChunkTokens: cfg.stream_max_chunk_tokens,
+          streamAdaptive: cfg.stream_adaptive,
+          prewarm: cfg.prewarm,
+        },
         vadModel: vp,
         denoiserModel: dp,
         language: String(cfg.language || 'auto'),
@@ -914,10 +935,15 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         adaptiveFinalRefinement: Boolean(cfg.adaptive_final_refinement ?? false),
         denoiseMode: (cfg.denoise_mode || (dp ? 'full' : 'off')) as any,
         highPassFilter: Boolean(cfg.high_pass_filter ?? true),
-        aec3: sttOnly ? false : Boolean(cfg.aec3 ?? true),
+        aec3: nativeAudio && !sttOnly && Boolean(cfg.aec3 ?? true),
         agc2: Boolean(cfg.agc2 ?? true),
-        audioIo: false,
-        bargeIn: sttOnly ? false : Boolean(cfg.barge_in ?? true),
+        audioIo: nativeAudio,
+        captureDeviceIndex: Number(cfg.capture_device_index ?? -1),
+        playbackDeviceIndex: Number(cfg.playback_device_index ?? -1),
+        bargeIn: nativeAudio && !sttOnly && Boolean(cfg.barge_in ?? true),
+        bargeInStrategy: cfg.barge_in_strategy || 'immediate',
+        bargeInMinSpeechMs: Number(cfg.barge_in_min_speech_ms ?? 180),
+        bargeInVadThreshold: Number(cfg.barge_in_vad_threshold ?? 0.75),
         endSilenceMs: Number(cfg.end_silence_ms ?? 450),
         preRollMs: Number(cfg.pre_roll_ms ?? 200),
         onSpeechState: (s: boolean) => {
@@ -965,6 +991,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
             msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || (isBalbal ? 'tr' : 'auto') },
           });
         },
+        onError: (status: number, detail: string) => {
+          if (isLiveCallback()) {
+            sendToParent({ event: 'duplex', wsId: start.wsId, msg: { type: 'error', status, detail } });
+          }
+        },
       });
       try {
         if (duplexStart !== start || duplexSessionGen !== gen) throw new Error('Duplex start was cancelled');
@@ -979,6 +1010,8 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         wsId: start.wsId,
         sess,
         sttStreamMode: effectiveStreamMode,
+        nativeAudio,
+        ttsConfig: cfg,
         markClosed: () => { sessionClosed = true; },
       };
       return {
@@ -990,7 +1023,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
     case 'duplex_pcm': {
       const owner = activeDuplex;
-      if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
+      if (!owner || owner.nativeAudio || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
       const pcm = p.pcm instanceof Float32Array ? p.pcm : new Float32Array(p.pcm);
       owner.sess.pushCapturePcm(pcm);
       return { ok: true };
@@ -999,41 +1032,70 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'duplex_speak': {
       const owner = activeDuplex;
       if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
-      if (!resident.tts) await loadKind('tts', { model: p.tts_model || 'auto', language: p.language || 'tr' });
-      else applyTtsRuntimeOptions(resident.tts, p);
+      const cancel: Int32Array | null = p.cancelToken instanceof Int32Array ? p.cancelToken : null;
+      const cancelled = () => cancel !== null && Atomics.load(cancel, 0) !== 0;
+      if (cancelled()) return { ok: false, cancelled: true };
+      if (owner.nativeAudio) {
+        const text = String(p.text || '');
+        sendToParent({ event: 'duplex', wsId: owner.wsId, msg: { type: 'tts_start', text } });
+        try {
+          await owner.sess.speakAsync(text);
+        } catch (err) {
+          if (!cancelled() && !/cancelled/i.test(String(err))) throw err;
+          return { ok: false, cancelled: true };
+        }
+        return { ok: !cancelled(), cancelled: cancelled() };
+      }
+      const request = { ...owner.ttsConfig, ...p };
+      request.model = request.tts_model || 'auto';
+      request.language = request.tts_language || request.language || 'tr';
+      if (!resident.tts || !await ttsWeightsMatch(resident.tts, request)) {
+        await loadKind('tts', request);
+      } else {
+        applyTtsRuntimeOptions(resident.tts, request);
+      }
       if (activeDuplex !== owner || owner.gen !== duplexSessionGen) return { ok: false };
+      if (cancelled()) return { ok: false, cancelled: true };
       const ttsInst = resident.tts!.inst;
-      ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
-        if (activeDuplex !== owner || owner.gen !== duplexSessionGen) return;
-        sendToParent(
-          {
-            event: 'duplex_audio',
-            wsId: owner.wsId,
-            samples: chunk,
-            sample_rate: sr,
-            chunk_index: idx,
-            is_last: isLast,
-          },
-          chunk.buffer instanceof ArrayBuffer ? [chunk.buffer] : undefined,
-        );
-      });
-      return { ok: true };
+      try {
+        ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
+          if (cancelled() || activeDuplex !== owner || owner.gen !== duplexSessionGen) {
+            ttsInst.cancel();
+            return;
+          }
+          sendToParent(
+            {
+              event: 'duplex_audio',
+              wsId: owner.wsId,
+              samples: chunk,
+              sample_rate: sr,
+              chunk_index: idx,
+              is_last: isLast,
+            },
+            chunk.buffer instanceof ArrayBuffer ? [chunk.buffer] : undefined,
+          );
+        });
+      } catch (err) {
+        if (!cancelled()) throw err;
+      }
+      return { ok: !cancelled(), cancelled: cancelled() };
     }
 
     case 'duplex_interrupt':
-      resident.tts?.inst?.cancel?.();
       if (activeDuplex && activeDuplex.wsId === p.wsId && activeDuplex.gen === duplexSessionGen) {
         activeDuplex.sess.interrupt();
       }
       return { ok: true };
 
     case 'duplex_stop':
+      let telemetry = null;
       if (duplexStart?.wsId === p.wsId) duplexStart = null;
       if (activeDuplex && activeDuplex.wsId === p.wsId) {
         const stopped = activeDuplex;
         activeDuplex = null;
         try {
           await stopped.sess.stop();
+          telemetry = stopped.sess.audioTelemetry();
         } finally {
           stopped.markClosed();
           stopped.sess.close();
@@ -1041,6 +1103,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       }
       return {
         ok: true,
+        audio_telemetry: telemetry,
         remaining_models: countLoadedModels(),
         active_duplex: Boolean(activeDuplex),
       };
@@ -1064,11 +1127,22 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
   }
 }
 
-parentPort?.on('message', async (msg: { id: number; cmd: string; payload: any }) => {
-  try {
-    const result = await handleCommand(msg.cmd, msg.payload);
-    sendToParent({ id: msg.id, ok: true, result });
-  } catch (err: any) {
-    sendToParent({ id: msg.id, ok: false, error: err?.message || String(err) });
+let stateCommands = Promise.resolve();
+
+parentPort?.on('message', (msg: { id: number; cmd: string; payload: any }) => {
+  const run = async () => {
+    try {
+      const result = await handleCommand(msg.cmd, msg.payload);
+      sendToParent({ id: msg.id, ok: true, result });
+    } catch (err: any) {
+      sendToParent({ id: msg.id, ok: false, error: err?.message || String(err) });
+    }
+  };
+  if (msg.cmd === 'duplex_stop' && activeDuplex?.nativeAudio && activeDuplex.wsId === msg.payload?.wsId) {
+    const stopping = run();
+    stateCommands = Promise.all([stateCommands, stopping]).then(() => {});
+    return;
   }
+  if (msg.cmd === 'duplex_pcm' || msg.cmd === 'duplex_interrupt') void run();
+  else stateCommands = stateCommands.then(run);
 });

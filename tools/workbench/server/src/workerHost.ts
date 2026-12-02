@@ -7,12 +7,14 @@ const ROOT = path.resolve(process.env.AVF_WORKBENCH_ROOT || path.resolve(__dirna
 
 const ttsCancelSab = new SharedArrayBuffer(4);
 const ttsCancelView = new Int32Array(ttsCancelSab);
+const duplexSpeaks = new Map<number, { wsId: string; token: Int32Array }>();
 
 const thread = new Worker(path.join(__dirname, 'worker.js'), {
   workerData: { root: ROOT, ttsCancelSab },
 });
 
 thread.on('message', (msg: any) => {
+  if (typeof msg?.id === 'number') duplexSpeaks.delete(msg.id);
   if (typeof process.send === 'function' && process.connected) {
     process.send(msg);
   }
@@ -38,6 +40,20 @@ process.on('message', (msg: any) => {
   }
   if (msg.cmd === 'tts_stream_start') {
     Atomics.store(ttsCancelView, 0, 0);
+  }
+  if (msg.cmd === 'duplex_speak' && typeof msg.id === 'number' && typeof msg.payload?.wsId === 'string') {
+    if (duplexSpeaks.size >= 16) {
+      if (process.connected) process.send?.({ id: msg.id, ok: false, error: 'Duplex synthesis queue is full' });
+      return;
+    }
+    const token = new Int32Array(new SharedArrayBuffer(4));
+    duplexSpeaks.set(msg.id, { wsId: msg.payload.wsId, token });
+    msg = { ...msg, payload: { ...msg.payload, cancelToken: token } };
+  }
+  if (msg.cmd === 'duplex_interrupt' || msg.cmd === 'duplex_stop') {
+    for (const { wsId, token } of duplexSpeaks.values()) {
+      if (wsId === msg.payload?.wsId) Atomics.store(token, 0, 1);
+    }
   }
   const pcm = msg?.payload?.pcm;
   if (

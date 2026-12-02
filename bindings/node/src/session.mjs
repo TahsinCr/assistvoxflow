@@ -22,8 +22,10 @@ export class VoiceSession extends NativeHandle {
     super(handle, native.sessionClose);
     this._asyncItems = [];
     this._asyncWaiters = [];
+    this._iteratorError = null;
     this._stopped = false;
     this._stopPromise = null;
+    this._speakPromise = null;
   }
 
   _enqueueUtterance(utt) {
@@ -31,7 +33,10 @@ export class VoiceSession extends NativeHandle {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: utt, done: false });
     } else {
-      if (this._asyncItems.length === 64) this._asyncItems.shift();
+      if (this._asyncItems.length === 64) {
+        this._iteratorError ??= new Error('Session iterator cannot keep up with final transcripts');
+        return;
+      }
       this._asyncItems.push(utt);
     }
   }
@@ -41,7 +46,7 @@ export class VoiceSession extends NativeHandle {
     if (discard) this._asyncItems.length = 0;
     while (this._asyncWaiters.length > 0) {
       const resolve = this._asyncWaiters.shift();
-      resolve({ value: undefined, done: true });
+      resolve({ value: undefined, done: true, error: this._iteratorError });
     }
   }
 
@@ -72,6 +77,9 @@ export class VoiceSession extends NativeHandle {
     aec3 = true,
     agc2 = true,
     audioIo = true,
+    captureDeviceIndex = -1,
+    playbackDeviceIndex = -1,
+    ttsOptions = null,
     bargeIn = true,
     bargeInStrategy = 'immediate',
     bargeInMinSpeechMs = 180,
@@ -134,6 +142,9 @@ export class VoiceSession extends NativeHandle {
         aec3,
         agc2,
         audioIo,
+        captureDeviceIndex,
+        playbackDeviceIndex,
+        ttsOptions,
         bargeIn,
         bargeInStrategy: optionIndex(BARGE_IN_STRATEGY_MAP, bargeInStrategy),
         bargeInMinSpeechMs,
@@ -152,15 +163,22 @@ export class VoiceSession extends NativeHandle {
   }
 
   start() {
-    if (this._stopPromise) throw new Error('Wait for session stop to complete before restarting');
+    if (this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
     native.sessionStart(this._h);
-    if (this._stopped) this._asyncItems.length = 0;
+    if (this._stopped) {
+      this._asyncItems.length = 0;
+      this._iteratorError = null;
+    }
     this._stopped = false;
   }
   async stop() {
     if (this.closed || this._stopped) return Promise.resolve();
     this._stopPromise ??= Promise.resolve(native.sessionStop(this._h))
-      .then(() => this._finishIterators(false))
+      .then(() => this._finishIterators(false), (error) => {
+        this._iteratorError ??= error;
+        this._finishIterators(false);
+        throw error;
+      })
       .finally(() => { this._stopPromise = null; });
     return this._stopPromise;
   }
@@ -169,12 +187,22 @@ export class VoiceSession extends NativeHandle {
       super.close();
       this._finishIterators(true);
     };
-    if (this._stopPromise) this._stopPromise.then(close, close);
-    else close();
+    const pending = [this._stopPromise, this._speakPromise].filter(Boolean);
+    if (pending.length > 0) {
+      if (this._speakPromise) this.interrupt();
+      Promise.allSettled(pending).then(close);
+    } else close();
   }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
+  async speakAsync(text) {
+    if (this._speakPromise || this._stopPromise) throw new Error('Session operation is already pending');
+    this._speakPromise = native.sessionSpeakAsync(this._h, text)
+      .finally(() => { this._speakPromise = null; });
+    return this._speakPromise;
+  }
   interrupt() { native.sessionInterrupt(this._h); }
+  audioTelemetry() { return this.closed ? null : (native.sessionAudioTelemetry?.(this._h) ?? null); }
 
   async *listen() {
     while (!this._stopped || this._asyncItems.length > 0) {
@@ -182,10 +210,12 @@ export class VoiceSession extends NativeHandle {
         yield this._asyncItems.shift();
       } else {
         const res = await new Promise((resolve) => this._asyncWaiters.push(resolve));
+        if (res.error) throw res.error;
         if (res.done) break;
         yield res.value;
       }
     }
+    if (this._iteratorError) throw this._iteratorError;
   }
 
   [Symbol.asyncIterator]() {

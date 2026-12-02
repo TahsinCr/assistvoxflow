@@ -92,58 +92,9 @@ inline bool is_whisper_hallucination_segment(const std::string & raw_text,
     return false;
 }
 
-// Trims whitespace and (for Whisper) collapses severe consecutive n-gram repetition loops (>= 6x).
-inline std::string clean_stt_text(const std::string & raw, bool collapse_repetitions = true) {
-    const std::string norm = detail::collapse_spaces(raw);
-    if (norm.empty() || !collapse_repetitions) return norm;
-
-    std::vector<std::string> words;
-    {
-        std::istringstream iss(norm);
-        std::string w;
-        while (iss >> w) words.push_back(std::move(w));
-    }
-    if (words.size() < 6) return norm;
-
-    std::vector<std::string> dedup;
-    dedup.reserve(words.size());
-    size_t i = 0;
-    while (i < words.size()) {
-        bool collapsed = false;
-        for (size_t n = 1; n <= 4; ++n) {
-            if (i + n * 6 > words.size()) continue;
-            size_t reps = 1;
-            while (i + (reps + 1) * n <= words.size()) {
-                bool match = true;
-                for (size_t k = 0; k < n; ++k) {
-                    if (detail::ascii_lower(words[i + k]) !=
-                        detail::ascii_lower(words[i + reps * n + k])) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (!match) break;
-                ++reps;
-            }
-            if (reps >= 6) {
-                for (size_t k = 0; k < n; ++k) dedup.push_back(words[i + k]);
-                i += reps * n;
-                collapsed = true;
-                break;
-            }
-        }
-        if (!collapsed) {
-            dedup.push_back(words[i]);
-            ++i;
-        }
-    }
-
-    std::string out;
-    for (size_t idx = 0; idx < dedup.size(); ++idx) {
-        if (idx > 0) out.push_back(' ');
-        out += dedup[idx];
-    }
-    return out;
+// Preserve spoken repetition after the acoustic hallucination filter.
+inline std::string clean_stt_text(const std::string & raw) {
+    return detail::collapse_spaces(raw);
 }
 
 // Normalizes raw user/LLM text into cleaner spoken form before TTS tokenization (TR & EN).

@@ -284,12 +284,12 @@ struct avf_stt_stream {
         }
 
         confirmed_text = completed_text;
-        const auto segment = assistvoxflow::text::clean_stt_text(newly_committed, !is_balbal);
+        const auto segment = assistvoxflow::text::clean_stt_text(newly_committed);
         if (!segment.empty()) {
             if (!confirmed_text.empty()) confirmed_text.push_back(' ');
             confirmed_text += segment;
         }
-        last_partial = assistvoxflow::text::clean_stt_text(trailing_partial, !is_balbal);
+        last_partial = assistvoxflow::text::clean_stt_text(trailing_partial);
 
         if (notify && on_transcript) {
             on_transcript(confirmed_text.c_str(), last_partial.c_str(), is_final, user_data);
@@ -329,7 +329,8 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid STT stream mode");
     }
     constexpr int32_t max_pcm_ms = (std::numeric_limits<int>::max)() / 16;
-    if (config->max_window_ms > max_pcm_ms || config->step_ms > max_pcm_ms) {
+    const auto window_limit = stt->engine == avf_stt::Engine::Balbal ? 60000 : max_pcm_ms;
+    if (config->max_window_ms > window_limit || config->step_ms > max_pcm_ms) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream duration exceeds sample count limit");
     }
     assistvoxflow::core::clear_last_error();

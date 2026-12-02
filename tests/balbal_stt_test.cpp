@@ -26,10 +26,7 @@ int main() {
         std::vector<float> pcm(16000, 0.2f);
         CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size());
 
-        // AVF3-07: clean_stt_text preserves 4x repetitions, collapses >=6x for Whisper, skips collapse when disabled (Balbal)
-        CHECK(assistvoxflow::text::clean_stt_text("evet evet evet evet") == "evet evet evet evet");
-        CHECK(assistvoxflow::text::clean_stt_text("evet evet evet evet evet evet") == "evet");
-        CHECK(assistvoxflow::text::clean_stt_text("evet evet evet evet evet evet", false) ==
+        CHECK(assistvoxflow::text::clean_stt_text("evet  evet evet evet evet evet") ==
               "evet evet evet evet evet evet");
         std::fill_n(pcm.end() - 960, 320, 0.05f);
         CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size() - 800);

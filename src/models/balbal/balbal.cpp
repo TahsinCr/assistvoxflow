@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <exception>
+#include <mutex>
 #include <limits>
 #include <string>
 #include <thread>
@@ -16,6 +18,24 @@
 using namespace assistvoxflow::balbal::detail;
 
 namespace {
+
+class GraphRun {
+public:
+    GraphRun(ggml_backend_sched_t scheduler, ggml_init_params params)
+        : ctx(ggml_init(params), ggml_free), scheduler_(scheduler) {}
+
+    ~GraphRun() { reset(); }
+
+    void reset() {
+        if (!ctx) return;
+        ggml_backend_sched_reset(scheduler_);
+        ctx.reset();
+    }
+
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx;
+private:
+    ggml_backend_sched_t scheduler_;
+};
 
 char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
@@ -80,6 +100,11 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         assistvoxflow::backend::ResolvedDevice dev;
         const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev);
         if (st != AVF_OK) return st;
+        const bool explicit_device = config->backend != AVF_BACKEND_AUTO || config->device_index >= 0;
+        if (explicit_device && dev.type != AVF_DEVICE_CPU && dev.vulkan_index < 0) {
+            return assistvoxflow::core::fail(AVF_ERR_UNSUPPORTED_BACKEND,
+                "Balbal supports CPU and Vulkan devices");
+        }
 
         auto handle = std::make_unique<avf_balbal>();
         handle->temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
@@ -90,7 +115,8 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
         handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
 
-        if (!load_balbal_gguf(*handle, config->model_path, dev, config->backend)) {
+        const auto load_mode = explicit_device && dev.use_gpu ? AVF_BACKEND_GPU : config->backend;
+        if (!load_balbal_gguf(*handle, config->model_path, dev, load_mode)) {
             const char * reason = assistvoxflow::core::get_last_error();
             return assistvoxflow::core::fail(
                 AVF_ERR_LOAD_FAILED,
@@ -154,7 +180,7 @@ avf_status_t avf_balbal_transcribe_ex(
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
-    constexpr size_t kMaxSinglePassSamples = 16000u * 600u; // 10 minutes at 16 kHz
+    constexpr size_t kMaxSinglePassSamples = 16000u * 60u; // Bound the quadratic attention graph
     if (n_samples > kMaxSinglePassSamples) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
     }
@@ -218,7 +244,8 @@ avf_status_t avf_balbal_transcribe_ex(
     // Build GGML graph for pre_encode -> Conformer layers -> CTC head -> 3-pass Refiner + PKM
     const size_t meta_mem = 4 * 1024 * 1024;
     struct ggml_init_params cparams{meta_mem, nullptr, true};
-    struct ggml_context * ctx = ggml_init(cparams);
+    GraphRun encoder(balbal->sched, cparams);
+    struct ggml_context * ctx = encoder.ctx.get();
     if (!ctx) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to allocate GGML graph context");
     }
@@ -369,7 +396,7 @@ avf_status_t avf_balbal_transcribe_ex(
     }
 
     if (!ggml_backend_sched_alloc_graph(balbal->sched, gf0)) {
-        ggml_free(ctx);
+
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to allocate Balbal encoder GGML graph");
     }
 
@@ -397,8 +424,6 @@ avf_status_t avf_balbal_transcribe_ex(
     }
 
     if (ggml_backend_sched_graph_compute(balbal->sched, gf0) != GGML_STATUS_SUCCESS) {
-        ggml_backend_sched_reset(balbal->sched);
-        ggml_free(ctx);
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Balbal encoder GGML graph compute failed");
     }
 
@@ -413,8 +438,7 @@ avf_status_t avf_balbal_transcribe_ex(
         prediction_ids.resize(static_cast<size_t>(T_enc));
         ggml_backend_tensor_get(base_ids, prediction_ids.data(), 0, prediction_ids.size() * sizeof(int32_t));
     }
-    ggml_backend_sched_reset(balbal->sched);
-    ggml_free(ctx);
+    encoder.reset();
 
     std::vector<float> probs_host;
     std::vector<float> state_host(memory_host.size());
@@ -455,7 +479,9 @@ avf_status_t avf_balbal_transcribe_ex(
         // Subgraph A: recalled + PKM query & top-k candidate selection
         {
             struct ggml_init_params pparams{1 * 1024 * 1024, nullptr, true};
-            struct ggml_context * pctx = ggml_init(pparams);
+            GraphRun refiner(balbal->sched, pparams);
+            struct ggml_context * pctx = refiner.ctx.get();
+            if (!pctx) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to allocate Balbal refiner context");
             struct ggml_tensor * st_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * pred_ids = ggml_new_tensor_1d(pctx, GGML_TYPE_I32, T_enc);
@@ -505,15 +531,14 @@ avf_status_t avf_balbal_transcribe_ex(
             }
 
             if (!ggml_backend_sched_alloc_graph(balbal->sched, gfa)) {
-                ggml_free(pctx);
+
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to alloc Balbal refiner subgraph A");
             }
             ggml_backend_tensor_set(st_in, input_state.data(), 0, input_state.size() * sizeof(float));
             ggml_backend_tensor_set(mem_in, memory_host.data(), 0, memory_host.size() * sizeof(float));
             ggml_backend_tensor_set(pred_ids, prediction_ids.data(), 0, prediction_ids.size() * sizeof(int32_t));
             if (ggml_backend_sched_graph_compute(balbal->sched, gfa) != GGML_STATUS_SUCCESS) {
-                ggml_backend_sched_reset(balbal->sched);
-                ggml_free(pctx);
+
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Balbal refiner subgraph A compute failed");
             }
             ggml_backend_tensor_get(recalled, recalled_host.data(), 0, recalled_host.size() * sizeof(float));
@@ -635,24 +660,41 @@ avf_status_t avf_balbal_transcribe_ex(
                     process_frames(0, T_enc);
                 } else {
                     std::vector<std::thread> pool;
-                    pool.reserve(n_workers - 1);
-                    for (int32_t w = 1; w < n_workers; ++w) {
-                        const int64_t t0 = (static_cast<int64_t>(w) * T_enc) / n_workers;
-                        const int64_t t1 = (static_cast<int64_t>(w + 1) * T_enc) / n_workers;
-                        if (t0 < t1) pool.emplace_back(process_frames, t0, t1);
+                    std::exception_ptr error;
+                    std::mutex error_mutex;
+                    const auto guarded = [&](int64_t begin, int64_t end) {
+                        try {
+                            process_frames(begin, end);
+                        } catch (...) {
+                            std::lock_guard<std::mutex> lock(error_mutex);
+                            if (!error) error = std::current_exception();
+                        }
+                    };
+                    try {
+                        pool.reserve(n_workers - 1);
+                        for (int32_t w = 1; w < n_workers; ++w) {
+                            const int64_t t0 = (static_cast<int64_t>(w) * T_enc) / n_workers;
+                            const int64_t t1 = (static_cast<int64_t>(w + 1) * T_enc) / n_workers;
+                            if (t0 < t1) pool.emplace_back(guarded, t0, t1);
+                        }
+                        guarded(0, T_enc / n_workers);
+                    } catch (...) {
+                        for (auto & th : pool) th.join();
+                        throw;
                     }
-                    process_frames(0, T_enc / n_workers);
                     for (auto & th : pool) th.join();
+                    if (error) std::rethrow_exception(error);
                 }
             }
-            ggml_backend_sched_reset(balbal->sched);
-            ggml_free(pctx);
+
         }
 
         // Subgraph B: PKM value gather + 2-layer Transformer Decoder + state/probs update
         {
             struct ggml_init_params pparams{1 * 1024 * 1024, nullptr, true};
-            struct ggml_context * pctx = ggml_init(pparams);
+            GraphRun refiner(balbal->sched, pparams);
+            struct ggml_context * pctx = refiner.ctx.get();
+            if (!pctx) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to allocate Balbal refiner context");
             struct ggml_tensor * rec_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * mem_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
             struct ggml_tensor * st_in = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, rw, T_enc);
@@ -738,7 +780,7 @@ avf_status_t avf_balbal_transcribe_ex(
                 ggml_build_forward_expand(gfb, next_ids);
             }
             if (!ggml_backend_sched_alloc_graph(balbal->sched, gfb)) {
-                ggml_free(pctx);
+
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to alloc Balbal refiner subgraph B");
             }
             ggml_backend_tensor_set(rec_in, recalled_host.data(), 0, recalled_host.size() * sizeof(float));
@@ -754,8 +796,7 @@ avf_status_t avf_balbal_transcribe_ex(
                 }
             }
             if (ggml_backend_sched_graph_compute(balbal->sched, gfb) != GGML_STATUS_SUCCESS) {
-                ggml_backend_sched_reset(balbal->sched);
-                ggml_free(pctx);
+
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Balbal refiner subgraph B compute failed");
             }
             if (next_ids) {
@@ -766,8 +807,7 @@ avf_status_t avf_balbal_transcribe_ex(
                 probs_host.resize(base_lp_host.size());
                 ggml_backend_tensor_get(new_probs, probs_host.data(), 0, probs_host.size() * sizeof(float));
             }
-            ggml_backend_sched_reset(balbal->sched);
-            ggml_free(pctx);
+
         }
         if (check_stability) {
             bool high_margin = false;

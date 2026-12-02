@@ -16,14 +16,22 @@
 namespace tts_cpp::supertonic::detail {
 namespace {
 
-// See `release_duration_thread_local_caches` below.  Mirrors the
-// registry in supertonic_vector_estimator.cpp.
-struct tl_register_once_s17 {
-    template <typename F>
-    explicit tl_register_once_s17(F && f) {
-        register_supertonic_tl_thunk(std::forward<F>(f));
-    }
-};
+// Capture the address on the synthesis thread so model teardown can release
+// the same cache from any thread while its backend is still live.
+#define SUPERTONIC_REGISTER_TL_CACHE(cache_var, free_fn) \
+    thread_local SupertonicCacheRegistration registration_##cache_var( \
+        [cache = &cache_var](uint64_t generation) { \
+            if (generation == 0 || cache->generation_id == generation) free_fn(*cache); \
+        })
+
+#define SUPERTONIC_REGISTER_TL_CACHE_ARRAY(arr_var, N, free_fn) \
+    thread_local SupertonicCacheRegistration registration_##arr_var( \
+        [caches = &arr_var](uint64_t generation) { \
+            for (int index = 0; index < (N); ++index) { \
+                auto & cache = (*caches)[index]; \
+                if (generation == 0 || cache.generation_id == generation) free_fn(cache); \
+            } \
+        })
 
 struct f32_tensor_s17 {
     std::vector<float> data;
@@ -825,8 +833,7 @@ static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
         // registry to skip `gallocr_free` against a backend that's
         // already been torn down, same pattern as the other stages.
         thread_local duration_graph_cache cache;
-        thread_local tl_register_once_s17 _tl_reg_cache(
-            [&]() { free_duration_graph_cache(cache); });
+        SUPERTONIC_REGISTER_TL_CACHE(cache, free_duration_graph_cache);
         if (cache.model != &model || cache.generation_id != model.generation_id ||
             cache.L != L) {
             free_duration_graph_cache(cache);
@@ -1069,7 +1076,7 @@ bool supertonic_duration_forward_one_graph_ggml(const supertonic_model & model,
             std::string(kDurationEncoderPrefix) + ".text_embedder.char_embedder.weight");
         const std::vector<int32_t> ids = text_ids_as_i32(emb_table, text_ids, text_len);
         thread_local duration_one_graph_cache cache;
-        thread_local tl_register_once_s17 _tl_reg_one_graph([&]() { free_duration_one_graph_cache(cache); });
+        SUPERTONIC_REGISTER_TL_CACHE(cache, free_duration_one_graph_cache);
         if (cache.model != &model || cache.generation_id != model.generation_id || cache.text_len != text_len) {
             build_duration_one_graph(cache, model, text_len);
         }
@@ -1095,10 +1102,6 @@ bool supertonic_duration_forward_ggml(const supertonic_model & model,
         return supertonic_duration_forward_one_graph_ggml(model, text_ids, text_len, style_dp, duration_out, error);
     }
     return supertonic_duration_forward_hybrid_ggml(model, text_ids, text_len, style_dp, duration_out, error);
-}
-
-void release_duration_thread_local_caches() {
-    release_all_supertonic_thread_local_caches();
 }
 
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
@@ -1155,29 +1158,6 @@ static bool duration_fit_impl(const supertonic_model & m, int L,
 
 namespace tts_cpp::supertonic::detail {
 namespace {
-
-// See `release_text_encoder_thread_local_caches` below for the
-// contract.  Mirrors the registry in supertonic_vector_estimator.cpp.
-inline void supertonic_register_tl_cache_s18(std::function<void()> fn) {
-    register_supertonic_tl_thunk(std::move(fn));
-}
-
-struct tl_register_once_s18 {
-    template <typename F>
-    explicit tl_register_once_s18(F && f) { supertonic_register_tl_cache_s18(std::forward<F>(f)); }
-};
-
-#define SUPERTONIC_REGISTER_TL_CACHE(cache_var, free_fn) \
-    thread_local tl_register_once_s18 _tl_reg_##cache_var( \
-        [&]() { free_fn(cache_var); })
-
-// Array-valued caches register one thunk per slot — `caches[0..N-1]`
-// are independent thread_local instances; freeing only the first
-// would leak the rest.
-#define SUPERTONIC_REGISTER_TL_CACHE_ARRAY(arr_var, N, free_fn) \
-    thread_local tl_register_once_s18 _tl_reg_##arr_var([&]() { \
-        for (int _i = 0; _i < (N); ++_i) free_fn((arr_var)[_i]); \
-    })
 
 struct f32_tensor_s18 {
     std::vector<float> data;
@@ -2781,11 +2761,12 @@ bool supertonic_text_encoder_forward_islands_ggml(const supertonic_model & model
             ggml_tensor * ids_in = nullptr;
         };
         thread_local text_convnext_front_cache convnext_cache;
-        thread_local tl_register_once_s18 _tl_reg_convnext_cache([&]() {
+        static const auto free_cache = [](text_convnext_front_cache & convnext_cache) {
             supertonic_safe_gallocr_free(convnext_cache.allocr, convnext_cache.generation_id);
             if (convnext_cache.ctx) ggml_free(convnext_cache.ctx);
             convnext_cache = {};
-        });
+        };
+        SUPERTONIC_REGISTER_TL_CACHE(convnext_cache, free_cache);
         if (convnext_cache.model != &model ||
             convnext_cache.generation_id != model.generation_id ||
             convnext_cache.L != L) {
@@ -3033,10 +3014,6 @@ bool supertonic_text_encoder_trace_ggml(const supertonic_model & model,
     }
 }
 
-void release_text_encoder_thread_local_caches() {
-    release_all_supertonic_thread_local_caches();
-}
-
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
 // Sizes the text encoder's resident thread_local arena at text length L on the
 // non-CPU dispatch path -- the ONE-GRAPH encoder (embedding + convnext chain +
@@ -3099,37 +3076,6 @@ static bool text_encoder_fit_impl(const supertonic_model & m, int L,
 
 namespace tts_cpp::supertonic::detail {
 namespace {
-
-// Per-thread registry of release-thunks for the thread_local graph
-// caches that live in this TU.  Each cache use-site registers exactly
-// once per thread (guarded by a static thread_local once-flag) so the
-// engine destructor's `release_vector_estimator_thread_local_caches()`
-// can drive every populated cache through its normal `free_*_cache`
-// path against the still-live backend — instead of leaving the
-// gallocr's internal hash tables / per-leaf records resident under
-// the dead-backend skip in `supertonic_safe_gallocr_free`.
-inline void supertonic_register_tl_cache_s19(std::function<void()> fn) {
-    register_supertonic_tl_thunk(std::move(fn));
-}
-
-// Sentinel: a `thread_local` instance of this struct constructed
-// next to each `thread_local <cache_type> cache;` declaration runs
-// its constructor exactly once per thread (at first reach of the
-// host function), registering a thunk that drives `cache` through
-// its normal `free_<type>_cache` path on engine teardown.
-struct tl_register_once_s19 {
-    template <typename F>
-    explicit tl_register_once_s19(F && f) { supertonic_register_tl_cache_s19(std::forward<F>(f)); }
-};
-
-// One-line registration macro for the thread_local graph caches
-// scattered through the vector-estimator pipeline.  The companion
-// `tl_register_once_s19` sentinel pushes the lambda onto `g_tl_release_thunks_s19`
-// exactly once per thread on first reach of the host function.
-#undef SUPERTONIC_REGISTER_TL_CACHE
-#define SUPERTONIC_REGISTER_TL_CACHE(cache_var, free_fn) \
-    thread_local tl_register_once_s19 _tl_reg_##cache_var( \
-        [&]() { free_fn(cache_var); })
 
 struct f32_tensor_s19 { std::vector<float> data; int64_t ne[4] = {1,1,1,1}; };
 
@@ -4096,14 +4042,9 @@ std::vector<float> pack_time_channel_for_ggml_s19(const std::vector<float> & x, 
 }
 
 struct vector_static_layout_cache {
-    const float * text_emb = nullptr;
-    int text_len = 0;
-    uint64_t text_generation_id = 0;
-    std::vector<float> text_lc_host;
-
     const float * style_ttl = nullptr;
     const supertonic_model * model = nullptr;
-    uint64_t style_generation_id = 0;
+    uint64_t generation_id = 0;
     std::vector<float> style_v_raw;
     std::vector<float> kctx_raw;
 };
@@ -4113,11 +4054,13 @@ void cached_style_layouts(const supertonic_model & model,
                           const std::vector<float> *& style_v_raw,
                           const std::vector<float> *& kctx_raw) {
     thread_local vector_static_layout_cache cache;
+    static const auto free_cache = [](vector_static_layout_cache & layout) { layout = {}; };
+    SUPERTONIC_REGISTER_TL_CACHE(cache, free_cache);
     if (cache.style_ttl != style_ttl || cache.model != &model ||
-        cache.style_generation_id != model.generation_id) {
+        cache.generation_id != model.generation_id) {
         cache.style_ttl = style_ttl;
         cache.model = &model;
-        cache.style_generation_id = model.generation_id;
+        cache.generation_id = model.generation_id;
         cache.style_v_raw.assign((size_t)50 * 256, 0.0f);
         cache.kctx_raw.assign((size_t)50 * 256, 0.0f);
         auto kconst = read_f32_s19(model, "vector_estimator:/Expand_output_0");
@@ -6623,13 +6566,14 @@ bool supertonic_vector_trace_proj_ggml(const supertonic_model & model,
             upload_skip_tracker text_in_skip;
         };
         thread_local ve_front_block_graph_cache front_cache;
-        thread_local tl_register_once_s19 _tl_reg_front_cache([&]() {
+        static const auto free_cache = [](ve_front_block_graph_cache & front_cache) {
             supertonic_safe_gallocr_free(front_cache.allocr, front_cache.generation_id);
             if (front_cache.ctx) ggml_free(front_cache.ctx);
             if (front_cache.input_buf) ggml_backend_buffer_free(front_cache.input_buf);
             if (front_cache.input_ctx) ggml_free(front_cache.input_ctx);
             front_cache = {};
-        });
+        };
+        SUPERTONIC_REGISTER_TL_CACHE(front_cache, free_cache);
         if (front_cache.model != &model ||
             front_cache.generation_id != model.generation_id ||
             front_cache.L != L ||
@@ -7800,7 +7744,7 @@ struct vector_step_one_graph_cache {
 
 void free_vector_step_one_graph_cache(vector_step_one_graph_cache & cache) {
     if (cache.allocr) {
-        supertonic_safe_gallocr_free(cache.allocr, cache.model ? cache.model->generation_id : 0);
+        supertonic_safe_gallocr_free(cache.allocr, cache.generation_id);
         cache.allocr = nullptr;
     }
     if (cache.ctx) {
@@ -8519,7 +8463,7 @@ struct vector_loop_one_graph_cache {
 
 void free_vector_loop_one_graph_cache(vector_loop_one_graph_cache & cache) {
     if (cache.allocr) {
-        supertonic_safe_gallocr_free(cache.allocr, cache.model ? cache.model->generation_id : 0);
+        supertonic_safe_gallocr_free(cache.allocr, cache.generation_id);
         cache.allocr = nullptr;
     }
     if (cache.ctx) {
@@ -9012,10 +8956,6 @@ bool supertonic_vector_step_ggml(const supertonic_model & model,
     }
 }
 
-void release_vector_estimator_thread_local_caches() {
-    release_all_supertonic_thread_local_caches();
-}
-
 // ---- memory-fit measure (supertonic_internal.h) -----------------------------
 // Sizes the vector estimator's dominant resident cache -- the all-steps-in-one
 // loop graph the non-CPU dispatch path builds -- at (L = latent_len,
@@ -9050,15 +8990,6 @@ namespace {
 
 // Per-block depthwise dilations of the 10-block vocoder ConvNeXt chain.
 constexpr int kVocoderDilations[10] = {1, 2, 4, 1, 2, 4, 1, 1, 1, 1};
-
-// See `release_vocoder_thread_local_caches` below.  Mirrors the
-// registry in supertonic_vector_estimator.cpp / supertonic_text_encoder.cpp.
-struct tl_register_once_s20 {
-    template <typename F>
-    explicit tl_register_once_s20(F && f) {
-        register_supertonic_tl_thunk(std::forward<F>(f));
-    }
-};
 
 struct f32_tensor_s20 {
     std::vector<float> data;
@@ -10107,8 +10038,7 @@ bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
         // compute + 2 uploads is gone; nothing happens here for BN.
 
         thread_local vocoder_graph_cache cache;
-        thread_local tl_register_once_s20 _tl_reg_cache(
-            [&]() { free_vocoder_cache(cache); });
+        SUPERTONIC_REGISTER_TL_CACHE(cache, free_vocoder_cache);
         // Reuse the shape-keyed graph on the direct backend path; rebuild + route
         // through the scheduler only when an op must run on CPU. Mirrors run_hift_decode.
         build_supertonic_vocoder_cache(cache, model, latent_len);
@@ -10154,10 +10084,6 @@ bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
         if (error) *error = e.what();
         return false;
     }
-}
-
-void release_vocoder_thread_local_caches() {
-    release_all_supertonic_thread_local_caches();
 }
 
 } // namespace tts_cpp::supertonic::detail

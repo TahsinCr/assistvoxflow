@@ -63,6 +63,7 @@ struct avf_session {
     std::mutex lifecycle_mutex;
     std::mutex proc_mutex;
     std::mutex tts_mutex;
+    std::mutex playback_control_mutex;
 
     // Async live STT worker
     std::thread stt_worker;
@@ -75,7 +76,15 @@ struct avf_session {
     bool is_assistant_output_active() const {
         if (tts_interrupting.load(std::memory_order_acquire)) return false;
         if (tts_synthesizing.load(std::memory_order_acquire)) return true;
-        return audio_stream && assistvoxflow::audio::stream_playback_queued_frames(audio_stream) > 0;
+        return audio_stream && (assistvoxflow::audio::stream_playback_queued_frames(audio_stream) > 0 ||
+                                assistvoxflow::audio::stream_playback_tail_active(audio_stream));
+    }
+
+    void interrupt_for_confirmed_text(const char * text) {
+        if (text && text[0] != '\0' && cfg.enable_barge_in &&
+            cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED && is_assistant_output_active()) {
+            avf_session_interrupt(this);
+        }
     }
 
     std::mutex hint_mutex;
@@ -210,6 +219,7 @@ struct avf_session {
             const avf_status_t st = avf_stt_transcribe_pcm(
                 stt, utt_pcm.data(), utt_pcm.size(), &res);
             if (st == AVF_OK) {
+                interrupt_for_confirmed_text(res.text);
                 if (replay && stt_stream) {
                     const char * text = res.text ? res.text : "";
                     if (cfg.on_partial_transcript) cfg.on_partial_transcript(text, "", true, cfg.user_data);
@@ -387,6 +397,7 @@ struct avf_session {
 
     void analyze_render_pcm(const float * samples, size_t n_frames, int32_t sample_rate) {
         if (!audio_proc || !samples || n_frames == 0 || sample_rate <= 0) return;
+        const SessionCall call(this, SessionCall::Path::capture);
         std::lock_guard<std::mutex> lk(proc_mutex);
         if (sample_rate == 16000) {
             aec_ref_fifo.push(samples, n_frames);
@@ -652,6 +663,10 @@ static void avf_session_tts_chunk_cb(const float * samples,
                                      void * user_data) {
     auto * s = static_cast<avf_session *>(user_data);
     if (!s || (!samples && n_samples > 0) || (n_samples == 0 && !is_last)) return;
+    if (!s->tts_synthesizing.load(std::memory_order_acquire)) {
+        avf_tts_cancel(s->tts);
+        return;
+    }
 
     const float * pb_samples = samples;
     size_t pb_frames = n_samples;
@@ -704,13 +719,19 @@ static void avf_session_tts_chunk_cb(const float * samples,
     }
 
     if (s->audio_stream) {
+        if (is_last) avf_audio_stream_set_playback_expected(s->audio_stream, false);
         size_t offset = 0;
         while (offset < pb_frames &&
                s->tts_synthesizing.load(std::memory_order_acquire) &&
                !s->tts_interrupting.load(std::memory_order_acquire)) {
             size_t written = 0;
-            const auto status = avf_audio_stream_write_playback(
-                s->audio_stream, pb_samples + offset, pb_frames - offset, &written);
+            avf_status_t status;
+            {
+                const std::lock_guard<std::mutex> playback_lock(s->playback_control_mutex);
+                if (!s->tts_synthesizing.load(std::memory_order_acquire)) break;
+                status = avf_audio_stream_write_playback(
+                    s->audio_stream, pb_samples + offset, pb_frames - offset, &written);
+            }
             if (status != AVF_OK) {
                 s->report_error(status);
                 break;
@@ -725,7 +746,7 @@ static void avf_session_tts_chunk_cb(const float * samples,
 
     // Feed 16 kHz reference into WebRTC AEC3. Live duplex mode feeds directly
     // from the playback hardware render tap; headless mode feeds here.
-    if (s->audio_proc && !s->audio_stream) {
+    if (s->audio_proc && !s->audio_stream && s->tts_synthesizing.load(std::memory_order_acquire)) {
         s->analyze_render_pcm(samples, n_samples, sample_rate);
     }
 }
@@ -813,12 +834,7 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
                         sess->last_partial_hint = confirmed;
                     }
                 }
-                const bool has_text = (confirmed && confirmed[0] != '\0') || (partial && partial[0] != '\0');
-                if (has_text && sess->cfg.enable_barge_in &&
-                    sess->cfg.barge_in_strategy == AVF_BARGE_IN_STT_CONFIRMED &&
-                    sess->is_assistant_output_active()) {
-                    avf_session_interrupt(sess);
-                }
+                sess->interrupt_for_confirmed_text(confirmed);
                 if (sess->cfg.on_partial_transcript) {
                     sess->cfg.on_partial_transcript(confirmed, partial, is_final, sess->cfg.user_data);
                 } else if (sess->cfg.stt_stream.on_transcript) {
@@ -1017,23 +1033,32 @@ avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) 
 
     std::lock_guard<std::mutex> lk(session->tts_mutex);
     const auto st_now = session->state.load(std::memory_order_acquire);
-    if (st_now == avf_session::SessionState::Stopping) {
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session is stopping");
+    if (st_now != avf_session::SessionState::Running) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Start the session before synthesizing speech");
     }
     const SessionCall call(session, SessionCall::Path::synthesis);
     avf_resampler_reset(session->tts_resampler);
-    session->tts_interrupting.store(false, std::memory_order_release);
-    session->tts_synthesizing.store(true, std::memory_order_release);
+    {
+        const std::lock_guard<std::mutex> playback_lock(session->playback_control_mutex);
+        if (!avf_session_is_running(session)) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session stopped before speech synthesis");
+        }
+        session->tts_synthesizing.store(true, std::memory_order_release);
+        avf_audio_stream_set_playback_expected(session->audio_stream, true);
+    }
     const avf_status_t st = avf_tts_synthesize_stream(
         session->tts, text, avf_session_tts_chunk_cb, session);
     session->tts_synthesizing.store(false, std::memory_order_release);
+    avf_audio_stream_set_playback_expected(session->audio_stream, false);
     return st;
 }
 
 void avf_session_interrupt(avf_session_t * session) {
     if (!session) return;
+    const std::lock_guard<std::mutex> playback_lock(session->playback_control_mutex);
     session->tts_interrupting.store(true, std::memory_order_release);
     session->tts_synthesizing.store(false, std::memory_order_release);
+    avf_audio_stream_set_playback_expected(session->audio_stream, false);
     if (session->tts) avf_tts_cancel(session->tts);
     if (session->audio_stream) avf_audio_stream_clear_playback(session->audio_stream);
     session->tts_interrupting.store(false, std::memory_order_release);
@@ -1052,12 +1077,16 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot push capture PCM from a capture or synthesis callback");
     }
     std::lock_guard<std::mutex> lk(session->proc_mutex);
-    if (session->state.load(std::memory_order_acquire) == avf_session::SessionState::Stopping) {
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session is stopping");
+    if (session->state.load(std::memory_order_acquire) != avf_session::SessionState::Running) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Start the session before pushing PCM");
     }
     const SessionCall call(session, SessionCall::Path::capture);
     session->push_capture(samples_16k_f32, n_samples);
     return AVF_OK;
+}
+
+bool avf_session_get_audio_telemetry(const avf_session_t * session, avf_audio_stream_telemetry_t * out) {
+    return session && avf_audio_stream_get_telemetry(session->audio_stream, out);
 }
 
 float avf_session_last_vad_prob(const avf_session_t * session) {

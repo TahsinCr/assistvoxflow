@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <vector>
 
 #ifdef AVF_HAS_AUDIO_IO
@@ -20,6 +22,11 @@
 #include "miniaudio.h"
 
 namespace {
+
+int64_t playback_clock_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 bool audio_ring_capacity(int32_t sample_rate, int32_t channels, int32_t duration_ms,
                          ma_uint32 fallback_frames, ma_uint32 & capacity_frames) {
@@ -122,17 +129,34 @@ struct avf_audio_stream {
     void * user_data = nullptr;
 
     std::atomic<bool> running{false};
-    std::atomic<bool> clear_playback_req{false};
+    std::mutex device_control_mutex;
+    std::mutex playback_writer_mutex;
+    bool playback_callback_enabled = false;
+    std::atomic<uint64_t> playback_clear_requested{0};
+    std::atomic<uint64_t> playback_clear_completed{0};
     std::atomic<bool> playback_active{false};
+    std::atomic<bool> playback_expected{false};
+    int64_t playback_tail_ns = 0;
+    std::atomic<int64_t> playback_tail_deadline{0};
 
-    std::atomic<uint64_t> capture_frames_received{0};
-    std::atomic<uint64_t> capture_frames_dropped{0};
+    std::atomic<uint64_t> capture_input_frames{0};
+    std::atomic<uint64_t> capture_input_frames_dropped{0};
+    std::atomic<uint64_t> capture_output_frames{0};
+    std::atomic<uint64_t> capture_ring_frames_dropped{0};
     std::atomic<uint64_t> render_frames_dropped{0};
     std::atomic<uint64_t> playback_frames_written{0};
     std::atomic<uint64_t> playback_frames_rendered{0};
     std::atomic<uint64_t> playback_underrun_frames{0};
     std::atomic<uint64_t> capture_resampler_errors{0};
 };
+
+static void acknowledge_playback_clear(avf_audio_stream_t & stream) {
+    const auto requested = stream.playback_clear_requested.load(std::memory_order_acquire);
+    if (requested == stream.playback_clear_completed.load(std::memory_order_relaxed)) return;
+    avf_rb_drain_consumer(&stream.playback_rb);
+    stream.playback_active.store(false, std::memory_order_relaxed);
+    stream.playback_clear_completed.store(requested, std::memory_order_release);
+}
 
 static void avf_audio_data_callback(ma_device * pDevice,
                                     void * pOutput,
@@ -144,13 +168,14 @@ static void avf_audio_data_callback(ma_device * pDevice,
     if ((stream->mode == AVF_AUDIO_CAPTURE || stream->mode == AVF_AUDIO_DUPLEX) && pInput) {
         const float * cap_ptr = static_cast<const float *>(pInput);
         size_t cap_frames = frameCount;
-        stream->capture_frames_received.fetch_add(frameCount, std::memory_order_relaxed);
+        stream->capture_input_frames.fetch_add(frameCount, std::memory_order_relaxed);
 
         if (stream->use_duplex_cap_sinc) {
             const size_t cap = stream->duplex_cap_scratch.size() /
                                static_cast<size_t>(stream->capture_channels);
             if (stream->duplex_cap_sinc.output_frames_for(frameCount) > cap) {
                 stream->capture_resampler_errors.fetch_add(1, std::memory_order_relaxed);
+                stream->capture_input_frames_dropped.fetch_add(frameCount, std::memory_order_relaxed);
                 cap_frames = 0;
             } else {
                 cap_frames = stream->duplex_cap_sinc.process(cap_ptr, frameCount,
@@ -165,19 +190,22 @@ static void avf_audio_data_callback(ma_device * pDevice,
                                                      pInput,
                                                      &in_f,
                                                      stream->duplex_cap_scratch.data(),
-                                                     &out_f) == MA_SUCCESS && out_f > 0) {
+                                                     &out_f) == MA_SUCCESS) {
                 if (in_f < frameCount) {
+                    stream->capture_input_frames_dropped.fetch_add(frameCount - in_f, std::memory_order_relaxed);
                     stream->capture_resampler_errors.fetch_add(1, std::memory_order_relaxed);
                 }
                 cap_ptr = stream->duplex_cap_scratch.data();
                 cap_frames = static_cast<size_t>(out_f);
             } else {
                 stream->capture_resampler_errors.fetch_add(1, std::memory_order_relaxed);
+                stream->capture_input_frames_dropped.fetch_add(frameCount, std::memory_order_relaxed);
                 cap_frames = 0;
             }
         }
 
         if (cap_frames > 0) {
+            stream->capture_output_frames.fetch_add(cap_frames, std::memory_order_relaxed);
             if (stream->on_capture) {
                 stream->on_capture(cap_ptr,
                                    cap_frames,
@@ -190,7 +218,7 @@ static void avf_audio_data_callback(ma_device * pDevice,
                                                         cap_frames,
                                                         static_cast<ma_uint32>(stream->capture_channels));
                 if (written < cap_frames) {
-                    stream->capture_frames_dropped.fetch_add(cap_frames - written, std::memory_order_relaxed);
+                    stream->capture_ring_frames_dropped.fetch_add(cap_frames - written, std::memory_order_relaxed);
                 }
             }
         }
@@ -199,23 +227,25 @@ static void avf_audio_data_callback(ma_device * pDevice,
     if ((stream->mode == AVF_AUDIO_PLAYBACK || stream->mode == AVF_AUDIO_DUPLEX) && pOutput) {
         float * out_ptr = static_cast<float *>(pOutput);
         if (stream->playback_rb_init) {
-            if (stream->clear_playback_req.exchange(false, std::memory_order_acq_rel)) {
-                avf_rb_drain_consumer(&stream->playback_rb);
-                stream->playback_active.store(false, std::memory_order_release);
-            }
+            acknowledge_playback_clear(*stream);
             const size_t read_frames = avf_rb_read_f32(&stream->playback_rb,
                                                        out_ptr,
                                                        frameCount,
                                                        static_cast<ma_uint32>(stream->playback_channels));
             if (read_frames > 0) {
+                stream->playback_active.store(true, std::memory_order_relaxed);
                 stream->playback_frames_rendered.fetch_add(read_frames, std::memory_order_relaxed);
+                if (stream->playback_tail_ns > 0) {
+                    stream->playback_tail_deadline.store(
+                        playback_clock_ns() + stream->playback_tail_ns, std::memory_order_relaxed);
+                }
             }
             if (read_frames < frameCount) {
-                if (stream->playback_active.load(std::memory_order_acquire)) {
+                if (stream->playback_expected.load(std::memory_order_acquire) &&
+                    stream->playback_active.load(std::memory_order_relaxed)) {
                     stream->playback_underrun_frames.fetch_add(frameCount - read_frames, std::memory_order_relaxed);
-                    if (read_frames == 0) {
-                        stream->playback_active.store(false, std::memory_order_release);
-                    }
+                } else if (read_frames == 0) {
+                    stream->playback_active.store(false, std::memory_order_relaxed);
                 }
                 const size_t rem_samples =
                     (static_cast<size_t>(frameCount) - read_frames) *
@@ -339,6 +369,17 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
 
     ma_uint64 in_f = static_cast<ma_uint64>(in_frames);
     ma_uint64 out_f = static_cast<ma_uint64>(out_frames_capacity);
+    *out_frames_written = 0;
+    ma_uint64 expected = 0;
+    ma_uint64 consumed_at_capacity = 0;
+    if (in_f > std::numeric_limits<ma_uint64>::max() / std::numeric_limits<ma_uint32>::max() ||
+        ma_data_converter_get_expected_output_frame_count(&resampler->converter, in_f, &expected) != MA_SUCCESS ||
+        out_f < expected ||
+        (out_f == expected &&
+         (ma_data_converter_get_required_input_frame_count(&resampler->converter, expected, &consumed_at_capacity) != MA_SUCCESS ||
+          consumed_at_capacity < in_f))) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient linear resampler output capacity");
+    }
     if (ma_data_converter_process_pcm_frames(&resampler->converter,
                                              in_f32,
                                              &in_f,
@@ -700,6 +741,11 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio device");
     }
     stream->device_init = true;
+    if (stream->playback_rb_init && stream->device.playback.internalSampleRate != 0) {
+        const auto & playback = stream->device.playback;
+        const double period_ns = 1.0e9 * playback.internalPeriodSizeInFrames / playback.internalSampleRate;
+        stream->playback_tail_ns = static_cast<int64_t>(std::min(1.0e9, period_ns * playback.internalPeriods));
+    }
 
     *out_stream = stream;
     return AVF_OK;
@@ -737,8 +783,16 @@ avf_status_t avf_audio_stream_start(avf_audio_stream_t * stream) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio stream");
     }
     assistvoxflow::core::clear_last_error();
-    if (stream->running.load(std::memory_order_acquire)) return AVF_OK;
+    const std::lock_guard<std::mutex> control(stream->device_control_mutex);
+    if (stream->running.load(std::memory_order_relaxed)) return AVF_OK;
+    {
+        const std::lock_guard<std::mutex> writer(stream->playback_writer_mutex);
+        stream->playback_callback_enabled = true;
+    }
     if (ma_device_start(&stream->device) != MA_SUCCESS) {
+        const std::lock_guard<std::mutex> writer(stream->playback_writer_mutex);
+        stream->playback_callback_enabled = false;
+        if (stream->playback_rb_init) acknowledge_playback_clear(*stream);
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to start audio device");
     }
     stream->running.store(true, std::memory_order_release);
@@ -750,10 +804,17 @@ avf_status_t avf_audio_stream_stop(avf_audio_stream_t * stream) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio stream");
     }
     assistvoxflow::core::clear_last_error();
-    if (!stream->running.load(std::memory_order_acquire)) return AVF_OK;
+    const std::lock_guard<std::mutex> control(stream->device_control_mutex);
+    if (!stream->running.load(std::memory_order_relaxed)) return AVF_OK;
     if (ma_device_stop(&stream->device) != MA_SUCCESS) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to stop audio device");
     }
+    {
+        const std::lock_guard<std::mutex> writer(stream->playback_writer_mutex);
+        stream->playback_callback_enabled = false;
+        if (stream->playback_rb_init) acknowledge_playback_clear(*stream);
+    }
+    stream->playback_tail_deadline.store(0, std::memory_order_relaxed);
     stream->running.store(false, std::memory_order_release);
     return AVF_OK;
 }
@@ -792,11 +853,16 @@ avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream,
     }
     assistvoxflow::core::clear_last_error();
 
+    const std::lock_guard<std::mutex> lock(stream->playback_writer_mutex);
+    if (stream->playback_clear_requested.load(std::memory_order_relaxed) !=
+        stream->playback_clear_completed.load(std::memory_order_acquire)) {
+        if (out_frames_written) *out_frames_written = 0;
+        return AVF_OK;
+    }
     const size_t written = avf_rb_write_f32(&stream->playback_rb, samples_f32, n_frames,
                                             static_cast<ma_uint32>(stream->playback_channels));
     if (written > 0) {
         stream->playback_frames_written.fetch_add(written, std::memory_order_relaxed);
-        stream->playback_active.store(true, std::memory_order_release);
     }
     if (out_frames_written) *out_frames_written = written;
     return AVF_OK;
@@ -812,13 +878,32 @@ size_t avf_audio_stream_playback_available(const avf_audio_stream_t * stream) {
     return static_cast<size_t>(ma_pcm_rb_available_write(const_cast<ma_pcm_rb *>(&stream->playback_rb)));
 }
 
+bool avf_audio_stream_get_telemetry(const avf_audio_stream_t * stream, avf_audio_stream_telemetry_t * out) {
+    if (!stream || !out) return false;
+    out->capture_input_frames = stream->capture_input_frames.load(std::memory_order_relaxed);
+    out->capture_input_frames_dropped = stream->capture_input_frames_dropped.load(std::memory_order_relaxed);
+    out->capture_output_frames = stream->capture_output_frames.load(std::memory_order_relaxed);
+    out->capture_ring_frames_dropped = stream->capture_ring_frames_dropped.load(std::memory_order_relaxed);
+    out->capture_resampler_errors = stream->capture_resampler_errors.load(std::memory_order_relaxed);
+    out->render_frames_dropped = stream->render_frames_dropped.load(std::memory_order_relaxed);
+    out->playback_frames_written = stream->playback_frames_written.load(std::memory_order_relaxed);
+    out->playback_frames_rendered = stream->playback_frames_rendered.load(std::memory_order_relaxed);
+    out->playback_underrun_frames = stream->playback_underrun_frames.load(std::memory_order_relaxed);
+    out->capture_input_rate = stream->mode == AVF_AUDIO_PLAYBACK ? 0 : static_cast<int32_t>(stream->device.sampleRate);
+    out->capture_output_rate = stream->capture_sample_rate;
+    out->playback_rate = stream->playback_sample_rate;
+    return true;
+}
+
+void avf_audio_stream_set_playback_expected(avf_audio_stream_t * stream, bool expected) {
+    if (stream) stream->playback_expected.store(expected, std::memory_order_release);
+}
+
 void avf_audio_stream_clear_playback(avf_audio_stream_t * stream) {
     if (!stream || !stream->playback_rb_init) return;
-    if (stream->running.load(std::memory_order_acquire)) {
-        stream->clear_playback_req.store(true, std::memory_order_release);
-    } else {
-        avf_rb_drain_consumer(&stream->playback_rb);
-    }
+    const std::lock_guard<std::mutex> lock(stream->playback_writer_mutex);
+    stream->playback_clear_requested.fetch_add(1, std::memory_order_release);
+    if (!stream->playback_callback_enabled) acknowledge_playback_clear(*stream);
 }
 
 } // extern "C"
@@ -842,17 +927,9 @@ size_t stream_playback_queued_frames(const avf_audio_stream_t * stream) {
     return static_cast<size_t>(ma_pcm_rb_available_read(const_cast<ma_pcm_rb *>(&stream->playback_rb)));
 }
 
-AudioStreamTelemetry get_stream_telemetry(const avf_audio_stream_t * stream) {
-    AudioStreamTelemetry t{};
-    if (!stream) return t;
-    t.capture_frames_received = stream->capture_frames_received.load(std::memory_order_relaxed);
-    t.capture_frames_dropped = stream->capture_frames_dropped.load(std::memory_order_relaxed);
-    t.render_frames_dropped = stream->render_frames_dropped.load(std::memory_order_relaxed);
-    t.playback_frames_written = stream->playback_frames_written.load(std::memory_order_relaxed);
-    t.playback_frames_rendered = stream->playback_frames_rendered.load(std::memory_order_relaxed);
-    t.playback_underrun_frames = stream->playback_underrun_frames.load(std::memory_order_relaxed);
-    t.capture_resampler_errors = stream->capture_resampler_errors.load(std::memory_order_relaxed);
-    return t;
+bool stream_playback_tail_active(const avf_audio_stream_t * stream) {
+    return stream && stream->running.load(std::memory_order_acquire) &&
+           stream->playback_tail_deadline.load(std::memory_order_relaxed) > playback_clock_ns();
 }
 
 } // namespace assistvoxflow::audio
@@ -868,10 +945,8 @@ size_t read_stream_render_tap(avf_audio_stream_t *, float *, size_t) {
 size_t stream_playback_queued_frames(const avf_audio_stream_t *) {
     return 0;
 }
+bool stream_playback_tail_active(const avf_audio_stream_t *) { return false; }
 
-AudioStreamTelemetry get_stream_telemetry(const avf_audio_stream_t *) {
-    return {};
-}
 
 } // namespace assistvoxflow::audio
 
@@ -930,6 +1005,8 @@ avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t *, const float *
 size_t avf_audio_stream_capture_available(const avf_audio_stream_t *) { return 0; }
 size_t avf_audio_stream_playback_available(const avf_audio_stream_t *) { return 0; }
 void avf_audio_stream_clear_playback(avf_audio_stream_t *) {}
+bool avf_audio_stream_get_telemetry(const avf_audio_stream_t *, avf_audio_stream_telemetry_t *) { return false; }
+void avf_audio_stream_set_playback_expected(avf_audio_stream_t *, bool) {}
 
 } // extern "C"
 

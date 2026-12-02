@@ -115,7 +115,8 @@ AVF_API avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
                                             size_t n_samples,
                                             avf_stt_result_t * out_result);
 
-/* Convenience file transcription (loads + resamples to 16 kHz mono; optional denoiser/vad). */
+/* File transcription loads 16 kHz mono PCM and resets optional_vad before screening the clip.
+ * Use a separate VAD handle to preserve the state of a live stream. */
 AVF_API avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
                                              const char * audio_path,
                                              avf_denoiser_t * optional_denoiser,
@@ -123,7 +124,8 @@ AVF_API avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
                                              avf_stt_result_t * out_result);
 
 /* Streaming STT (Adaptive LocalAgreement-2 & AlignAtt over Whisper). */
-typedef void (*avf_stt_stream_callback_t)(const char * stable_text,
+/* Agreed text is a revisable snapshot until is_final is true. */
+typedef void (*avf_stt_stream_callback_t)(const char * agreed_text,
                                           const char * partial_text,
                                           bool is_final,
                                           void * user_data);
@@ -219,6 +221,7 @@ typedef struct avf_tts_runtime_options_t {
 } avf_tts_runtime_options_t;
 
 AVF_API avf_tts_runtime_options_t avf_tts_runtime_options_default(void);
+/* Set options between requests. An active synthesis returns AVF_ERR_RUNTIME (busy). */
 AVF_API avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_t * options);
 
 /* -------------------------------------------------------------------------- */
@@ -379,6 +382,27 @@ AVF_API avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream
 
 AVF_API size_t avf_audio_stream_capture_available(const avf_audio_stream_t * stream);
 AVF_API size_t avf_audio_stream_playback_available(const avf_audio_stream_t * stream);
+/* Capture callback frames are counted at capture_input_rate; ring frames at capture_output_rate.
+ * Snapshots are lock-free and individual counters can advance between reads. */
+typedef struct avf_audio_stream_telemetry_t {
+    uint64_t capture_input_frames;
+    uint64_t capture_input_frames_dropped;
+    uint64_t capture_output_frames;
+    uint64_t capture_ring_frames_dropped;
+    uint64_t capture_resampler_errors;
+    uint64_t render_frames_dropped;
+    uint64_t playback_frames_written;
+    uint64_t playback_frames_rendered;
+    uint64_t playback_underrun_frames;
+    int32_t capture_input_rate;
+    int32_t capture_output_rate;
+    int32_t playback_rate;
+} avf_audio_stream_telemetry_t;
+
+AVF_API bool avf_audio_stream_get_telemetry(const avf_audio_stream_t * stream, avf_audio_stream_telemetry_t * out);
+/* Declare that more stream PCM is expected. Clear this at normal end of stream. */
+AVF_API void avf_audio_stream_set_playback_expected(avf_audio_stream_t * stream, bool expected);
+/* While a clear is pending, write_playback reports zero frames until the device has drained it. */
 AVF_API void avf_audio_stream_clear_playback(avf_audio_stream_t * stream);
 
 /* -------------------------------------------------------------------------- */
@@ -503,6 +527,8 @@ AVF_API void avf_session_interrupt(avf_session_t * session);
 AVF_API avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                                   const float * samples_16k_f32,
                                                   size_t n_samples);
+/* Returns false when the session has no native audio device. */
+AVF_API bool avf_session_get_audio_telemetry(const avf_session_t * session, avf_audio_stream_telemetry_t * out);
 AVF_API float avf_session_last_vad_prob(const avf_session_t * session);
 
 /* -------------------------------------------------------------------------- */

@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond) do { \
@@ -133,6 +135,10 @@ int main() {
             ctx->chunks += 1;
             ctx->total_samples += n_samples;
             if (is_last) ctx->saw_last = true;
+            if (chunk_index == 0 && ctx->handle) {
+                const auto options = avf_tts_runtime_options_default();
+                CHECK(avf_tts_set_options(ctx->handle, &options) == AVF_ERR_RUNTIME);
+            }
             if (ctx->cancel_on_first && chunk_index == 0 && ctx->handle) {
                 avf_tts_cancel(ctx->handle);
             }
@@ -172,7 +178,30 @@ int main() {
         CHECK(avf_tts_synthesize_stream(tts, "Bugün yeni bir ses testi yapıyoruz.", cb, &capped) == AVF_OK);
         CHECK(capped.chunks >= 3 && capped.saw_last);
 
+        const auto synthesize_on_worker = [tts] {
+            avf_audio_buffer_t result{};
+            CHECK(avf_tts_synthesize(tts, "Merhaba dünya.", &result) == AVF_OK);
+            CHECK(result.n_samples > 0 && all_finite(result.samples, result.n_samples));
+            std::vector<float> pcm(result.samples, result.samples + result.n_samples);
+            avf_audio_buffer_free(&result);
+            return pcm;
+        };
+        // Exercise both lifetimes: a worker exits before the backend is
+        // freed, and another worker keeps its TLS slot alive across teardown.
+        auto first_worker = std::async(std::launch::async, synthesize_on_worker);
+        const auto expected_pcm = first_worker.get();
+        std::promise<std::vector<float>> completed;
+        auto worker_pcm = completed.get_future();
+        std::promise<void> backend_freed;
+        auto wait_for_free = backend_freed.get_future();
+        std::thread persistent_worker([&] {
+            completed.set_value(synthesize_on_worker());
+            wait_for_free.wait();
+        });
+        CHECK(worker_pcm.get() == expected_pcm);
         avf_tts_free(tts);
+        backend_freed.set_value();
+        persistent_worker.join();
     }
 #endif
 

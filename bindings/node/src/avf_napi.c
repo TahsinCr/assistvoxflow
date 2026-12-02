@@ -1077,6 +1077,20 @@ static napi_value js_stt_stream_reset(napi_env env, napi_callback_info info) {
     return NULL;
 }
 
+static void parse_tts_config_options(napi_env env, napi_value options, avf_tts_config_t *cfg) {
+    cfg->steps = opt_i32(env, options, "steps", cfg->steps);
+    cfg->speed = (float)opt_f64(env, options, "speed", cfg->speed);
+    cfg->seed = opt_i32(env, options, "seed", cfg->seed);
+    cfg->threads = opt_i32(env, options, "threads", cfg->threads);
+    cfg->stream_chunk_tokens = opt_i32(env, options, "streamChunkTokens", cfg->stream_chunk_tokens);
+    cfg->stream_first_chunk_tokens = opt_i32(env, options, "streamFirstChunkTokens", cfg->stream_first_chunk_tokens);
+    cfg->stream_min_chunk_tokens = opt_i32(env, options, "streamMinChunkTokens", cfg->stream_min_chunk_tokens);
+    cfg->stream_chunk_tolerance_pct = opt_i32(env, options, "streamChunkTolerancePct", cfg->stream_chunk_tolerance_pct);
+    cfg->stream_max_chunk_tokens = opt_i32(env, options, "streamMaxChunkTokens", cfg->stream_max_chunk_tokens);
+    cfg->stream_adaptive = opt_bool(env, options, "streamAdaptive", cfg->stream_adaptive);
+    cfg->prewarm = opt_bool(env, options, "prewarm", cfg->prewarm);
+}
+
 static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
@@ -1088,19 +1102,9 @@ static napi_value js_tts_create(napi_env env, napi_callback_info info) {
     if (voice) cfg.voice = voice;
     if (lang) cfg.language = lang;
     if (argc >= 1) {
-        cfg.steps = opt_i32(env, argv[0], "steps", cfg.steps);
-        cfg.speed = (float)opt_f64(env, argv[0], "speed", cfg.speed);
-        cfg.seed = opt_i32(env, argv[0], "seed", cfg.seed);
+        parse_tts_config_options(env, argv[0], &cfg);
         cfg.backend = (avf_backend_mode_t)opt_i32(env, argv[0], "backend", (int32_t)cfg.backend);
         cfg.device_index = opt_i32(env, argv[0], "deviceIndex", cfg.device_index);
-        cfg.threads = opt_i32(env, argv[0], "threads", cfg.threads);
-        cfg.stream_chunk_tokens = opt_i32(env, argv[0], "streamChunkTokens", cfg.stream_chunk_tokens);
-        cfg.stream_first_chunk_tokens = opt_i32(env, argv[0], "streamFirstChunkTokens", cfg.stream_first_chunk_tokens);
-        cfg.stream_min_chunk_tokens = opt_i32(env, argv[0], "streamMinChunkTokens", cfg.stream_min_chunk_tokens);
-        cfg.stream_chunk_tolerance_pct = opt_i32(env, argv[0], "streamChunkTolerancePct", cfg.stream_chunk_tolerance_pct);
-        cfg.stream_max_chunk_tokens = opt_i32(env, argv[0], "streamMaxChunkTokens", cfg.stream_max_chunk_tokens);
-        cfg.stream_adaptive = opt_bool(env, argv[0], "streamAdaptive", cfg.stream_adaptive);
-        cfg.prewarm = opt_bool(env, argv[0], "prewarm", cfg.prewarm);
     }
     avf_tts_t * h = NULL;
     avf_status_t st = avf_tts_create(&cfg, &h);
@@ -1263,14 +1267,40 @@ static napi_value js_tts_synthesize(napi_env env, napi_callback_info info) {
 /* Session (Thread-Safe Callbacks)                                            */
 /* -------------------------------------------------------------------------- */
 
+/* The control marker has its own slot beyond the bounded data queue. */
+enum { UTTERANCE_LIMIT = 16, UTTERANCE_QUEUE_CAPACITY = UTTERANCE_LIMIT + 1 };
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+typedef volatile long session_counter;
+static long counter_add(session_counter *value, long delta) { return _InterlockedExchangeAdd(value, delta); }
+static long counter_clear(session_counter *value) { return _InterlockedExchange(value, 0); }
+#else
+#include <stdatomic.h>
+typedef atomic_long session_counter;
+static long counter_add(session_counter *value, long delta) { return atomic_fetch_add(value, delta); }
+static long counter_clear(session_counter *value) { return atomic_exchange(value, 0); }
+#endif
+
+typedef struct {
+    session_counter pending;
+    session_counter dropped;
+} UtteranceQueueState;
+
+static void free_utterance_state(napi_env env, void *data, void *hint) {
+    (void)env; (void)hint;
+    free(data);
+}
+
 typedef struct {
     avf_session_t * handle;
     napi_threadsafe_function tsfn_speech;
     napi_threadsafe_function tsfn_utterance;
+    UtteranceQueueState *utterance_state;
     napi_threadsafe_function tsfn_partial;
     napi_threadsafe_function tsfn_vad;
     napi_threadsafe_function tsfn_error;
     bool stop_pending;
+    napi_async_work speech_work;
 } NodeSessionWrap;
 
 typedef struct {
@@ -1351,18 +1381,30 @@ static void call_js_vad(napi_env env, napi_value js_cb, void * ctx, void * data)
 }
 
 static void call_js_utterance(napi_env env, napi_value js_cb, void * ctx, void * data) {
-    (void)ctx;
+    UtteranceQueueState *state = ctx;
     UtteranceEvent * ev = (UtteranceEvent *)data;
     if (ev->drained) {
         if (env) {
             napi_value undef;
-            napi_get_undefined(env, &undef);
-            napi_resolve_deferred(env, ev->drained, undef);
+            const long dropped = counter_clear(&state->dropped);
+            if (dropped != 0) {
+                char detail[112];
+                snprintf(detail, sizeof(detail), "Session lost %ld final transcript event(s) under backpressure", dropped);
+                napi_value message, error, code;
+                napi_create_string_utf8(env, detail, NAPI_AUTO_LENGTH, &message);
+                napi_create_string_utf8(env, "AVF_SESSION_OVERLOAD", NAPI_AUTO_LENGTH, &code);
+                napi_create_error(env, code, message, &error);
+                napi_reject_deferred(env, ev->drained, error);
+            } else {
+                napi_get_undefined(env, &undef);
+                napi_resolve_deferred(env, ev->drained, undef);
+            }
             napi_unref_threadsafe_function(env, ev->drain_queue);
         }
         free(ev);
         return;
     }
+    counter_add(&state->pending, -1);
     if (env && js_cb) {
         napi_value undef = NULL, obj = NULL;
         napi_get_undefined(env, &undef);
@@ -1419,19 +1461,28 @@ static void c_on_utterance(const avf_stt_result_t * res, const float * pcm, size
     (void)pcm; (void)n;
     NodeSessionWrap * w = (NodeSessionWrap *)ud;
     if (!w || !w->tsfn_utterance || !res) return;
-    UtteranceEvent * ev = (UtteranceEvent *)calloc(1, sizeof(UtteranceEvent));
-    if (!ev) return;
-    if (res->text) {
-        size_t len = strlen(res->text);
-        ev->text = (char *)malloc(len + 1);
-        if (!ev->text) { free(ev); return; }
-        memcpy(ev->text, res->text, len + 1);
+    UtteranceQueueState *state = w->utterance_state;
+    if (counter_add(&state->pending, 1) >= UTTERANCE_LIMIT) {
+        counter_add(&state->pending, -1);
+        counter_add(&state->dropped, 1);
+        return;
     }
-    snprintf(ev->language, sizeof(ev->language), "%s", res->language);
-    if (napi_call_threadsafe_function(w->tsfn_utterance, ev, napi_tsfn_nonblocking) != napi_ok) {
+    UtteranceEvent *ev = calloc(1, sizeof(*ev));
+    if (ev) {
+        if (res->text) {
+            const size_t len = strlen(res->text);
+            ev->text = malloc(len + 1);
+            if (ev->text) memcpy(ev->text, res->text, len + 1);
+        }
+        if (!res->text || ev->text) {
+            snprintf(ev->language, sizeof(ev->language), "%s", res->language);
+            if (napi_call_threadsafe_function(w->tsfn_utterance, ev, napi_tsfn_nonblocking) == napi_ok) return;
+        }
         free(ev->text);
         free(ev);
     }
+    counter_add(&state->pending, -1);
+    counter_add(&state->dropped, 1);
 }
 
 static void c_on_partial(const char * confirmed, const char * partial, bool is_final, void * ud) {
@@ -1496,6 +1547,7 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
     }
     avf_session_config_t cfg = avf_session_config_default();
 
+    char * tts_voice = NULL, * tts_language = NULL;
     char * stt_p = NULL, * tts_p = NULL, * vad_p = NULL, * den_p = NULL, * lang = NULL, * prompt = NULL;
     if (argc >= 1) {
         stt_p = opt_str(env, argv[0], "sttModelPath");
@@ -1516,6 +1568,16 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         cfg.tts.device_index = opt_i32(env, argv[0], "ttsDeviceIndex", cfg.tts.device_index);
         if (lang && strcmp(lang, "auto") != 0) cfg.tts.language = lang;
 
+        napi_value tts_options;
+        if (get_opt_prop(env, argv[0], "ttsOptions", &tts_options)) {
+            parse_tts_config_options(env, tts_options, &cfg.tts);
+            tts_voice = opt_str(env, tts_options, "voice");
+            tts_language = opt_str(env, tts_options, "language");
+            if (tts_voice) cfg.tts.voice = tts_voice;
+            if (tts_language) cfg.tts.language = tts_language;
+        }
+        cfg.audio_stream.capture_device_index = opt_i32(env, argv[0], "captureDeviceIndex", cfg.audio_stream.capture_device_index);
+        cfg.audio_stream.playback_device_index = opt_i32(env, argv[0], "playbackDeviceIndex", cfg.audio_stream.playback_device_index);
         cfg.vad.model_path = vad_p;
         cfg.vad.threshold = (float)opt_f64(env, argv[0], "vadThreshold", cfg.vad.threshold);
         cfg.denoiser.model_path = den_p;
@@ -1557,11 +1619,24 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         }
         if (callbacks_ok && get_opt_prop(env, argv[0], "onUtterance", &cb_ut)) {
             napi_value name = NULL;
-            callbacks_ok = callbacks_ok &&
+            w->utterance_state = calloc(1, sizeof(*w->utterance_state));
+#if !defined(_MSC_VER) || defined(__clang__)
+            if (w->utterance_state) {
+                atomic_init(&w->utterance_state->pending, 0);
+                atomic_init(&w->utterance_state->dropped, 0);
+            }
+#endif
+            callbacks_ok = w->utterance_state &&
                 napi_create_string_utf8(env, "avf_utterance", NAPI_AUTO_LENGTH, &name) == napi_ok &&
-                napi_create_threadsafe_function(env, cb_ut, NULL, name, 16, 1, NULL, NULL, NULL,
-                                                call_js_utterance, &w->tsfn_utterance) == napi_ok;
-            if (w->tsfn_utterance) napi_unref_threadsafe_function(env, w->tsfn_utterance);
+                napi_create_threadsafe_function(env, cb_ut, NULL, name, UTTERANCE_QUEUE_CAPACITY, 1,
+                    w->utterance_state, free_utterance_state, w->utterance_state,
+                    call_js_utterance, &w->tsfn_utterance) == napi_ok;
+            if (callbacks_ok) {
+                napi_unref_threadsafe_function(env, w->tsfn_utterance);
+            } else {
+                free(w->utterance_state);
+                w->utterance_state = NULL;
+            }
             cfg.on_utterance = c_on_utterance;
         }
         if (callbacks_ok && get_opt_prop(env, argv[0], "onPartial", &cb_pt)) {
@@ -1583,7 +1658,8 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
             cfg.on_vad_prob = c_on_vad_prob;
         }
         if (!callbacks_ok) {
-            free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang); free(prompt);
+            free(tts_voice); free(tts_language);
+    free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang); free(prompt);
             free_session_wrap(w);
             napi_throw_type_error(env, NULL, "Could not register session callback");
             return NULL;
@@ -1604,6 +1680,7 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         }
     }
     avf_status_t st = error_callback_ok ? avf_session_create(&cfg, &w->handle) : AVF_ERR_INVALID_ARG;
+    free(tts_voice); free(tts_language);
     free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang); free(prompt);
     if (!error_callback_ok) {
         free_session_wrap(w);
@@ -1634,12 +1711,15 @@ typedef struct {
     napi_deferred promise;
     avf_status_t status;
     char message[256];
-} SessionStopWork;
+    char *text;
+} SessionWork;
 
-static void execute_session_stop(napi_env env, void *data) {
+static void execute_session_work(napi_env env, void *data) {
     (void)env;
-    SessionStopWork *stop = data;
-    stop->status = avf_session_stop(stop->wrap->handle);
+    SessionWork *stop = data;
+    stop->status = stop->text
+        ? avf_session_speak_text(stop->wrap->handle, stop->text)
+        : avf_session_stop(stop->wrap->handle);
     if (stop->status != AVF_OK) {
         const char *message = avf_last_error();
         snprintf(stop->message, sizeof(stop->message), "%s",
@@ -1664,15 +1744,16 @@ static bool queue_session_drain(napi_env env, napi_threadsafe_function queue, na
     return true;
 }
 
-static void complete_session_stop(napi_env env, napi_status status, void *data) {
-    SessionStopWork *stop = data;
+static void complete_session_work(napi_env env, napi_status status, void *data) {
+    SessionWork *stop = data;
     NodeSessionWrap *w = stop->wrap;
     const char *message = NULL;
     if (status != napi_ok) {
-        message = "Could not complete asynchronous session stop";
+        message = status == napi_cancelled && stop->text
+            ? "Session speech cancelled" : "Could not complete asynchronous session operation";
     } else if (stop->status != AVF_OK) {
         message = stop->message;
-    } else if (w->tsfn_utterance) {
+    } else if (!stop->text && w->tsfn_utterance) {
         if (!queue_session_drain(env, w->tsfn_utterance, stop->promise)) {
             message = "Could not drain session utterance callbacks";
         }
@@ -1692,38 +1773,66 @@ static void complete_session_stop(napi_env env, napi_status status, void *data) 
         napi_create_error(env, code, error_text, &error);
         napi_reject_deferred(env, stop->promise, error);
     }
-    w->stop_pending = false;
+    if (stop->text) w->speech_work = NULL;
+    else w->stop_pending = false;
+    free(stop->text);
     napi_delete_reference(env, stop->external);
     napi_delete_async_work(env, stop->work);
     free(stop);
 }
 
-static napi_value js_session_stop(napi_env env, napi_callback_info info) {
-    size_t argc = 1; napi_value argv[1];
+static napi_value queue_session_work(napi_env env, napi_callback_info info, bool speak) {
+    size_t argc = 2; napi_value argv[2];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
-    if (!w) return NULL;
-    if (w->stop_pending) {
-        napi_throw_error(env, NULL, "Session stop is already pending");
+    if (argc < (speak ? 2u : 1u)) {
+        napi_throw_type_error(env, NULL, "Missing session operation arguments");
         return NULL;
     }
-    SessionStopWork *stop = calloc(1, sizeof(*stop));
+    NodeSessionWrap *w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (!w) return NULL;
+    if (w->stop_pending || (speak && w->speech_work)) {
+        napi_throw_error(env, NULL, "Session operation is already pending");
+        return NULL;
+    }
+    char *text = speak ? dup_js_str(env, argv[1]) : NULL;
+    if (speak && (!text || !text[0])) {
+        free(text);
+        napi_throw_type_error(env, NULL, "Expected non-empty synthesis text");
+        return NULL;
+    }
+    SessionWork *stop = calloc(1, sizeof(*stop));
     napi_value promise, name;
+    const char *label = speak ? "assistvoxflow:sessionSpeak" : "assistvoxflow:sessionStop";
     if (!stop ||
-        napi_create_string_utf8(env, "assistvoxflow:sessionStop", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &name) != napi_ok ||
         napi_create_reference(env, argv[0], 1, &stop->external) != napi_ok ||
-        napi_create_async_work(env, NULL, name, execute_session_stop, complete_session_stop, stop, &stop->work) != napi_ok ||
+        napi_create_async_work(env, NULL, name, execute_session_work, complete_session_work, stop, &stop->work) != napi_ok ||
         napi_create_promise(env, &stop->promise, &promise) != napi_ok) {
         if (stop && stop->work) napi_delete_async_work(env, stop->work);
         if (stop && stop->external) napi_delete_reference(env, stop->external);
+        free(text);
         free(stop);
-        napi_throw_error(env, NULL, "Could not prepare asynchronous session stop");
+        napi_throw_error(env, NULL, "Could not prepare asynchronous session operation");
         return NULL;
     }
     stop->wrap = w;
-    w->stop_pending = true;
-    if (napi_queue_async_work(env, stop->work) != napi_ok) complete_session_stop(env, napi_generic_failure, stop);
+    stop->text = text;
+    if (speak) {
+        w->speech_work = stop->work;
+    } else {
+        w->stop_pending = true;
+        if (w->speech_work) napi_cancel_async_work(env, w->speech_work);
+    }
+    if (napi_queue_async_work(env, stop->work) != napi_ok) complete_session_work(env, napi_generic_failure, stop);
     return promise;
+}
+
+static napi_value js_session_stop(napi_env env, napi_callback_info info) {
+    return queue_session_work(env, info, false);
+}
+
+static napi_value js_session_speak_async(napi_env env, napi_callback_info info) {
+    return queue_session_work(env, info, true);
 }
 
 static napi_value js_session_push_pcm(napi_env env, napi_callback_info info) {
@@ -1746,7 +1855,7 @@ static napi_value js_session_speak(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
     if (!w) return NULL;
-    if (w->stop_pending) {
+    if (w->stop_pending || w->speech_work) {
         napi_throw_error(env, NULL, "Session stop is pending");
         return NULL;
     }
@@ -1761,8 +1870,38 @@ static napi_value js_session_interrupt(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
-    if (w && w->handle) avf_session_interrupt(w->handle);
+    if (w && w->handle) {
+        if (w->speech_work) napi_cancel_async_work(env, w->speech_work);
+        avf_session_interrupt(w->handle);
+    }
     return NULL;
+}
+
+static napi_value js_session_audio_telemetry(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value argv[1], snapshot;
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    NodeSessionWrap *w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
+    if (!w) return NULL;
+    avf_audio_stream_telemetry_t counts;
+    if (!avf_session_get_audio_telemetry(w->handle, &counts)) {
+        napi_get_null(env, &snapshot);
+        return snapshot;
+    }
+    napi_create_object(env, &snapshot);
+    set_prop_f64(env, snapshot, "captureInputFrames", (double)counts.capture_input_frames);
+    set_prop_f64(env, snapshot, "captureInputFramesDropped", (double)counts.capture_input_frames_dropped);
+    set_prop_f64(env, snapshot, "captureOutputFrames", (double)counts.capture_output_frames);
+    set_prop_f64(env, snapshot, "captureRingFramesDropped", (double)counts.capture_ring_frames_dropped);
+    set_prop_f64(env, snapshot, "captureResamplerErrors", (double)counts.capture_resampler_errors);
+    set_prop_f64(env, snapshot, "renderFramesDropped", (double)counts.render_frames_dropped);
+    set_prop_f64(env, snapshot, "playbackFramesWritten", (double)counts.playback_frames_written);
+    set_prop_f64(env, snapshot, "playbackFramesRendered", (double)counts.playback_frames_rendered);
+    set_prop_f64(env, snapshot, "playbackUnderrunFrames", (double)counts.playback_underrun_frames);
+    set_prop_f64(env, snapshot, "captureInputRate", (double)counts.capture_input_rate);
+    set_prop_f64(env, snapshot, "captureOutputRate", (double)counts.capture_output_rate);
+    set_prop_f64(env, snapshot, "playbackRate", (double)counts.playback_rate);
+    return snapshot;
 }
 
 static napi_value js_session_close(napi_env env, napi_callback_info info) {
@@ -1771,8 +1910,8 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
     void * data = NULL;
     if (napi_get_value_external(env, argv[0], &data) == napi_ok && data) {
         NodeSessionWrap *w = data;
-        if (w->stop_pending) {
-            napi_throw_error(env, NULL, "Wait for session stop to complete before closing");
+        if (w->stop_pending || w->speech_work) {
+            napi_throw_error(env, NULL, "Wait for session work to complete before closing");
             return NULL;
         }
         release_session_resources(w, napi_tsfn_abort);
@@ -1837,8 +1976,10 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "sessionStart", NULL, js_session_start, NULL, NULL, NULL, napi_default, NULL },
         { "sessionStop", NULL, js_session_stop, NULL, NULL, NULL, napi_default, NULL },
         { "sessionPushPcm", NULL, js_session_push_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionSpeakAsync", NULL, js_session_speak_async, NULL, NULL, NULL, napi_default, NULL },
         { "sessionSpeak", NULL, js_session_speak, NULL, NULL, NULL, napi_default, NULL },
         { "sessionInterrupt", NULL, js_session_interrupt, NULL, NULL, NULL, napi_default, NULL },
+        { "sessionAudioTelemetry", NULL, js_session_audio_telemetry, NULL, NULL, NULL, napi_default, NULL },
         { "sessionClose", NULL, js_session_close, NULL, NULL, NULL, napi_default, NULL },
     };
     napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);

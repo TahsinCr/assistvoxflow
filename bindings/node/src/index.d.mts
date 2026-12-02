@@ -328,6 +328,9 @@ export interface VoiceSessionOptions {
   aec3?: boolean;
   agc2?: boolean;
   audioIo?: boolean;
+  captureDeviceIndex?: number;
+  playbackDeviceIndex?: number;
+  ttsOptions?: Omit<TtsOptions, 'model' | 'quant' | 'backend' | 'deviceIndex' | 'registry'> | null;
   bargeIn?: boolean;
   bargeInStrategy?: BargeInStrategy;
   bargeInMinSpeechMs?: number;
@@ -354,6 +357,21 @@ export interface VadProbability {
   isSpeaking: boolean;
 }
 
+export interface AudioStreamTelemetry {
+  captureInputFrames: number;
+  captureInputFramesDropped: number;
+  captureOutputFrames: number;
+  captureRingFramesDropped: number;
+  captureResamplerErrors: number;
+  renderFramesDropped: number;
+  playbackFramesWritten: number;
+  playbackFramesRendered: number;
+  playbackUnderrunFrames: number;
+  captureInputRate: number;
+  captureOutputRate: number;
+  playbackRate: number;
+}
+
 export class VoiceSession {
   private constructor();
   static create(opts?: VoiceSessionOptions): Promise<VoiceSession>;
@@ -362,7 +380,9 @@ export class VoiceSession {
   stop(): Promise<void>;
   pushCapturePcm(samples16k: Float32Array): void;
   speak(text: string): void;
+  speakAsync(text: string): Promise<void>;
   interrupt(): void;
+  audioTelemetry(): AudioStreamTelemetry | null;
   listen(): AsyncIterableIterator<SttResult>;
   [Symbol.asyncIterator](): AsyncIterableIterator<SttResult>;
   readonly closed: boolean;
