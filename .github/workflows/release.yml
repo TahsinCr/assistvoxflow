@@ -144,7 +144,7 @@ jobs:
           fi
           test "$status" = 200
           version="${{ needs.version.outputs.version }}"
-          file="./dist/assistvoxflow-$version.tgz"
+          file="${GITHUB_WORKSPACE}/dist/assistvoxflow-$version.tgz"
           test -f "$file"
           expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
           existing="$(npm view "assistvoxflow@$version" dist.integrity 2>/dev/null || true)"
