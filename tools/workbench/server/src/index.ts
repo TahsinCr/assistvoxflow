@@ -1087,7 +1087,24 @@ if (fs.existsSync(WEB_DIST_DIR)) {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
+function isAllowedWsOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '::1' || parsed.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 server.on('upgrade', (request, socket, head) => {
+  if (!isAllowedWsOrigin(request.headers.origin)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
   if (pathname === '/ws/tts-live' || pathname === '/ws/duplex') {
     wss.handleUpgrade(request, socket, head, (ws) => {

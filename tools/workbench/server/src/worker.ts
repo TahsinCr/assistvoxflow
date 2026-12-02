@@ -194,12 +194,15 @@ import {
 import { applyAudioPipeline, dbfs, trimChunkTail, werCer } from './workerAudio.js';
 
 // Active duplex session state (if any) — delegates 100% of audio DSP, VAD, Pre-Roll, Denoiser & Streaming STT to core C++ avf_session
+let duplexSessionGen = 0;
 let activeDuplex: {
+  gen: number;
   wsId: string;
   sess: any;
   sttStreamMode: string;
+  markClosed: () => void;
 } | null = null;
-let duplexStart: { wsId: string } | null = null;
+let duplexStart: { gen: number; wsId: string } | null = null;
 
 async function handleCommand(cmd: string, p: any): Promise<any> {
   switch (cmd) {
@@ -857,11 +860,13 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'duplex_start': {
-      const start = { wsId: p.wsId as string };
+      const gen = ++duplexSessionGen;
+      const start = { gen, wsId: p.wsId as string };
       duplexStart = start;
       const tInit = performance.now();
       const cfg = (p && typeof p.config === 'object' && p.config) ? { ...p, ...p.config } : p;
       if (activeDuplex?.sess) {
+        activeDuplex.markClosed();
         activeDuplex.sess.close();
         activeDuplex = null;
       }
@@ -874,12 +879,14 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
       const sttOnly = cfg.duplex_mode === 'stt_only';
       const tp = (!sttOnly && cfg.tts_model) ? await resolveModelPath('tts', String(cfg.tts_model || 'auto')) : null;
-      if (duplexStart !== start) throw new Error('Duplex start was cancelled');
+      if (duplexStart !== start || duplexSessionGen !== gen) throw new Error('Duplex start was cancelled');
       const isBalbal = isBalbalFile(sp);
       const effectiveStreamMode = String(cfg.stt_stream_mode ?? 'auto');
       let partialStep = 0;
       let lastStepTs = performance.now();
       let lastVadEmitTs = 0;
+      let sessionClosed = false;
+      const isLiveCallback = () => !sessionClosed && duplexSessionGen === gen;
 
       const sess = await avf.VoiceSession.create({
         sttModel: sp,
@@ -914,27 +921,29 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         endSilenceMs: Number(cfg.end_silence_ms ?? 450),
         preRollMs: Number(cfg.pre_roll_ms ?? 200),
         onSpeechState: (s: boolean) => {
-          sendToParent({ event: 'duplex', wsId: p.wsId, msg: { type: 'speech_state', speaking: s } });
+          if (!isLiveCallback()) return;
+          sendToParent({ event: 'duplex', wsId: start.wsId, msg: { type: 'speech_state', speaking: s } });
         },
         onVadProb: (ev: { prob: number; isSpeaking: boolean }) => {
+          if (!isLiveCallback()) return;
           const now = performance.now();
           if (now - lastVadEmitTs >= 80) {
             lastVadEmitTs = now;
             sendToParent({
               event: 'duplex',
-              wsId: p.wsId,
+              wsId: start.wsId,
               msg: { type: 'vad_level', prob: Math.round(ev.prob * 1000) / 1000, speaking: ev.isSpeaking },
             });
           }
         },
         onPartial: (ev: { confirmed: string; partial: string; isFinal: boolean }) => {
-          if (ev.isFinal) return;
+          if (!isLiveCallback() || ev.isFinal) return;
           const now = performance.now();
           partialStep += 1;
           const joined = [ev.confirmed, ev.partial].filter(Boolean).join(' ').trim();
           sendToParent({
             event: 'duplex',
-            wsId: p.wsId,
+            wsId: start.wsId,
             msg: {
               type: 'partial',
               text: joined,
@@ -947,23 +956,31 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           lastStepTs = now;
         },
         onUtterance: (r: any) => {
+          if (!isLiveCallback()) return;
           partialStep = 0;
           lastStepTs = performance.now();
           sendToParent({
             event: 'duplex',
-            wsId: p.wsId,
+            wsId: start.wsId,
             msg: { type: 'utterance', text: String(r.text || '').trim(), language: r.language || (isBalbal ? 'tr' : 'auto') },
           });
         },
       });
       try {
-        if (duplexStart !== start) throw new Error('Duplex start was cancelled');
+        if (duplexStart !== start || duplexSessionGen !== gen) throw new Error('Duplex start was cancelled');
         sess.start();
       } catch (error) {
+        sessionClosed = true;
         sess.close();
         throw error;
       }
-      activeDuplex = { wsId: start.wsId, sess, sttStreamMode: effectiveStreamMode };
+      activeDuplex = {
+        gen,
+        wsId: start.wsId,
+        sess,
+        sttStreamMode: effectiveStreamMode,
+        markClosed: () => { sessionClosed = true; },
+      };
       return {
         started: true,
         init_ms: Math.round((performance.now() - tInit) * 100) / 100,
@@ -972,24 +989,26 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     }
 
     case 'duplex_pcm': {
-      if (!activeDuplex || activeDuplex.wsId !== p.wsId) return { ok: false };
+      const owner = activeDuplex;
+      if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
       const pcm = p.pcm instanceof Float32Array ? p.pcm : new Float32Array(p.pcm);
-      activeDuplex.sess.pushCapturePcm(pcm);
+      owner.sess.pushCapturePcm(pcm);
       return { ok: true };
     }
 
     case 'duplex_speak': {
       const owner = activeDuplex;
-      if (!owner || owner.wsId !== p.wsId) return { ok: false };
+      if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
       if (!resident.tts) await loadKind('tts', { model: p.tts_model || 'auto', language: p.language || 'tr' });
       else applyTtsRuntimeOptions(resident.tts, p);
-      if (activeDuplex !== owner) return { ok: false };
+      if (activeDuplex !== owner || owner.gen !== duplexSessionGen) return { ok: false };
       const ttsInst = resident.tts!.inst;
       ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
+        if (activeDuplex !== owner || owner.gen !== duplexSessionGen) return;
         sendToParent(
           {
             event: 'duplex_audio',
-            wsId: p.wsId,
+            wsId: owner.wsId,
             samples: chunk,
             sample_rate: sr,
             chunk_index: idx,
@@ -1003,18 +1022,21 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
     case 'duplex_interrupt':
       resident.tts?.inst?.cancel?.();
-      if (activeDuplex && activeDuplex.wsId === p.wsId) activeDuplex.sess.interrupt();
+      if (activeDuplex && activeDuplex.wsId === p.wsId && activeDuplex.gen === duplexSessionGen) {
+        activeDuplex.sess.interrupt();
+      }
       return { ok: true };
 
     case 'duplex_stop':
       if (duplexStart?.wsId === p.wsId) duplexStart = null;
       if (activeDuplex && activeDuplex.wsId === p.wsId) {
-        const { sess } = activeDuplex;
+        const stopped = activeDuplex;
         activeDuplex = null;
         try {
-          await sess.stop();
+          await stopped.sess.stop();
         } finally {
-          sess.close();
+          stopped.markClosed();
+          stopped.sess.close();
         }
       }
       return {
@@ -1027,6 +1049,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       duplexStart = null;
       if (activeDuplex) {
         try {
+          activeDuplex.markClosed();
           activeDuplex.sess?.close();
         } catch {
           // ignore
