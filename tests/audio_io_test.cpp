@@ -174,6 +174,25 @@ int main() {
     AVF_CHECK(avf_audio_stream_create(&oversized, &rejected_stream) == AVF_ERR_INVALID_ARG);
     AVF_CHECK(rejected_stream == nullptr);
 
+    // AVF3-16: Linear resampler must report error when output buffer is smaller than resampled frame count.
+    {
+        avf_resampler_config_t lcfg = avf_resampler_config_default();
+        lcfg.in_sample_rate = 16000;
+        lcfg.out_sample_rate = 48000;
+        lcfg.in_channels = 1;
+        lcfg.out_channels = 1;
+        lcfg.quality = AVF_RESAMPLE_LINEAR;
+        avf_resampler_t * lin = nullptr;
+        AVF_CHECK(avf_resampler_create(&lcfg, &lin) == AVF_OK);
+        std::vector<float> lin_in(10, 0.25f);
+        std::vector<float> lin_out(2, 0.0f);
+        size_t lin_written = 999;
+        AVF_CHECK(avf_resampler_process(lin, lin_in.data(), lin_in.size(),
+                                        lin_out.data(), lin_out.size(), &lin_written) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(lin_written <= lin_out.size());
+        avf_resampler_free(lin);
+    }
+
     // 5. Real-time Duplex Stream create / write_playback / start / stop / clear_playback
     if (cap_count == 0 || pb_count == 0) {
         AVF_CHECK(std::getenv("AVF_TEST_REQUIRE_AUDIO_DEVICES") == nullptr);
