@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ int main() {
         using assistvoxflow::stt::choose_window_cut;
         std::vector<float> pcm(16000, 0.2f);
         CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size());
+
         std::fill_n(pcm.end() - 960, 320, 0.05f);
         CHECK(choose_window_cut(pcm.data(), pcm.size()) == pcm.size() - 800);
         std::fill_n(pcm.end() - 2400, 1600, 0.0f);
@@ -72,6 +74,15 @@ int main() {
         CHECK(avf_balbal_transcribe(handle, padded.data(), padded.size(), &res) == AVF_OK);
         CHECK(res.text != nullptr && std::string(res.text).find("Merhaba") != std::string::npos);
         avf_stt_result_free(&res);
+
+        // AVF3-10: Reject non-finite PCM samples cleanly
+        {
+            float nan_pcm[160]{};
+            nan_pcm[17] = std::numeric_limits<float>::quiet_NaN();
+            avf_stt_result_t bad_res{};
+            CHECK(avf_balbal_transcribe(handle, nan_pcm, 160, &bad_res) == AVF_ERR_INVALID_ARG);
+            avf_stt_result_free(&bad_res);
+        }
 
         // Exercise public Level-1 STT wrapper + runtime options + adaptive final streaming
         avf_stt_config_t scfg = avf_stt_config_default();

@@ -98,7 +98,10 @@ constexpr int32_t kFrontendBins = kFrontendFftSize / 2 + 1;
 
 void build_sin_pos_emb(int64_t T, int32_t d_model, std::vector<float> & out);
 void build_refiner_pos_emb(int64_t T, int32_t width, std::vector<float> & out);
-bool load_balbal_gguf(avf_balbal & b, const char * path, const assistvoxflow::backend::ResolvedDevice & dev);
+bool load_balbal_gguf(avf_balbal & b,
+                      const char * path,
+                      const assistvoxflow::backend::ResolvedDevice & dev,
+                      avf_backend_mode_t requested_mode = AVF_BACKEND_AUTO);
 void compute_balbal_mel(
     const avf_balbal & b,
     const float * pcm,

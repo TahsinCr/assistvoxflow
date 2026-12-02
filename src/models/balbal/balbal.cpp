@@ -72,29 +72,43 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
-    if (!std::filesystem::exists(config->model_path)) {
-        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, std::string("Balbal GGUF not found: ") + config->model_path);
+    try {
+        if (!std::filesystem::exists(config->model_path)) {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, std::string("Balbal GGUF not found: ") + config->model_path);
+        }
+
+        assistvoxflow::backend::ResolvedDevice dev;
+        const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev);
+        if (st != AVF_OK) return st;
+
+        auto handle = std::make_unique<avf_balbal>();
+        handle->temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
+        handle->blank_bias = config->blank_bias;
+        handle->itn = config->itn;
+        handle->low_memory_idle = config->low_memory_idle;
+        handle->turkish_prefix_search = config->turkish_prefix_search;
+        const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
+        handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
+
+        if (!load_balbal_gguf(*handle, config->model_path, dev, config->backend)) {
+            const char * reason = assistvoxflow::core::get_last_error();
+            return assistvoxflow::core::fail(
+                AVF_ERR_LOAD_FAILED,
+                (reason && reason[0])
+                    ? std::string(reason)
+                    : (std::string("Failed to load Balbal GGUF: ") + config->model_path));
+        }
+
+        *out_balbal = handle.release();
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (const std::bad_alloc &) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory initializing Balbal");
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Unknown exception initializing Balbal");
     }
-
-    assistvoxflow::backend::ResolvedDevice dev;
-    const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev);
-    if (st != AVF_OK) return st;
-
-    auto handle = std::make_unique<avf_balbal>();
-    handle->temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
-    handle->blank_bias = config->blank_bias;
-    handle->itn = config->itn;
-    handle->low_memory_idle = config->low_memory_idle;
-    handle->turkish_prefix_search = config->turkish_prefix_search;
-    const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
-    handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
-
-    if (!load_balbal_gguf(*handle, config->model_path, dev)) {
-        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, std::string("Failed to load Balbal GGUF: ") + config->model_path);
-    }
-
-    *out_balbal = handle.release();
-    return AVF_OK;
 }
 
 void avf_balbal_free(avf_balbal_t * balbal) {
@@ -140,13 +154,29 @@ avf_status_t avf_balbal_transcribe_ex(
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
+    constexpr size_t kMaxSinglePassSamples = 16000u * 600u; // 10 minutes at 16 kHz
+    if (n_samples > kMaxSinglePassSamples) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
+    }
+    for (size_t i = 0; i < n_samples; ++i) {
+        if (!std::isfinite(samples_16k_f32[i])) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input contains NaN or Inf");
+        }
+    }
+    try {
     std::memset(out_result, 0, sizeof(*out_result));
     const std::string_view requested_language = language ? language : "";
-    if (!samples_16k_f32 || n_samples == 0) {
+    auto set_empty_ok = [&]() -> avf_status_t {
         out_result->text = dup_cstr("");
+        if (!out_result->text) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating transcript string");
+        }
         std::snprintf(out_result->language, sizeof(out_result->language), "%s",
                       balbal_output_language(requested_language, {}));
         return AVF_OK;
+    };
+    if (!samples_16k_f32 || n_samples == 0) {
+        return set_empty_ok();
     }
 
     // Digital silence is safe to shorten; keep context around the speech edges.
@@ -157,10 +187,7 @@ avf_status_t avf_balbal_transcribe_ex(
     size_t first = 0;
     while (first < n_samples && is_silent(samples_16k_f32[first])) ++first;
     if (first == n_samples) {
-        out_result->text = dup_cstr("");
-        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
-                      balbal_output_language(requested_language, {}));
-        return AVF_OK;
+        return set_empty_ok();
     }
     size_t end = n_samples;
     while (end > first + 1 && is_silent(samples_16k_f32[end - 1])) --end;
@@ -185,10 +212,7 @@ avf_status_t avf_balbal_transcribe_ex(
     int64_t mel_frames = 0;
     compute_balbal_mel(*balbal, pcm_ptr, pcm_len, mel_data, mel_frames);
     if (mel_frames <= 0) {
-        out_result->text = dup_cstr("");
-        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
-                      balbal_output_language(requested_language, {}));
-        return AVF_OK;
+        return set_empty_ok();
     }
 
     // Build GGML graph for pre_encode -> Conformer layers -> CTC head -> 3-pass Refiner + PKM
@@ -769,15 +793,19 @@ avf_status_t avf_balbal_transcribe_ex(
     if (try_alternative && !high_margin && !text.empty() && (!is_turkish || balbal->turkish_prefix_search)) {
         std::string alternative = decode_ctc_prefix(*balbal, output_probs.data(), T_enc);
         const auto letters = [](const std::string & value) {
-            return std::count_if(value.begin(), value.end(),
-                [](unsigned char c) { return std::isalnum(c) || c >= 0x80; });
+            size_t count = 0;
+            for (unsigned char c : value) {
+                if ((c & 0xC0u) == 0x80u) continue; // skip UTF-8 continuation bytes
+                if (std::isalnum(c) || c >= 0xC0u) ++count;
+            }
+            return count;
         };
         const auto before = letters(text);
         const auto after = letters(alternative);
         // Prefer alternate spellings and boundaries while guarding against dropping spoken words.
         const bool same_word_count = !is_turkish ||
             std::count(text.begin(), text.end(), ' ') == std::count(alternative.begin(), alternative.end(), ' ');
-        if (same_word_count && after > 0 && after >= before - 1 && after <= before + (before >= 16 ? before / 8 : 2)) {
+        if (same_word_count && after > 0 && after + 1 >= before && after <= before + (before >= 16 ? before / 8 : 2)) {
             text = std::move(alternative);
         }
     }
@@ -785,11 +813,21 @@ avf_status_t avf_balbal_transcribe_ex(
         text = apply_turkish_itn(text);
     }
     out_result->text = dup_cstr(text);
+    if (!out_result->text) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating transcript string");
+    }
     std::snprintf(out_result->language, sizeof(out_result->language), "%s", output_language);
     if (balbal->low_memory_idle && balbal->pkm_mmap.is_open() && balbal->pkm_mmap_len > 0) {
         balbal->pkm_mmap.release_range(balbal->pkm_mmap_off, balbal->pkm_mmap_len);
     }
     return AVF_OK;
+    } catch (const std::bad_alloc &) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory during Balbal transcription");
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown exception during Balbal transcription");
+    }
 }
 
 avf_status_t avf_balbal_transcribe(
