@@ -201,14 +201,9 @@ struct avf_stt_stream {
             wparams.no_speech_thold = 0.65f;
             wparams.no_context = true;
             wparams.single_segment = !is_final;
-            const int model_ctx = whisper_model_n_audio_ctx(stt->ctx);
-            if (model_ctx >= 1500 && wsize < 16000u * 12u) {
-                const int frames_20ms = static_cast<int>((wsize + 319u) / 320u);
-                const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
-                const int dyn_ctx = std::min(model_ctx, std::max(256, rounded));
-                if (dyn_ctx < model_ctx) {
-                    wparams.audio_ctx = dyn_ctx;
-                }
+            if (const int dyn_ctx = assistvoxflow::stt::compute_dynamic_whisper_audio_ctx(stt->ctx, wsize);
+                dyn_ctx > 0) {
+                wparams.audio_ctx = dyn_ctx;
             }
             if (eff_beam > 1) wparams.beam_search.beam_size = eff_beam;
             if (!stt->initial_prompt.empty()) wparams.initial_prompt = stt->initial_prompt.c_str();
@@ -240,6 +235,8 @@ struct avf_stt_stream {
 
             const int n_seg = whisper_full_n_segments(stt->ctx);
             if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+                // Lightweight AlignAtt approximation: Whisper.cpp C API does not expose raw
+                // cross-attention matrices, so we gate commitment using DTW/token tail timestamps.
                 const int64_t total_frames = static_cast<int64_t>((wsize * 100) / 16000);
                 const int64_t cutoff_frame = total_frames - align_att_tail_frames;
 
@@ -267,7 +264,10 @@ struct avf_stt_stream {
                     const char * stxt = whisper_full_get_segment_text(stt->ctx, s);
                     const std::string seg_s = stxt ? stxt : "";
                     const float no_sp = whisper_full_get_segment_no_speech_prob(stt->ctx, s);
-                    if (is_final && assistvoxflow::text::is_whisper_hallucination_segment(seg_s, no_sp, 0.0f)) {
+                    const float avg_lp = is_final
+                        ? assistvoxflow::stt::compute_whisper_segment_avg_logprob(stt->ctx, s)
+                        : 0.0f;
+                    if (is_final && assistvoxflow::text::is_whisper_hallucination_segment(seg_s, no_sp, avg_lp)) {
                         continue;
                     }
                     hyp_text += seg_s;
@@ -284,12 +284,12 @@ struct avf_stt_stream {
         }
 
         confirmed_text = completed_text;
-        const auto segment = assistvoxflow::text::clean_stt_text(newly_committed);
+        const auto segment = assistvoxflow::text::clean_stt_text(newly_committed, !is_balbal);
         if (!segment.empty()) {
             if (!confirmed_text.empty()) confirmed_text.push_back(' ');
             confirmed_text += segment;
         }
-        last_partial = assistvoxflow::text::clean_stt_text(trailing_partial);
+        last_partial = assistvoxflow::text::clean_stt_text(trailing_partial, !is_balbal);
 
         if (notify && on_transcript) {
             on_transcript(confirmed_text.c_str(), last_partial.c_str(), is_final, user_data);

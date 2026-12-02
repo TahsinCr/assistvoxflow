@@ -92,10 +92,10 @@ inline bool is_whisper_hallucination_segment(const std::string & raw_text,
     return false;
 }
 
-// Trims whitespace and collapses pathological consecutive n-gram repetition loops in STT output.
-inline std::string clean_stt_text(const std::string & raw) {
+// Trims whitespace and (for Whisper) collapses severe consecutive n-gram repetition loops (>= 6x).
+inline std::string clean_stt_text(const std::string & raw, bool collapse_repetitions = true) {
     const std::string norm = detail::collapse_spaces(raw);
-    if (norm.empty()) return norm;
+    if (norm.empty() || !collapse_repetitions) return norm;
 
     std::vector<std::string> words;
     {
@@ -103,7 +103,7 @@ inline std::string clean_stt_text(const std::string & raw) {
         std::string w;
         while (iss >> w) words.push_back(std::move(w));
     }
-    if (words.size() < 4) return norm;
+    if (words.size() < 6) return norm;
 
     std::vector<std::string> dedup;
     dedup.reserve(words.size());
@@ -111,7 +111,7 @@ inline std::string clean_stt_text(const std::string & raw) {
     while (i < words.size()) {
         bool collapsed = false;
         for (size_t n = 1; n <= 4; ++n) {
-            if (i + n * 4 > words.size()) continue;
+            if (i + n * 6 > words.size()) continue;
             size_t reps = 1;
             while (i + (reps + 1) * n <= words.size()) {
                 bool match = true;
@@ -125,7 +125,7 @@ inline std::string clean_stt_text(const std::string & raw) {
                 if (!match) break;
                 ++reps;
             }
-            if (reps >= 4) {
+            if (reps >= 6) {
                 for (size_t k = 0; k < n; ++k) dedup.push_back(words[i + k]);
                 i += reps * n;
                 collapsed = true;

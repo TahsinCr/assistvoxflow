@@ -2,7 +2,10 @@
 
 #include "assistvoxflow/assistvoxflow.h"
 #include <whisper.h>
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 struct avf_stt {
@@ -20,6 +23,43 @@ struct avf_stt {
     bool suppress_blank = true;
     std::string active_backend;
 };
+
+namespace assistvoxflow::stt {
+
+// Dynamic encoder context sizing for clips < 12s; returns 0 to preserve full model_ctx.
+inline int compute_dynamic_whisper_audio_ctx(struct whisper_context * ctx, size_t n_samples) {
+    const char * full_env = std::getenv("AVF_WHISPER_FULL_AUDIO_CTX");
+    if (full_env && (std::strcmp(full_env, "1") == 0 || std::strcmp(full_env, "true") == 0)) {
+        return 0;
+    }
+    const int model_ctx = whisper_model_n_audio_ctx(ctx);
+    if (model_ctx >= 1500 && n_samples < 16000u * 12u) {
+        const int frames_20ms = static_cast<int>((n_samples + 319u) / 320u);
+        const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
+        const int dyn_ctx = std::min(model_ctx, std::max(256, rounded));
+        if (dyn_ctx < model_ctx) {
+            return dyn_ctx;
+        }
+    }
+    return 0;
+}
+
+inline float compute_whisper_segment_avg_logprob(struct whisper_context * ctx, int seg_idx) {
+    const int n_tok = whisper_full_n_tokens(ctx, seg_idx);
+    const whisper_token eot = whisper_token_eot(ctx);
+    float avg_lp = 0.0f;
+    int lp_cnt = 0;
+    for (int t = 0; t < n_tok; ++t) {
+        const whisper_token_data td = whisper_full_get_token_data(ctx, seg_idx, t);
+        if (td.id < eot) {
+            avg_lp += td.plog;
+            ++lp_cnt;
+        }
+    }
+    return (lp_cnt > 0) ? (avg_lp / static_cast<float>(lp_cnt)) : 0.0f;
+}
+
+} // namespace assistvoxflow::stt
 
 #ifdef __cplusplus
 extern "C" {

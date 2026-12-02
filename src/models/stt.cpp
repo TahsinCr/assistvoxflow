@@ -221,15 +221,10 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     wparams.suppress_blank = stt->suppress_blank;
     wparams.temperature = stt->temperature;
     wparams.no_speech_thold = 0.65f;
-    // Dynamic audio_ctx for short clips (< 12s) on both CPU and GPU avoids encoding 30s of zero padding.
-    const int model_ctx = whisper_model_n_audio_ctx(stt->ctx);
-    if (model_ctx >= 1500 && n_samples < 16000u * 12u) {
-        const int frames_20ms = static_cast<int>((n_samples + 319u) / 320u);
-        const int rounded = ((frames_20ms + 128 + 63) / 64) * 64;
-        const int dyn_ctx = std::min(model_ctx, std::max(256, rounded));
-        if (dyn_ctx < model_ctx) {
-            wparams.audio_ctx = dyn_ctx;
-        }
+    // Dynamic audio_ctx for short clips (< 12s) unless AVF_WHISPER_FULL_AUDIO_CTX=1 opts out.
+    if (const int dyn_ctx = assistvoxflow::stt::compute_dynamic_whisper_audio_ctx(stt->ctx, n_samples);
+        dyn_ctx > 0) {
+        wparams.audio_ctx = dyn_ctx;
     }
     if (stt->beam_size > 1) {
         wparams.beam_search.beam_size = std::min<int32_t>(stt->beam_size, 8);
@@ -259,17 +254,7 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
         const char * stxt = whisper_full_get_segment_text(stt->ctx, i);
         const std::string seg_str = stxt ? stxt : "";
         const float no_sp = whisper_full_get_segment_no_speech_prob(stt->ctx, i);
-        const int n_tok = whisper_full_n_tokens(stt->ctx, i);
-        float avg_lp = 0.0f;
-        int lp_cnt = 0;
-        for (int t = 0; t < n_tok; ++t) {
-            const whisper_token_data td = whisper_full_get_token_data(stt->ctx, i, t);
-            if (td.id < whisper_token_eot(stt->ctx)) {
-                avg_lp += td.plog;
-                ++lp_cnt;
-            }
-        }
-        if (lp_cnt > 0) avg_lp /= static_cast<float>(lp_cnt);
+        const float avg_lp = assistvoxflow::stt::compute_whisper_segment_avg_logprob(stt->ctx, i);
         if (assistvoxflow::text::is_whisper_hallucination_segment(seg_str, no_sp, avg_lp)) {
             continue;
         }
