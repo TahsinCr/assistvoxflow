@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.1.0-beta] - 2026-12-02
+
 ### Changed
 
 - GitHub Releases are published manually using the verified workflow artifacts. Tag pushes still trigger automated publishing to PyPI and npm.
@@ -85,5 +87,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target microphone, playback device, and audio routing before relying on it.
 
-[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.0.0-beta...main
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.1.0-beta...main
+[1.1.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.1.0-beta
 [1.0.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta
