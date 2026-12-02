@@ -68,6 +68,7 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         bcfg.blank_bias = config->balbal.blank_bias;
         bcfg.itn = config->balbal.itn;
         bcfg.low_memory_idle = config->balbal.low_memory_idle;
+        bcfg.turkish_prefix_search = config->balbal.turkish_prefix_search;
 
         avf_balbal_t * balbal = nullptr;
         const avf_status_t bst = avf_balbal_create(&bcfg, &balbal);

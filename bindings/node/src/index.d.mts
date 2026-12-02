@@ -189,6 +189,7 @@ export interface BalbalOptions {
   blankBias?: number;
   itn?: boolean;
   lowMemoryIdle?: boolean;
+  turkishPrefixSearch?: boolean;
 }
 
 export type WhisperRuntimeOptions = Pick<WhisperOptions,
@@ -357,7 +358,7 @@ export class VoiceSession {
   private constructor();
   static create(opts?: VoiceSessionOptions): Promise<VoiceSession>;
   start(): void;
-  stop(): void;
+  stop(): Promise<void>;
   pushCapturePcm(samples16k: Float32Array): void;
   speak(text: string): void;
   interrupt(): void;

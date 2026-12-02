@@ -25,6 +25,25 @@ make benchmark ARGS="--compare benchmarks/reports/<previous>.json --no-save"
 - `rtf` / `batch_rtf`: Real-Time Factor (`inference_time / audio_duration`, lower is faster).
 - `stream_ttfa_ms`: Time-To-First-Audio for chunked streaming TTS.
 - `similarity`: Text normalization similarity against reference transcript for STT.
+- `error_rates` reports WER and CER per recording. `stt_corpus` pools edit counts by model, backend, and language.
+- `cpu_time_ms` measures STT process CPU time across all threads during each decode.
+- `process_peak_rss_mib` measures peak resident memory for the whole run on Linux and macOS. Run each model, backend, and thread setting in a separate process for memory comparisons.
+- `stream_max_inter_chunk_ms` and `stream_max_boundary_sample_step` measure the largest delivery gap and sample discontinuity in multi-chunk TTS runs.
+
+## Recorded speech and longer streams
+
+Create a UTF-8 JSONL manifest with one recording and human transcript per line. Audio paths are relative to the manifest. Use `auto` for code-switching cases and keep a separate result group for those cases.
+
+```json
+{"id":"tr-01","audio":"recordings/tr-01.wav","reference":"Bugün hava çok güzel.","language":"tr"}
+```
+
+```bash
+python benchmarks/run_benchmark.py --suite stt --stt-corpus corpus.jsonl --backends cpu --threads 4 --runs 20
+python benchmarks/run_benchmark.py --suite tts --tts-text-file long-tr.txt --tts-lang tr --backends cpu --threads 4 --runs 20
+```
+
+Use the same corpus and settings in separate processes for each thread count. Compare Balbal with and without `--balbal-turkish-prefix-search` before adopting it. Run longer measurements for stable tail latency. Energy consumption requires hardware counters. Evaluate natural phrasing and chunk joins by listening to recordings.
 
 ## Report Naming
 `<UTC_TIMESTAMP>_<OS>_<ARCH>_<PRIMARY_DEVICE>.{json,md}` in `benchmarks/reports/`.

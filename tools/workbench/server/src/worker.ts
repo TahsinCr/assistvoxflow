@@ -876,8 +876,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const tp = (!sttOnly && cfg.tts_model) ? await resolveModelPath('tts', String(cfg.tts_model || 'auto')) : null;
       if (duplexStart !== start) throw new Error('Duplex start was cancelled');
       const isBalbal = isBalbalFile(sp);
-      const reqStreamMode = String(cfg.stt_stream_mode || 'auto');
-      const effectiveStreamMode = (reqStreamMode === 'none') ? 'auto' : reqStreamMode;
+      const effectiveStreamMode = String(cfg.stt_stream_mode ?? 'auto');
       let partialStep = 0;
       let lastStepTs = performance.now();
       let lastVadEmitTs = 0;
@@ -1010,8 +1009,13 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'duplex_stop':
       if (duplexStart?.wsId === p.wsId) duplexStart = null;
       if (activeDuplex && activeDuplex.wsId === p.wsId) {
-        activeDuplex.sess?.close();
+        const { sess } = activeDuplex;
         activeDuplex = null;
+        try {
+          await sess.stop();
+        } finally {
+          sess.close();
+        }
       }
       return {
         ok: true,

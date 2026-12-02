@@ -92,6 +92,28 @@ int main() {
         avf_stt_result_free(&res_adapt);
         avf_stt_stream_free(stream);
 
+        strm_cfg.max_window_ms = static_cast<int32_t>(wav.n_samples / 16) + 500;
+        strm_cfg.step_ms = strm_cfg.max_window_ms + 1000;
+        int final_events = 0;
+        strm_cfg.on_transcript = [](const char *, const char *, bool final, void * data) {
+            if (final) ++*static_cast<int *>(data);
+        };
+        strm_cfg.user_data = &final_events;
+        std::vector<float> long_audio(wav.samples, wav.samples + wav.n_samples);
+        long_audio.resize(long_audio.size() + 16000, 0.0f);
+        long_audio.insert(long_audio.end(), wav.samples, wav.samples + wav.n_samples);
+        CHECK(avf_stt_stream_create(stt, &strm_cfg, &stream) == AVF_OK);
+        CHECK(avf_stt_stream_push_pcm(stream, long_audio.data(), long_audio.size()) == AVF_OK);
+        CHECK(final_events == 0);
+        CHECK(avf_stt_stream_flush(stream, &res_adapt) == AVF_OK);
+        const std::string long_text = res_adapt.text;
+        const auto first_greeting = long_text.find("Merhaba");
+        CHECK(first_greeting != std::string::npos);
+        CHECK(long_text.find("Merhaba", first_greeting + 1) != std::string::npos);
+        CHECK(final_events == 1);
+        avf_stt_result_free(&res_adapt);
+        avf_stt_stream_free(stream);
+
         ropts.language = "en-US";
         CHECK(avf_stt_set_options(stt, &ropts) == AVF_OK);
         const std::vector<float> silence(32000);
@@ -114,6 +136,37 @@ int main() {
             avf_audio_buffer_free(&english);
         }
         avf_stt_free(stt);
+
+        struct SessionState {
+            avf_session_t * session = nullptr;
+            int partials = 0;
+            int finals = 0;
+            avf_status_t callback_stop = AVF_OK;
+        } state;
+        auto session_cfg = avf_session_config_default();
+        session_cfg.stt = scfg;
+        session_cfg.enable_audio_io = false;
+        session_cfg.enable_audio_proc = false;
+        session_cfg.enable_vad = false;
+        session_cfg.denoiser.model_path = "unused-denoiser-model.safetensors";
+        session_cfg.user_data = &state;
+        session_cfg.on_partial_transcript = [](const char *, const char *, bool, void * data) {
+            ++static_cast<SessionState *>(data)->partials;
+        };
+        session_cfg.on_utterance = [](const avf_stt_result_t *, const float *, size_t, void * data) {
+            auto & state = *static_cast<SessionState *>(data);
+            ++state.finals;
+            state.callback_stop = avf_session_stop(state.session);
+        };
+        CHECK(avf_session_create(&session_cfg, &state.session) == AVF_OK);
+        for (int run = 1; run <= 2; ++run) {
+            CHECK(avf_session_start(state.session) == AVF_OK);
+            CHECK(avf_session_push_capture_pcm(state.session, wav.samples, wav.n_samples) == AVF_OK);
+            CHECK(avf_session_stop(state.session) == AVF_OK);
+            CHECK(state.finals == run && state.partials == 0);
+            CHECK(state.callback_stop != AVF_OK);
+        }
+        avf_session_free(state.session);
 
         avf_audio_buffer_free(&wav);
         avf_balbal_free(handle);

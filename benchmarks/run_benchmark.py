@@ -14,6 +14,7 @@ import statistics
 import sys
 import threading
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,13 +38,38 @@ EN_TEXT = "AssistVoxFlow is an offline real time voice runtime with hardware acc
 TR_TEXT = "Merhaba, ben yerel sesli asistan altyapısı AssistVoxFlow. Bugün hava çok güzel."
 
 
-def normalize_text(text: str) -> str:
-    cleaned = re.sub(r"[^\w\s]", " ", text.lower(), flags=re.UNICODE)
+def normalize_text(text: str, language: str = "") -> str:
+    text = unicodedata.normalize("NFC", text)
+    if language == "tr":
+        text = text.translate(str.maketrans({"I": "ı", "İ": "i"}))
+    cleaned = re.sub(r"[^\w\s]", " ", text.casefold(), flags=re.UNICODE)
     return " ".join(cleaned.split())
 
 
 def similarity(ref: str, hyp: str) -> float:
     return round(difflib.SequenceMatcher(None, normalize_text(ref), normalize_text(hyp)).ratio(), 4)
+
+
+def edit_distance(a, b) -> int:
+    if len(b) > len(a):
+        a, b = b, a
+    row = list(range(len(b) + 1))
+    for i, left in enumerate(a, 1):
+        diagonal, row[0] = row[0], i
+        for j, right in enumerate(b, 1):
+            row[j], diagonal = min(row[j] + 1, row[j - 1] + 1, diagonal + (left != right)), row[j]
+    return row[-1]
+
+
+def error_rates(reference: str, hypothesis: str, language: str) -> dict:
+    ref = normalize_text(reference, language).split()
+    hyp = normalize_text(hypothesis, language).split()
+    ref_chars, hyp_chars = "".join(ref), "".join(hyp)
+    words, chars = edit_distance(ref, hyp), edit_distance(ref_chars, hyp_chars)
+    return {"word_errors": words, "reference_words": len(ref),
+            "character_errors": chars, "reference_characters": len(ref_chars),
+            "wer": round(words / len(ref), 6) if ref else None,
+            "cer": round(chars / len(ref_chars), 6) if ref_chars else None}
 
 
 def percentile(sorted_vals: list[float], p: float) -> float:
@@ -61,6 +87,8 @@ def percentile(sorted_vals: list[float], p: float) -> float:
 def summarize_latencies(samples_ms: list[float]) -> dict[str, float]:
     s = sorted(samples_ms)
     return {
+        "count": len(s),
+        "stdev": round(statistics.stdev(s), 2) if len(s) > 1 else 0.0,
         "min": round(s[0], 2),
         "mean": round(statistics.fmean(s), 2),
         "p50": percentile(s, 50.0),
@@ -194,7 +222,11 @@ def ensure_test_audio_16k(custom_wav: str | None) -> tuple[np.ndarray, np.ndarra
 
 def bench_tts(args: argparse.Namespace) -> list[dict]:
     models = resolve_model_candidates("tts", args.tts_models)
-    input_text = TR_TEXT if args.tts_lang.lower() == "tr" else EN_TEXT
+    input_text = args.tts_text_file.read_text(encoding="utf-8").strip() if args.tts_text_file else (
+        TR_TEXT if args.tts_lang.lower() == "tr" else EN_TEXT
+    )
+    if not input_text:
+        raise ValueError("TTS input text is empty")
     results: list[dict] = []
     for label, mpath in models:
         for backend in args.backends:
@@ -229,18 +261,35 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
 
                 ttfa_ms_list: list[float] = []
                 stream_total_ms_list: list[float] = []
+                max_gap_ms_list: list[float] = []
+                max_boundary_jump: list[float] = []
                 stream_chunks = 0
                 for _ in range(args.runs):
                     ts0 = time.perf_counter()
                     ttfa = None
+                    previous_arrival = None
+                    previous_sample = None
+                    max_gap = 0.0
+                    max_jump = 0.0
                     cnt = 0
-                    for _chunk in tts.stream(input_text):
+                    for chunk in tts.stream(input_text):
+                        if not chunk.samples.size:
+                            continue
+                        arrival = time.perf_counter()
                         if ttfa is None:
-                            ttfa = (time.perf_counter() - ts0) * 1000.0
+                            ttfa = (arrival - ts0) * 1000.0
+                        if previous_arrival is not None:
+                            max_gap = max(max_gap, (arrival - previous_arrival) * 1000.0)
+                            max_jump = max(max_jump, abs(float(chunk.samples[0]) - previous_sample))
+                        previous_arrival = arrival
+                        previous_sample = float(chunk.samples[-1])
                         cnt += 1
                     stream_total_ms_list.append((time.perf_counter() - ts0) * 1000.0)
                     if ttfa is not None:
                         ttfa_ms_list.append(ttfa)
+                    if cnt > 1:
+                        max_gap_ms_list.append(max_gap)
+                        max_boundary_jump.append(max_jump)
                     stream_chunks = cnt
 
                 batch_stats = summarize_latencies(batch_ms)
@@ -262,6 +311,8 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
                     "stream_ttfa_ms": summarize_latencies(ttfa_ms_list) if ttfa_ms_list else None,
                     "stream_total_ms": summarize_latencies(stream_total_ms_list),
                     "stream_chunks": stream_chunks,
+                    "stream_max_inter_chunk_ms": summarize_latencies(max_gap_ms_list) if max_gap_ms_list else None,
+                    "stream_max_boundary_sample_step": max(max_boundary_jump, default=None),
                 }
                 results.append(entry)
                 print(
@@ -272,18 +323,19 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
     return results
 
 
-def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) -> list[dict]:
+def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray,
+              reference: str | None = None, case_id: str | None = None) -> list[dict]:
     models = resolve_model_candidates("stt", args.stt_models)
     results: list[dict] = []
     input_hashes: dict[bool, str] = {}
     for label, mpath in models:
         is_balbal = mpath.name.startswith("balbal-") and mpath.suffix == ".gguf"
-        lang = args.stt_lang if args.stt_lang != "auto" else ("tr" if is_balbal else "en")
+        lang = args.stt_lang if args.stt_lang != "auto" or case_id is not None else ("tr" if is_balbal else "en")
         use_turkish_audio = lang == "tr"
         pcm = pcm_tr if use_turkish_audio else pcm_en
         if use_turkish_audio not in input_hashes:
             input_hashes[use_turkish_audio] = hashlib.sha256(np.ascontiguousarray(pcm)).hexdigest()
-        ref = TR_TEXT if lang == "tr" else EN_TEXT
+        ref = reference if args.audio_file else (TR_TEXT if lang == "tr" else EN_TEXT)
         audio_dur_s = float(pcm.size) / 16000.0
         whisper_opts = avf.WhisperOptions(flash_attn=args.stt_flash_attn, beam_size=args.stt_beam_size) if not is_balbal else None
 
@@ -297,6 +349,7 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                 threads=args.threads,
                 temperature=args.stt_temperature,
                 whisper=whisper_opts,
+                balbal=avf.BalbalOptions(turkish_prefix_search=args.balbal_turkish_prefix_search) if is_balbal else None,
             ) as stt:
                 cold_load_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 active_be = stt.active_backend
@@ -306,16 +359,19 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                     _ = stt.transcribe(pcm)
 
                 lat_ms: list[float] = []
+                cpu_ms: list[float] = []
                 last_text = ""
                 for _ in range(args.runs):
                     t1 = time.perf_counter()
+                    cpu_start = time.process_time()
                     res = stt.transcribe(pcm)
+                    cpu_ms.append((time.process_time() - cpu_start) * 1000.0)
                     lat_ms.append((time.perf_counter() - t1) * 1000.0)
                     last_text = res.text
 
                 stats = summarize_latencies(lat_ms)
                 rtf = round((stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
-                sim = None if args.audio_file else similarity(ref, last_text)
+                sim = similarity(ref, last_text) if ref is not None else None
                 entry = {
                     "model": label,
                     "engine": eng_name,
@@ -327,12 +383,16 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                         "temperature": args.stt_temperature,
                         "flash_attn": args.stt_flash_attn if not is_balbal else None,
                         "beam_size": args.stt_beam_size if not is_balbal else None,
+                        **({"turkish_prefix_search": True} if is_balbal and args.balbal_turkish_prefix_search else {}),
                     },
                     "audio_duration_s": round(audio_dur_s, 3),
                     "cold_load_ms": cold_load_ms,
                     "latency_ms": stats,
+                    "cpu_time_ms": summarize_latencies(cpu_ms),
                     "rtf": rtf,
                     "similarity": sim,
+                    "case_id": case_id,
+                    "error_rates": error_rates(ref, last_text, lang) if ref is not None else None,
                     "text": last_text,
                 }
                 results.append(entry)
@@ -341,6 +401,44 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray) 
                     f"(p95={stats['p95']} ms, rtf={rtf}x) | sim={sim if sim is not None else 'n/a'}",
                     flush=True,
                 )
+    return results
+
+
+def bench_stt_corpus(args: argparse.Namespace) -> list[dict]:
+    results: list[dict] = []
+    with args.stt_corpus.open(encoding="utf-8") as manifest:
+        for number, line in enumerate(manifest, 1):
+            if not line.strip():
+                continue
+            case = json.loads(line)
+            audio = args.stt_corpus.parent / case["audio"]
+            reference = case["reference"]
+            language = case.get("language", args.stt_lang)
+            if not isinstance(reference, str) or not reference.strip() or not audio.is_file():
+                raise ValueError(f"Invalid corpus entry at line {number}")
+            case_args = argparse.Namespace(**{**vars(args), "audio_file": str(audio), "stt_lang": language})
+            pcm, _ = ensure_test_audio_16k(case_args.audio_file)
+            results.extend(bench_stt(case_args, pcm, pcm, reference, str(case.get("id", number))))
+    if not results:
+        raise ValueError("The STT corpus produced no measurements")
+    return results
+
+
+def summarize_corpus(entries: list[dict]) -> list[dict]:
+    groups = {}
+    for entry in entries:
+        key = tuple(entry[field] for field in ("model", "backend_requested", "backend_active", "language"))
+        group = groups.setdefault(key, {"cases": 0, "word_errors": 0, "reference_words": 0,
+                                        "character_errors": 0, "reference_characters": 0})
+        group["cases"] += 1
+        for field in ("word_errors", "reference_words", "character_errors", "reference_characters"):
+            group[field] += entry["error_rates"][field]
+    results = []
+    for (model, requested, active, language), totals in groups.items():
+        results.append({"model": model, "backend_requested": requested, "backend_active": active,
+                        "language": language, **totals,
+                        "wer": totals["word_errors"] / totals["reference_words"] if totals["reference_words"] else None,
+                        "cer": totals["character_errors"] / totals["reference_characters"] if totals["reference_characters"] else None})
     return results
 
 
@@ -523,6 +621,10 @@ def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
         "| Index | Type | Name | Description | VRAM (MB) |",
         "|---:|---|---|---|---:|",
     ]
+    if "process_peak_rss_mib" in report:
+        md.insert(7, f"- **Process peak RSS:** `{report['process_peak_rss_mib']} MiB` across this run")
+    if report["config"]["runs"] < 20:
+        md.insert(8, "- **Sampling:** Fewer than 20 runs. Treat p95 as exploratory.")
     for d in hw.get("compute_devices", []):
         md.append(f"| {d['index']} | `{d['type']}` | `{d['name']}` | {d['description']} | {d['vram_mb']} |")
     md.append("")
@@ -548,17 +650,19 @@ def write_reports(report: dict, out_dir: Path) -> tuple[Path, Path]:
         md += [
             "## 2. STT",
             "",
-            "| Model | Engine | Req | Active | Lang | Audio (s) | Load (ms) | Min (ms) | Mean (ms) | p50 (ms) | p95 (ms) | Max (ms) | RTF | Similarity | Output |",
-            "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+            "| Case | Model | Engine | Req | Active | Lang | Audio (s) | Load (ms) | Min (ms) | Mean (ms) | p50 (ms) | p95 (ms) | Max (ms) | RTF | WER / CER | Output |",
+            "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
         ]
         for r in report["results"]["stt"]:
             lat = r["latency_ms"]
-            txt = (r.get("text") or "").replace("|", "\\|").strip()
-            sim = r.get("similarity")
+            txt = " ".join((r.get("text") or "").split()).replace("|", "\\|")
+            case_id = str(r.get("case_id") or "—").replace("|", "\\|")
+            rates = r.get("error_rates") or {}
+            scores = " / ".join(f"{rates[k]:.1%}" if rates.get(k) is not None else "—" for k in ("wer", "cer"))
             md.append(
-                f"| `{r['model']}` | `{r['engine']}` | `{r['backend_requested']}` | `{r['backend_active']}` | `{r['language']}` | "
+                f"| {case_id} | `{r['model']}` | `{r['engine']}` | `{r['backend_requested']}` | `{r['backend_active']}` | `{r['language']}` | "
                 f"{r['audio_duration_s']} | {r['cold_load_ms']} | {lat['min']} | **{lat['mean']}** | {lat['p50']} | {lat['p95']} | {lat['max']} | "
-                f"**{r['rtf']}x** | {sim if sim is not None else 'n/a'} | {txt} |"
+                f"**{r['rtf']}x** | {scores} | {txt} |"
             )
         md.append("")
     if report["results"].get("vad") or report["results"].get("denoiser") or report["results"].get("audio_processor"):
@@ -593,6 +697,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--tts-models", default="auto", help="Comma-separated TTS models/paths (default: all local supertonic)")
     p.add_argument("--tts-voice", default="F1")
     p.add_argument("--tts-lang", default="en")
+    p.add_argument("--tts-text-file", type=Path, help="UTF-8 text for multi-chunk TTS measurements")
     p.add_argument("--tts-steps", type=int, default=5)
     p.add_argument("--tts-speed", type=float, default=1.0)
     p.add_argument("--tts-stream-chunk-tokens", type=int, default=80)
@@ -600,6 +705,8 @@ def parse_args() -> argparse.Namespace:
 
     p.add_argument("--stt-models", default="auto", help="Comma-separated STT models/paths (default: all local Whisper/Balbal)")
     p.add_argument("--stt-lang", default="auto")
+    p.add_argument("--stt-corpus", type=Path, help="JSONL audio/reference/language corpus for WER and CER")
+    p.add_argument("--balbal-turkish-prefix-search", action="store_true", help="Evaluate Balbal's opt-in Turkish CTC search")
     p.add_argument("--stt-beam-size", type=int, default=0)
     p.add_argument("--stt-temperature", type=float, default=0.0)
     p.add_argument("--no-stt-flash-attn", dest="stt_flash_attn", action="store_false", default=True)
@@ -617,6 +724,8 @@ def parse_args() -> argparse.Namespace:
     if not suites or not suites <= valid_suites:
         p.error("--suite must contain valid suite names")
     args.suites = valid_suites - {"all"} if "all" in suites else suites
+    if args.stt_corpus and ("stt" not in args.suites or args.audio_file):
+        p.error("--stt-corpus requires the STT suite and cannot be combined with --audio-file")
     if not any(part.strip() for part in args.backends.split(",")):
         p.error("--backends must contain at least one backend")
     return args
@@ -633,14 +742,16 @@ def main() -> int:
     hw = collect_hardware_info()
     print(f"[Hardware] {hw['cpu_model']} | RAM={hw['ram_mb']} MB | devices={[d['name'] for d in hw['compute_devices']]}", flush=True)
 
-    if suites - {"tts"}:
+    if suites - ({"tts", "stt"} if args.stt_corpus else {"tts"}):
         pcm_en, pcm_tr = ensure_test_audio_16k(args.audio_file)
     results: dict = {}
 
     if "tts" in suites:
         results["tts"] = bench_tts(args)
     if "stt" in suites:
-        results["stt"] = bench_stt(args, pcm_en, pcm_tr)
+        results["stt"] = bench_stt_corpus(args) if args.stt_corpus else bench_stt(args, pcm_en, pcm_tr)
+        if args.stt_corpus:
+            results["stt_corpus"] = summarize_corpus(results["stt"])
     if "vad" in suites:
         results["vad"] = bench_vad(args, pcm_en)
     if "denoiser" in suites:
@@ -664,6 +775,11 @@ def main() -> int:
         "hardware": hw,
         "results": results,
     }
+    if sys.platform in {"linux", "darwin"}:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        report["process_peak_rss_mib"] = round(rss / (1024 ** (2 if sys.platform == "darwin" else 1)), 2)
 
     if args.compare:
         compare_with_previous(report, Path(args.compare))

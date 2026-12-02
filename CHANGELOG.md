@@ -14,6 +14,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Calculate Balbal acoustic-memory tensor dimensions in 64-bit arithmetic.
 - Reject audio stream ring buffers beyond miniaudio's byte capacity before narrowing their frame counts or opening an audio device.
 - Bound audio ring-buffer read and write requests before miniaudio converts frame counts to bytes.
+- Preserve explicit session denoise and STT streaming modes. Finalize active speech and drain the denoiser tail on stop. Guard the session lifecycle against reentrant callbacks.
+- Finalize long STT windows near quiet boundaries and retain undecoded PCM for the next window.
+- Capture Workbench audio with AudioWorklet when available and use phase-continuous, band-limited resampling for non-16 kHz input.
+
+### Added
+
+- Add opt-in Turkish CTC prefix search for uncertain Balbal final results across the C, Python, and Node.js SDKs.
+- Add transcript corpora, WER/CER, multi-chunk TTS input and timing, and process memory reporting to the benchmark suite.
 
 ## [1.0.0-beta] - 2026-12-01
 

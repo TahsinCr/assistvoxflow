@@ -850,6 +850,7 @@ static void parse_stt_sub_options(napi_env env, napi_value obj, avf_stt_config_t
     cfg->balbal.blank_bias = (float)opt_f64(env, b_src, "blankBias", cfg->balbal.blank_bias);
     cfg->balbal.itn = opt_bool(env, b_src, "itn", cfg->balbal.itn);
     cfg->balbal.low_memory_idle = opt_bool(env, b_src, "lowMemoryIdle", cfg->balbal.low_memory_idle);
+    cfg->balbal.turkish_prefix_search = opt_bool(env, b_src, "turkishPrefixSearch", cfg->balbal.turkish_prefix_search);
 }
 
 static napi_value js_stt_create(napi_env env, napi_callback_info info) {
@@ -1312,6 +1313,8 @@ typedef struct {
 typedef struct {
     char * text;
     char language[16];
+    napi_deferred drained;
+    napi_threadsafe_function drain_queue;
 } UtteranceEvent;
 
 typedef struct {
@@ -1349,6 +1352,16 @@ static void call_js_vad(napi_env env, napi_value js_cb, void * ctx, void * data)
 static void call_js_utterance(napi_env env, napi_value js_cb, void * ctx, void * data) {
     (void)ctx;
     UtteranceEvent * ev = (UtteranceEvent *)data;
+    if (ev->drained) {
+        if (env) {
+            napi_value undef;
+            napi_get_undefined(env, &undef);
+            napi_resolve_deferred(env, ev->drained, undef);
+            napi_unref_threadsafe_function(env, ev->drain_queue);
+        }
+        free(ev);
+        return;
+    }
     if (env && js_cb) {
         napi_value undef = NULL, obj = NULL;
         napi_get_undefined(env, &undef);
@@ -1400,13 +1413,18 @@ static void c_on_utterance(const avf_stt_result_t * res, const float * pcm, size
     NodeSessionWrap * w = (NodeSessionWrap *)ud;
     if (!w || !w->tsfn_utterance || !res) return;
     UtteranceEvent * ev = (UtteranceEvent *)calloc(1, sizeof(UtteranceEvent));
+    if (!ev) return;
     if (res->text) {
         size_t len = strlen(res->text);
         ev->text = (char *)malloc(len + 1);
+        if (!ev->text) { free(ev); return; }
         memcpy(ev->text, res->text, len + 1);
     }
     snprintf(ev->language, sizeof(ev->language), "%s", res->language);
-    napi_call_threadsafe_function(w->tsfn_utterance, ev, napi_tsfn_nonblocking);
+    if (napi_call_threadsafe_function(w->tsfn_utterance, ev, napi_tsfn_nonblocking) != napi_ok) {
+        free(ev->text);
+        free(ev);
+    }
 }
 
 static void c_on_partial(const char * confirmed, const char * partial, bool is_final, void * ud) {
@@ -1435,7 +1453,9 @@ static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_funct
     };
     for (size_t i = 0; i < sizeof(callbacks) / sizeof(callbacks[0]); ++i) {
         if (*callbacks[i]) {
-            napi_release_threadsafe_function(*callbacks[i], mode);
+            const napi_threadsafe_function_release_mode callback_mode = callbacks[i] == &w->tsfn_utterance
+                ? napi_tsfn_release : mode;
+            napi_release_threadsafe_function(*callbacks[i], callback_mode);
             *callbacks[i] = NULL;
         }
     }
@@ -1580,8 +1600,35 @@ static napi_value js_session_stop(napi_env env, napi_callback_info info) {
     size_t argc = 1; napi_value argv[1];
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     NodeSessionWrap * w = (NodeSessionWrap *)unwrap_ptr(env, argv[0]);
-    if (w) check_avf(env, avf_session_stop(w->handle));
-    return NULL;
+    if (!w || !check_avf(env, avf_session_stop(w->handle))) return NULL;
+    napi_value promise;
+    napi_deferred drained;
+    if (napi_create_promise(env, &drained, &promise) != napi_ok) return NULL;
+    if (!w->tsfn_utterance) {
+        napi_value undef;
+        napi_get_undefined(env, &undef);
+        napi_resolve_deferred(env, drained, undef);
+        return promise;
+    }
+    UtteranceEvent * marker = (UtteranceEvent *)calloc(1, sizeof(*marker));
+    if (!marker) {
+        napi_throw_error(env, NULL, "Could not allocate session drain marker");
+        return NULL;
+    }
+    marker->drained = drained;
+    marker->drain_queue = w->tsfn_utterance;
+    if (napi_ref_threadsafe_function(env, w->tsfn_utterance) != napi_ok) {
+        free(marker);
+        napi_throw_error(env, NULL, "Could not reference session callback queue");
+        return NULL;
+    }
+    if (napi_call_threadsafe_function(w->tsfn_utterance, marker, napi_tsfn_nonblocking) != napi_ok) {
+        napi_unref_threadsafe_function(env, w->tsfn_utterance);
+        free(marker);
+        napi_throw_error(env, NULL, "Could not drain session callback queue");
+        return NULL;
+    }
+    return promise;
 }
 
 static napi_value js_session_push_pcm(napi_env env, napi_callback_info info) {

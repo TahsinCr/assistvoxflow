@@ -1,5 +1,6 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "core/error.hpp"
+#include "models/denoiser_internal.hpp"
 
 #include "engine/framework/audio/fft.h"
 #include "engine/framework/audio/utilities/gtcrn.h"
@@ -18,7 +19,7 @@
 
 namespace {
 constexpr size_t kGtcrnFft = 512;
-constexpr size_t kGtcrnHop = 256;
+constexpr size_t kGtcrnHop = assistvoxflow::audio::denoiser_hop_samples;
 constexpr size_t kGtcrnBins = 257;
 constexpr float kGtcrnPi = 3.14159265358979323846F;
 } // namespace
@@ -32,6 +33,7 @@ struct avf_denoiser {
     std::array<float, kGtcrnHop> overlap_buf{};
     std::vector<float> in_fifo;
     size_t in_fifo_head = 0;
+    bool has_previous_hop = false;
     std::array<float, kGtcrnFft> windowed{};
     std::array<std::complex<float>, kGtcrnBins> fft_out{};
     std::array<std::complex<float>, kGtcrnBins> ifft_in{};
@@ -49,6 +51,7 @@ struct avf_denoiser {
         overlap_buf.fill(0.0F);
         in_fifo.clear();
         in_fifo_head = 0;
+        has_previous_hop = false;
     }
 
     void process_hop(
@@ -173,6 +176,7 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
                 denoiser->previous_hop,
                 denoiser->overlap_buf,
                 out_16k_f32 + written);
+            denoiser->has_previous_hop = true;
             consumed += kGtcrnHop;
             written += kGtcrnHop;
         }
@@ -249,3 +253,33 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
 }
 
 } // extern "C"
+
+namespace assistvoxflow::audio {
+
+avf_status_t finish_denoiser_pcm(avf_denoiser_t & denoiser, DenoiserTail & out, size_t & written) {
+    written = 0;
+    const size_t pending = denoiser.in_fifo.size() - denoiser.in_fifo_head;
+    if (!denoiser.has_previous_hop && pending == 0) return AVF_OK;
+    if (pending >= kGtcrnHop) {
+        return core::fail(AVF_ERR_RUNTIME, "Denoiser has unprocessed full hops at session stop");
+    }
+    try {
+        std::array<float, kGtcrnHop> hop{};
+        auto & sess = *denoiser.session;
+        if (pending != 0) {
+            std::copy_n(denoiser.in_fifo.data() + denoiser.in_fifo_head, pending, hop.data());
+            denoiser.process_hop(sess, hop.data(), denoiser.previous_hop, denoiser.overlap_buf,
+                                 denoiser.has_previous_hop ? out.data() : nullptr);
+            if (denoiser.has_previous_hop) written = kGtcrnHop;
+            hop.fill(0.0f);
+        }
+        denoiser.process_hop(sess, hop.data(), denoiser.previous_hop, denoiser.overlap_buf, out.data() + written);
+        written += pending == 0 ? kGtcrnHop : pending;
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        written = 0;
+        return core::fail(AVF_ERR_RUNTIME, e.what());
+    }
+}
+
+} // namespace assistvoxflow::audio

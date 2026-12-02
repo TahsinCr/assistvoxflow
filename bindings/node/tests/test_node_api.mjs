@@ -136,7 +136,7 @@ async function main() {
 
   // Yield so N-API threadsafe_function events flush onto JS event loop
   await new Promise((resolve) => setTimeout(resolve, 250));
-  session.stop();
+  await session.stop();
   session.close();
   console.log('Node VoiceSession VAD events:', events);
   assert.ok(events.includes(true) && events.includes(false));

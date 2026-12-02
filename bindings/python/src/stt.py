@@ -29,6 +29,7 @@ def _apply_stt_sub_options(
         cfg_stt.balbal.blank_bias = balbal.blank_bias
         cfg_stt.balbal.itn = balbal.itn
         cfg_stt.balbal.low_memory_idle = balbal.low_memory_idle
+        cfg_stt.balbal.turkish_prefix_search = balbal.turkish_prefix_search
 
 
 class STT(NativeHandle):

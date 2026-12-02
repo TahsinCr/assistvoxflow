@@ -85,6 +85,7 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
     handle->blank_bias = config->blank_bias;
     handle->itn = config->itn;
     handle->low_memory_idle = config->low_memory_idle;
+    handle->turkish_prefix_search = config->turkish_prefix_search;
     const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
     handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
 
@@ -746,15 +747,16 @@ avf_status_t avf_balbal_transcribe_ex(
     }
 
     const auto & output_probs = effective_loops == 0 ? base_lp_host : probs_host;
-    // Only final, uncertain English results use the bounded CTC search. Partial
-    // hypotheses and high-margin final results stay on the deterministic greedy path.
+    // The bounded CTC search is for uncertain final results. Partial hypotheses
+    // and high-margin final results stay on the deterministic greedy path.
     const bool try_alternative = max_refiner_loops < 0 && stable_text.empty() && T_enc <= 4000;
     bool high_margin = false;
     std::string text = stable_text.empty()
         ? decode_ctc_greedy(*balbal, output_probs.data(), T_enc, try_alternative ? &high_margin : nullptr)
         : std::move(stable_text);
     const char * output_language = balbal_output_language(requested_language, text);
-    if (try_alternative && !high_margin && !text.empty() && std::strcmp(output_language, "en") == 0) {
+    const bool is_turkish = std::strcmp(output_language, "tr") == 0;
+    if (try_alternative && !high_margin && !text.empty() && (!is_turkish || balbal->turkish_prefix_search)) {
         std::string alternative = decode_ctc_prefix(*balbal, output_probs.data(), T_enc);
         const auto letters = [](const std::string & value) {
             return std::count_if(value.begin(), value.end(),
@@ -763,11 +765,13 @@ avf_status_t avf_balbal_transcribe_ex(
         const auto before = letters(text);
         const auto after = letters(alternative);
         // Prefer alternate spellings and boundaries while guarding against dropping spoken words.
-        if (after > 0 && after >= before - 1 && after <= before + (before >= 16 ? before / 8 : 2)) {
+        const bool same_word_count = !is_turkish ||
+            std::count(text.begin(), text.end(), ' ') == std::count(alternative.begin(), alternative.end(), ' ');
+        if (same_word_count && after > 0 && after >= before - 1 && after <= before + (before >= 16 ? before / 8 : 2)) {
             text = std::move(alternative);
         }
     }
-    if (balbal->itn && std::strcmp(output_language, "tr") == 0) {
+    if (balbal->itn && is_turkish) {
         text = apply_turkish_itn(text);
     }
     out_result->text = dup_cstr(text);

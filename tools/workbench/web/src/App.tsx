@@ -37,6 +37,24 @@ import { ModelsTab } from './components/ModelsTab';
 import { BenchmarkTab } from './components/BenchmarkTab';
 import { LogEntry, UsageBar, b64ToAudioUrl, fmtMb, fmtUptime } from './components/shared';
 
+function finishDuplexSocket(ws: WebSocket | null): void {
+  if (!ws) return;
+  if (ws.readyState !== WebSocket.OPEN) {
+    ws.close();
+    return;
+  }
+  const timeout = setTimeout(() => ws.close(), 15000);
+  const onMessage = (event: MessageEvent) => {
+    if (typeof event.data === 'string' && JSON.parse(event.data).type === 'stopped') ws.close();
+  };
+  ws.addEventListener('message', onMessage);
+  ws.addEventListener('close', () => {
+    clearTimeout(timeout);
+    ws.removeEventListener('message', onMessage);
+  }, { once: true });
+  ws.send(JSON.stringify({ cmd: 'stop' }));
+}
+
 export default function App() {
   const [info, setInfo] = useState<WorkbenchInfo | null>(null);
   const [tab, setTab] = useState<TabId>('stt');
@@ -600,14 +618,13 @@ export default function App() {
       setVadProb(0);
       setIsSpeaking(false);
       if (sttMode === 'live_mic') {
-        micRef.current?.stop();
+        await micRef.current?.finish();
         const ws = wsRef.current;
         wsRef.current = null;
-        if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: 'stop' }));
-        ws?.close();
+        finishDuplexSocket(ws);
         addLog('Live STT mic stream stopped', 'warn');
       } else {
-        const pcm = micRef.current?.stop() ?? new Float32Array(0);
+        const pcm = await micRef.current?.finish() ?? new Float32Array(0);
         if (pcm.length > 0) await runNormalStt(encodeWav16k(pcm, 16000), 'mic_capture.wav');
       }
       return;
@@ -905,7 +922,7 @@ export default function App() {
     if (labRecording) {
       setLabRecording(false);
       setMicRms(0);
-      const pcm = micRef.current?.stop() ?? new Float32Array(0);
+      const pcm = await micRef.current?.finish() ?? new Float32Array(0);
       if (pcm.length > 0) {
         const wav = encodeWav16k(pcm, 16000);
         setLabBlob(wav);
@@ -1129,13 +1146,12 @@ export default function App() {
     };
   };
 
-  const stopDuplex = () => {
-    micRef.current?.stop();
+  const stopDuplex = async () => {
+    await micRef.current?.finish();
     setMicRms(0);
     const ws = wsRef.current;
     wsRef.current = null;
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: 'stop' }));
-    ws?.close();
+    finishDuplexSocket(ws);
     setDuplexRunning(false);
     setIsSpeaking(false);
     setTtsActive(false);

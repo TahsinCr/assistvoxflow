@@ -128,7 +128,7 @@ class VoiceSession(NativeHandle):
         else:
             cfg.enable_vad = False
 
-        if denoiser_model is not None:
+        if denoiser_model is not None and denoise_mode != "off":
             dp = Path(denoiser_model)
             resolved_den = dp if dp.is_file() else registry.resolve("denoiser", denoiser_model)
             cfg.denoiser.model_path = c_str(str(resolved_den))
