@@ -295,7 +295,7 @@ class VoiceSession(NativeHandle):
         snapshot = AvfAudioStreamTelemetry()
         if not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
             return None
-        return {name: getattr(snapshot, name) for name, _ctype in snapshot._fields_}
+        return {field[0]: getattr(snapshot, field[0]) for field in snapshot._fields_}
 
     @property
     def last_vad_prob(self) -> float:
