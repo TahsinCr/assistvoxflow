@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,7 +137,16 @@ async function main() {
 
   // Yield so N-API threadsafe_function events flush onto JS event loop
   await new Promise((resolve) => setTimeout(resolve, 250));
-  await session.stop();
+  let asyncStop = false;
+  const hook = createHook({ init(_id, type) {
+    if (type === 'assistvoxflow:sessionStop') asyncStop = true;
+  } }).enable();
+  try {
+    await Promise.all([session.stop(), session.stop()]);
+  } finally {
+    hook.disable();
+  }
+  assert.ok(asyncStop, 'session stop must use native async work');
   session.close();
   console.log('Node VoiceSession VAD events:', events);
   assert.ok(events.includes(true) && events.includes(false));

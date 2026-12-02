@@ -157,6 +157,7 @@ class VoiceSession(NativeHandle):
         cfg.max_utterance_ms = max_utterance_ms
 
         self._utterances: queue.Queue[SttResult | None] = queue.Queue(maxsize=64)
+        self._stopped = False
         self._async_lock = threading.Lock()
         self._async_queues: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[SttResult | None]]] = []
         self._speech_cb: Callable[[bool], None] | None = None
@@ -248,15 +249,19 @@ class VoiceSession(NativeHandle):
         self._error_cb = callback
 
     def start(self) -> None:
+        if self._stopped:
+            self._utterances = queue.Queue(maxsize=64)
+            self._stopped = False
         check(self._lib.avf_session_start(self._handle))
 
     def stop(self) -> None:
         if not self.closed:
             check(self._lib.avf_session_stop(self._handle))
-            finished = self._utterances
-            self._utterances = queue.Queue(maxsize=64)
-            _put_recent(finished, None)
             with self._async_lock:
+                if self._stopped:
+                    return
+                self._stopped = True
+                _put_recent(self._utterances, None)
                 for loop, aq in self._async_queues:
                     if not loop.is_closed():
                         loop.call_soon_threadsafe(_put_recent, aq, None)
@@ -283,9 +288,13 @@ class VoiceSession(NativeHandle):
 
     def listen(self) -> Iterator[SttResult]:
         utterances = self._utterances
-        while self.is_running:
+        if not self.is_running and not self._stopped:
+            return
+        while True:
             item = utterances.get()
             if item is None:
+                # Wake other listeners on the same closed queue.
+                utterances.put_nowait(None)
                 break
             yield item
 
@@ -316,9 +325,11 @@ class VoiceSession(NativeHandle):
         aq: asyncio.Queue[SttResult | None] = asyncio.Queue(maxsize=64)
         sub = (loop, aq)
         with self._async_lock:
+            if self._stopped or not self.is_running:
+                return
             self._async_queues.append(sub)
         try:
-            while self.is_running or not aq.empty():
+            while True:
                 item = await aq.get()
                 if item is None:
                     break

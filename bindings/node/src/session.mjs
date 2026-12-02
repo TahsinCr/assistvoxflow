@@ -164,7 +164,14 @@ export class VoiceSession extends NativeHandle {
       .finally(() => { this._stopPromise = null; });
     return this._stopPromise;
   }
-  close() { super.close(); this._finishIterators(true); }
+  close() {
+    const close = () => {
+      super.close();
+      this._finishIterators(true);
+    };
+    if (this._stopPromise) this._stopPromise.then(close, close);
+    else close();
+  }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
   interrupt() { native.sessionInterrupt(this._h); }

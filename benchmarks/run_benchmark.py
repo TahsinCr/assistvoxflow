@@ -40,14 +40,14 @@ TR_TEXT = "Merhaba, ben yerel sesli asistan altyapısı AssistVoxFlow. Bugün ha
 
 def normalize_text(text: str, language: str = "") -> str:
     text = unicodedata.normalize("NFC", text)
-    if language == "tr":
+    if language.lower().replace("_", "-").partition("-")[0] == "tr":
         text = text.translate(str.maketrans({"I": "ı", "İ": "i"}))
     cleaned = re.sub(r"[^\w\s]", " ", text.casefold(), flags=re.UNICODE)
     return " ".join(cleaned.split())
 
 
-def similarity(ref: str, hyp: str) -> float:
-    return round(difflib.SequenceMatcher(None, normalize_text(ref), normalize_text(hyp)).ratio(), 4)
+def similarity(ref: str, hyp: str, language: str = "") -> float:
+    return round(difflib.SequenceMatcher(None, normalize_text(ref, language), normalize_text(hyp, language)).ratio(), 4)
 
 
 def edit_distance(a, b) -> int:
@@ -324,7 +324,8 @@ def bench_tts(args: argparse.Namespace) -> list[dict]:
 
 
 def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray,
-              reference: str | None = None, case_id: str | None = None) -> list[dict]:
+              reference: str | None = None, case_id: str | None = None,
+              reference_language: str | None = None) -> list[dict]:
     models = resolve_model_candidates("stt", args.stt_models)
     results: list[dict] = []
     input_hashes: dict[bool, str] = {}
@@ -336,6 +337,7 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray,
         if use_turkish_audio not in input_hashes:
             input_hashes[use_turkish_audio] = hashlib.sha256(np.ascontiguousarray(pcm)).hexdigest()
         ref = reference if args.audio_file else (TR_TEXT if lang == "tr" else EN_TEXT)
+        scoring_language = reference_language or lang
         audio_dur_s = float(pcm.size) / 16000.0
         whisper_opts = avf.WhisperOptions(flash_attn=args.stt_flash_attn, beam_size=args.stt_beam_size) if not is_balbal else None
 
@@ -371,13 +373,14 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray,
 
                 stats = summarize_latencies(lat_ms)
                 rtf = round((stats["mean"] / 1000.0) / max(audio_dur_s, 1e-6), 4)
-                sim = similarity(ref, last_text) if ref is not None else None
+                sim = similarity(ref, last_text, scoring_language) if ref is not None else None
                 entry = {
                     "model": label,
                     "engine": eng_name,
                     "backend_requested": backend,
                     "backend_active": active_be,
                     "language": lang,
+                    "reference_language": scoring_language,
                     "input_pcm_sha256": input_hashes[use_turkish_audio],
                     "decoder_options": {
                         "temperature": args.stt_temperature,
@@ -392,7 +395,7 @@ def bench_stt(args: argparse.Namespace, pcm_en: np.ndarray, pcm_tr: np.ndarray,
                     "rtf": rtf,
                     "similarity": sim,
                     "case_id": case_id,
-                    "error_rates": error_rates(ref, last_text, lang) if ref is not None else None,
+                    "error_rates": error_rates(ref, last_text, scoring_language) if ref is not None else None,
                     "text": last_text,
                 }
                 results.append(entry)
@@ -414,11 +417,14 @@ def bench_stt_corpus(args: argparse.Namespace) -> list[dict]:
             audio = args.stt_corpus.parent / case["audio"]
             reference = case["reference"]
             language = case.get("language", args.stt_lang)
+            reference_language = case.get("reference_language", language)
             if not isinstance(reference, str) or not reference.strip() or not audio.is_file():
                 raise ValueError(f"Invalid corpus entry at line {number}")
+            if not all(isinstance(value, str) and value.strip() for value in (language, reference_language)):
+                raise ValueError(f"Invalid language at line {number}")
             case_args = argparse.Namespace(**{**vars(args), "audio_file": str(audio), "stt_lang": language})
             pcm, _ = ensure_test_audio_16k(case_args.audio_file)
-            results.extend(bench_stt(case_args, pcm, pcm, reference, str(case.get("id", number))))
+            results.extend(bench_stt(case_args, pcm, pcm, reference, str(case.get("id", number)), reference_language))
     if not results:
         raise ValueError("The STT corpus produced no measurements")
     return results
@@ -427,16 +433,17 @@ def bench_stt_corpus(args: argparse.Namespace) -> list[dict]:
 def summarize_corpus(entries: list[dict]) -> list[dict]:
     groups = {}
     for entry in entries:
-        key = tuple(entry[field] for field in ("model", "backend_requested", "backend_active", "language"))
+        key = tuple(entry[field] for field in
+                    ("model", "backend_requested", "backend_active", "language", "reference_language"))
         group = groups.setdefault(key, {"cases": 0, "word_errors": 0, "reference_words": 0,
                                         "character_errors": 0, "reference_characters": 0})
         group["cases"] += 1
         for field in ("word_errors", "reference_words", "character_errors", "reference_characters"):
             group[field] += entry["error_rates"][field]
     results = []
-    for (model, requested, active, language), totals in groups.items():
+    for (model, requested, active, language, reference_language), totals in groups.items():
         results.append({"model": model, "backend_requested": requested, "backend_active": active,
-                        "language": language, **totals,
+                        "language": language, "reference_language": reference_language, **totals,
                         "wer": totals["word_errors"] / totals["reference_words"] if totals["reference_words"] else None,
                         "cer": totals["character_errors"] / totals["reference_characters"] if totals["reference_characters"] else None})
     return results
