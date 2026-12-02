@@ -1396,17 +1396,23 @@ static void c_on_speech_state(bool speaking, void * ud) {
     NodeSessionWrap * w = (NodeSessionWrap *)ud;
     if (!w || !w->tsfn_speech) return;
     SpeechEvent * ev = (SpeechEvent *)malloc(sizeof(SpeechEvent));
+    if (!ev) return;
     ev->is_speaking = speaking;
-    napi_call_threadsafe_function(w->tsfn_speech, ev, napi_tsfn_nonblocking);
+    if (napi_call_threadsafe_function(w->tsfn_speech, ev, napi_tsfn_nonblocking) != napi_ok) {
+        free(ev);
+    }
 }
 
 static void c_on_vad_prob(float prob, bool is_speaking, void * ud) {
     NodeSessionWrap * w = (NodeSessionWrap *)ud;
     if (!w || !w->tsfn_vad) return;
     VadEvent * ev = (VadEvent *)malloc(sizeof(VadEvent));
+    if (!ev) return;
     ev->prob = prob;
     ev->is_speaking = is_speaking;
-    napi_call_threadsafe_function(w->tsfn_vad, ev, napi_tsfn_nonblocking);
+    if (napi_call_threadsafe_function(w->tsfn_vad, ev, napi_tsfn_nonblocking) != napi_ok) {
+        free(ev);
+    }
 }
 
 static void c_on_utterance(const avf_stt_result_t * res, const float * pcm, size_t n, void * ud) {
@@ -1432,18 +1438,25 @@ static void c_on_partial(const char * confirmed, const char * partial, bool is_f
     NodeSessionWrap * w = (NodeSessionWrap *)ud;
     if (!w || !w->tsfn_partial) return;
     PartialEvent * ev = (PartialEvent *)calloc(1, sizeof(PartialEvent));
+    if (!ev) return;
     if (confirmed) {
         size_t len = strlen(confirmed);
         ev->confirmed = (char *)malloc(len + 1);
+        if (!ev->confirmed) { free(ev); return; }
         memcpy(ev->confirmed, confirmed, len + 1);
     }
     if (partial) {
         size_t len = strlen(partial);
         ev->partial = (char *)malloc(len + 1);
+        if (!ev->partial) { free(ev->confirmed); free(ev); return; }
         memcpy(ev->partial, partial, len + 1);
     }
     ev->is_final = is_final;
-    napi_call_threadsafe_function(w->tsfn_partial, ev, napi_tsfn_nonblocking);
+    if (napi_call_threadsafe_function(w->tsfn_partial, ev, napi_tsfn_nonblocking) != napi_ok) {
+        free(ev->confirmed);
+        free(ev->partial);
+        free(ev);
+    }
 }
 
 static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_function_release_mode mode) {
@@ -1531,34 +1544,49 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         cfg.pre_roll_ms = opt_i32(env, argv[0], "preRollMs", cfg.pre_roll_ms);
         cfg.max_utterance_ms = opt_i32(env, argv[0], "maxUtteranceMs", cfg.max_utterance_ms);
 
+        bool callbacks_ok = true;
         napi_value cb_sp = NULL, cb_ut = NULL, cb_pt = NULL, cb_vd = NULL;
         if (get_opt_prop(env, argv[0], "onSpeechState", &cb_sp)) {
             napi_value name = NULL;
-            napi_create_string_utf8(env, "avf_speech", NAPI_AUTO_LENGTH, &name);
-            napi_create_threadsafe_function(env, cb_sp, NULL, name, 0, 1, NULL, NULL, NULL, call_js_speech, &w->tsfn_speech);
-            napi_unref_threadsafe_function(env, w->tsfn_speech);
+            callbacks_ok = callbacks_ok &&
+                napi_create_string_utf8(env, "avf_speech", NAPI_AUTO_LENGTH, &name) == napi_ok &&
+                napi_create_threadsafe_function(env, cb_sp, NULL, name, 32, 1, NULL, NULL, NULL,
+                                                call_js_speech, &w->tsfn_speech) == napi_ok;
+            if (w->tsfn_speech) napi_unref_threadsafe_function(env, w->tsfn_speech);
             cfg.on_speech_state = c_on_speech_state;
         }
-        if (get_opt_prop(env, argv[0], "onUtterance", &cb_ut)) {
+        if (callbacks_ok && get_opt_prop(env, argv[0], "onUtterance", &cb_ut)) {
             napi_value name = NULL;
-            napi_create_string_utf8(env, "avf_utterance", NAPI_AUTO_LENGTH, &name);
-            napi_create_threadsafe_function(env, cb_ut, NULL, name, 0, 1, NULL, NULL, NULL, call_js_utterance, &w->tsfn_utterance);
-            napi_unref_threadsafe_function(env, w->tsfn_utterance);
+            callbacks_ok = callbacks_ok &&
+                napi_create_string_utf8(env, "avf_utterance", NAPI_AUTO_LENGTH, &name) == napi_ok &&
+                napi_create_threadsafe_function(env, cb_ut, NULL, name, 16, 1, NULL, NULL, NULL,
+                                                call_js_utterance, &w->tsfn_utterance) == napi_ok;
+            if (w->tsfn_utterance) napi_unref_threadsafe_function(env, w->tsfn_utterance);
             cfg.on_utterance = c_on_utterance;
         }
-        if (get_opt_prop(env, argv[0], "onPartial", &cb_pt)) {
+        if (callbacks_ok && get_opt_prop(env, argv[0], "onPartial", &cb_pt)) {
             napi_value name = NULL;
-            napi_create_string_utf8(env, "avf_partial", NAPI_AUTO_LENGTH, &name);
-            napi_create_threadsafe_function(env, cb_pt, NULL, name, 0, 1, NULL, NULL, NULL, call_js_partial, &w->tsfn_partial);
-            napi_unref_threadsafe_function(env, w->tsfn_partial);
+            callbacks_ok = callbacks_ok &&
+                napi_create_string_utf8(env, "avf_partial", NAPI_AUTO_LENGTH, &name) == napi_ok &&
+                napi_create_threadsafe_function(env, cb_pt, NULL, name, 32, 1, NULL, NULL, NULL,
+                                                call_js_partial, &w->tsfn_partial) == napi_ok;
+            if (w->tsfn_partial) napi_unref_threadsafe_function(env, w->tsfn_partial);
             cfg.on_partial_transcript = c_on_partial;
         }
-        if (get_opt_prop(env, argv[0], "onVadProb", &cb_vd)) {
+        if (callbacks_ok && get_opt_prop(env, argv[0], "onVadProb", &cb_vd)) {
             napi_value name = NULL;
-            napi_create_string_utf8(env, "avf_vad", NAPI_AUTO_LENGTH, &name);
-            napi_create_threadsafe_function(env, cb_vd, NULL, name, 0, 1, NULL, NULL, NULL, call_js_vad, &w->tsfn_vad);
-            napi_unref_threadsafe_function(env, w->tsfn_vad);
+            callbacks_ok = callbacks_ok &&
+                napi_create_string_utf8(env, "avf_vad", NAPI_AUTO_LENGTH, &name) == napi_ok &&
+                napi_create_threadsafe_function(env, cb_vd, NULL, name, 16, 1, NULL, NULL, NULL,
+                                                call_js_vad, &w->tsfn_vad) == napi_ok;
+            if (w->tsfn_vad) napi_unref_threadsafe_function(env, w->tsfn_vad);
             cfg.on_vad_prob = c_on_vad_prob;
+        }
+        if (!callbacks_ok) {
+            free(stt_p); free(tts_p); free(vad_p); free(den_p); free(lang); free(prompt);
+            free_session_wrap(w);
+            napi_throw_type_error(env, NULL, "Could not register session callback");
+            return NULL;
         }
     }
     cfg.user_data = w;
