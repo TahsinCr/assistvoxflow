@@ -39,6 +39,8 @@ with STT("data/models/balbal-v2-manas-q8_0.gguf", language="tr") as stt:
 
 The standalone stream consumes mono 16 kHz PCM. A push returns a partial transcript when an inference step runs. `flush()` returns the final result and resets the utterance. Keep the STT model open until you close the SDK stream. Balbal accepts `tr` and `en` and reports `und` when automatic text-based language inference is inconclusive.
 
+Balbal offers opt-in bounded CTC prefix search on uncertain Turkish final results through `turkish_prefix_search` in C and Python and `turkishPrefixSearch` in Node.js. The default decoder and the partial transcript path retain their existing settings.
+
 ## Synthesis and audio
 
 `TTS` offers batch synthesis, chunk callbacks in C/C++/Node, and a Python chunk iterator. Voice, language, speed, inference steps, and chunk limits can be changed on a loaded model. Keep callback work brief to avoid delaying the next chunk.
@@ -46,6 +48,8 @@ The standalone stream consumes mono 16 kHz PCM. A push returns a partial transcr
 Audio buffers contain interleaved float32 PCM with their sample rate and channel count. Low-level C and C++ resampler and audio processor APIs use frame counts, while Python and Node accept interleaved sample arrays. Flush a resampler after its final input block to emit buffered samples. WebRTC audio processing accepts 10 ms blocks.
 
 `VoiceSession` combines optional STT, TTS, VAD, denoising, audio processing, and device I/O. Configure barge-in independently of language and backend selection. Use the asynchronous iterator for turn-based applications, or register callbacks for partial transcripts, speech state, VAD probability, completed utterances, and errors. Session iterators retain up to 64 completed utterances and drop the oldest when full. Use the utterance callback to consume each event directly. Node session synthesis is synchronous and can be run in a worker.
+
+Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select `AUTO` or a concrete streaming mode to receive partial transcripts. Select a denoise mode to load and apply a denoiser. Stop the session from outside its callbacks to finalize active speech and drain queued STT work. In Node.js, use `await session.stop()` to receive queued final utterances before closing or restarting the session.
 
 ## Models and versions
 

@@ -67,6 +67,7 @@ typedef struct avf_balbal_options_t {
     float blank_bias;            /* CTC blank logit bias (0.0f => default) */
     bool itn;                    /* Turkish inverse text normalization (default true) */
     bool low_memory_idle;        /* release mmap PKM pages (madvise DONTNEED) after transcribe (default false) */
+    bool turkish_prefix_search;  /* opt-in bounded CTC search for uncertain Turkish final results */
 } avf_balbal_options_t;
 
 typedef struct avf_stt_config_t {
@@ -131,7 +132,7 @@ typedef struct avf_stt_stream_config_t {
     uint32_t struct_size;
     avf_stt_stream_mode_t mode;       /* default AVF_STT_STREAM_AUTO */
     int32_t step_ms;                  /* inference interval in ms (0 => auto: 400 GPU / 600 CPU) */
-    int32_t max_window_ms;            /* max rolling audio buffer in ms (default 15000) */
+    int32_t max_window_ms;            /* max PCM per decoded window in ms (default 15000) */
     int32_t align_att_tail_frames;    /* AlignAtt tail margin in 10ms frames (default 20 = 200ms) */
     bool adaptive_final_refinement;  /* Balbal only. Opt in to skip the last pass on stable, high-margin text. */
     avf_stt_stream_callback_t on_transcript;
@@ -459,8 +460,8 @@ typedef struct avf_session_config_t {
     bool enable_audio_proc;
     bool enable_audio_io;
     bool enable_barge_in;
-    avf_stt_stream_mode_t stt_stream_mode; /* NONE default unless on_partial_transcript set */
-    avf_denoise_mode_t denoise_mode;       /* OFF default unless denoiser.model_path set */
+    avf_stt_stream_mode_t stt_stream_mode; /* NONE by default, including with callbacks */
+    avf_denoise_mode_t denoise_mode;       /* OFF by default, including with a model path */
 
     /* Turn-taking & utterance segmentation (auto defaults). */
     int32_t end_silence_ms;     /* default 450 ms */
@@ -488,6 +489,7 @@ AVF_API avf_status_t avf_session_create(const avf_session_config_t * config,
 AVF_API void avf_session_free(avf_session_t * session);
 
 AVF_API avf_status_t avf_session_start(avf_session_t * session);
+/* Finalizes active speech and waits for queued work. Call from outside session callbacks. */
 AVF_API avf_status_t avf_session_stop(avf_session_t * session);
 AVF_API bool avf_session_is_running(const avf_session_t * session);
 
@@ -519,6 +521,7 @@ typedef struct avf_balbal_config_t {
     float blank_bias;            /* default 0.0f */
     bool itn;                    /* default true */
     bool low_memory_idle;        /* default false */
+    bool turkish_prefix_search;  /* default false */
 } avf_balbal_config_t;
 
 AVF_API avf_balbal_config_t avf_balbal_config_default(void);

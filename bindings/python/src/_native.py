@@ -172,6 +172,7 @@ class AvfBalbalOptions(Structure):
         ("blank_bias", c_float),
         ("itn", c_bool),
         ("low_memory_idle", c_bool),
+        ("turkish_prefix_search", c_bool),
     ]
 
 
@@ -229,6 +230,7 @@ class AvfBalbalConfig(Structure):
         ("blank_bias", c_float),
         ("itn", c_bool),
         ("low_memory_idle", c_bool),
+        ("turkish_prefix_search", c_bool),
     ]
 
 

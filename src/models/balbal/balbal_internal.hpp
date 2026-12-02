@@ -69,6 +69,7 @@ struct avf_balbal {
     float blank_bias = 0.0f;
     bool itn = true;
     bool low_memory_idle = false;
+    bool turkish_prefix_search = false;
     size_t pkm_mmap_off = 0;
     size_t pkm_mmap_len = 0;
     int32_t threads = 4;

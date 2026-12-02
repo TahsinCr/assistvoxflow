@@ -1,3 +1,5 @@
+import captureWorkletUrl from './captureWorklet.js?url&no-inline';
+
 /** 16 kHz WAV encoder/decoder, selectable browser mic stream, and live streaming PCM player. */
 
 /** Convert Int16 PCM bytes received over WebSocket into Float32 PCM in [-1, 1]. */
@@ -60,38 +62,58 @@ function encodeWavChunks(chunks: readonly Float32Array[], sampleRate: number): B
 }
 
 export class BrowserCaptureResampler {
+  private static readonly taps = 64;
+  private static readonly phases = 128;
+  private static readonly target = 16000;
   private elapsed = 0;
-  private sum = 0;
-  private previous: number | undefined;
+  private cursor = 0;
+  private initialized = false;
+  private readonly history: Float32Array;
+  private readonly kernel: Float32Array;
 
-  constructor(private readonly inputRate: number) {}
+  constructor(private readonly inputRate: number) {
+    if (!Number.isSafeInteger(inputRate) || inputRate <= 0) throw new RangeError('Invalid capture sample rate');
+    const { taps, phases, target } = BrowserCaptureResampler;
+    this.history = new Float32Array(inputRate === target ? 0 : taps);
+    this.kernel = new Float32Array(inputRate === target ? 0 : taps * phases);
+    if (inputRate === target) return;
+    const cutoff = 0.45 * Math.min(1, target / inputRate);
+    for (let phase = 0; phase < phases; phase++) {
+      let sum = 0;
+      for (let k = 0; k < taps; k++) {
+        const x = k - (taps / 2 - 1) - phase / phases;
+        const angle = 2 * Math.PI * cutoff * x;
+        const taper = 0.42 - 0.5 * Math.cos(2 * Math.PI * k / (taps - 1))
+          + 0.08 * Math.cos(4 * Math.PI * k / (taps - 1));
+        const weight = 2 * cutoff * (angle === 0 ? 1 : Math.sin(angle) / angle) * taper;
+        this.kernel[phase * taps + k] = weight;
+        sum += weight;
+      }
+      for (let k = 0; k < taps; k++) this.kernel[phase * taps + k] /= sum;
+    }
+  }
 
   process(input: Float32Array): Float32Array {
-    const target = 16000;
-    if (this.inputRate === target) return input;
+    const { taps, phases, target } = BrowserCaptureResampler;
+    if (this.inputRate === target || input.length === 0) return input;
+    if (!this.initialized) {
+      this.history.fill(input[0]);
+      this.initialized = true;
+    }
     const out = new Float32Array(Math.floor((this.elapsed + input.length * target) / this.inputRate));
     let written = 0;
-    for (let i = 0; i < input.length; i++) {
-      const sample = input[i];
-      if (this.inputRate > target) {
-        // Integrate each input sample over output intervals, retaining fractions across blocks.
-        const needed = this.inputRate - this.elapsed;
-        if (needed <= target) {
-          out[written++] = (this.sum + sample * needed) / this.inputRate;
-          this.elapsed = target - needed;
-          this.sum = sample * this.elapsed;
-        } else {
-          this.elapsed += target;
-          this.sum += sample * target;
+    for (const sample of input) {
+      this.cursor = (this.cursor + 1) & (taps - 1);
+      this.history[this.cursor] = sample;
+      this.elapsed += target;
+      while (this.elapsed >= this.inputRate) {
+        this.elapsed -= this.inputRate;
+        const offset = Math.floor(this.elapsed * phases / target) * taps;
+        let sum = 0;
+        for (let k = 0; k < taps; k++) {
+          sum += this.history[(this.cursor - k) & (taps - 1)] * this.kernel[offset + k];
         }
-      } else {
-        // Linear interpolation with one input sample of lookahead.
-        const previous = this.previous ?? sample;
-        for (let offset = this.inputRate - this.elapsed; offset <= target; offset += this.inputRate) {
-          out[written++] = previous + (sample - previous) * (offset / target);
-        }
-        this.elapsed = (this.elapsed + target) % this.inputRate;
-        this.previous = sample;
+        out[written++] = sum;
       }
     }
     return out;
@@ -109,7 +131,7 @@ export async function listBrowserMicrophones(): Promise<Array<{ deviceId: string
 export class BrowserMicStream {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
-  private proc: ScriptProcessorNode | null = null;
+  private proc: AudioWorkletNode | ScriptProcessorNode | null = null;
   private chunks: Float32Array[] = [];
   public analyser: AnalyserNode | null = null;
 
@@ -133,27 +155,70 @@ export class BrowserMicStream {
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.72;
-    this.proc = this.ctx.createScriptProcessor(1024, 1, 1);
-    const resampler = new BrowserCaptureResampler(this.ctx.sampleRate);
-    this.proc.onaudioprocess = (ev) => {
-      const mono = ev.inputBuffer.getChannelData(0);
+    const ctx = this.ctx;
+    const analyser = this.analyser;
+    const resampler = new BrowserCaptureResampler(ctx.sampleRate);
+    const capture = (mono: Float32Array, reused: boolean) => {
       const pcm16k = resampler.process(mono);
       if (pcm16k.length === 0) return;
       if (this.collectRecording) {
-        this.chunks.push(pcm16k === mono || onChunk16k ? new Float32Array(pcm16k) : pcm16k);
+        this.chunks.push((reused && pcm16k === mono) || onChunk16k ? new Float32Array(pcm16k) : pcm16k);
       }
       if (onChunk16k) {
         let sum = 0;
-        for (let i = 0; i < pcm16k.length; i++) sum += pcm16k[i] * pcm16k[i];
-        onChunk16k(pcm16k, Math.sqrt(sum / Math.max(1, pcm16k.length)));
+        for (const sample of pcm16k) sum += sample * sample;
+        onChunk16k(pcm16k, Math.sqrt(sum / pcm16k.length));
       }
     };
-    src.connect(this.analyser);
-    this.analyser.connect(this.proc);
-    this.proc.connect(this.ctx.destination);
+    try {
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        await ctx.audioWorklet.addModule(captureWorkletUrl);
+        if (this.ctx !== ctx) return;
+        const proc = new AudioWorkletNode(ctx, 'assistvoxflow-capture', {
+          channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+        });
+        proc.port.onmessage = (event: MessageEvent<Float32Array | null>) => {
+          if (this.ctx === ctx && event.data !== null) capture(event.data, false);
+        };
+        this.proc = proc;
+      } else {
+        const proc = ctx.createScriptProcessor(1024, 1, 1);
+        proc.onaudioprocess = (event) => {
+          if (this.ctx === ctx) capture(event.inputBuffer.getChannelData(0), true);
+        };
+        this.proc = proc;
+      }
+      src.connect(analyser);
+      analyser.connect(this.proc);
+      this.proc.connect(ctx.destination);
+      await ctx.resume();
+    } catch (error) {
+      if (this.ctx === ctx) this.stop();
+      throw error;
+    }
+  }
+
+  async finish(): Promise<Float32Array> {
+    const proc = this.proc;
+    if (proc && 'port' in proc) {
+      const port = proc.port;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timeout);
+          port.removeEventListener('message', onMessage);
+          resolve();
+        };
+        const onMessage = (event: MessageEvent) => { if (event.data === null) done(); };
+        const timeout = setTimeout(done, 250);
+        port.addEventListener('message', onMessage);
+        port.postMessage('finish');
+      });
+    }
+    return this.proc === proc ? this.stop() : new Float32Array(0);
   }
 
   stop(): Float32Array {
+    if (this.proc && "port" in this.proc) this.proc.port.close();
     this.proc?.disconnect();
     this.analyser?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());

@@ -23,6 +23,7 @@ export class VoiceSession extends NativeHandle {
     this._asyncItems = [];
     this._asyncWaiters = [];
     this._stopped = false;
+    this._stopPromise = null;
   }
 
   _enqueueUtterance(utt) {
@@ -35,9 +36,9 @@ export class VoiceSession extends NativeHandle {
     }
   }
 
-  _finishIterators() {
+  _finishIterators(discard) {
     this._stopped = true;
-    this._asyncItems.length = 0;
+    if (discard) this._asyncItems.length = 0;
     while (this._asyncWaiters.length > 0) {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: undefined, done: true });
@@ -95,14 +96,15 @@ export class VoiceSession extends NativeHandle {
       resolveIfSet('stt', sttModel),
       resolveIfSet('tts', ttsModel),
       resolveIfSet('vad', vadModel),
-      resolveIfSet('denoiser', denoiserModel),
+      resolveIfSet('denoiser', denoiseMode === 'off' ? null : denoiserModel),
     ]);
 
     const effHpf = highPassFilter === null || highPassFilter === undefined ? (aec3 || agc2) : Boolean(highPassFilter);
 
     let sessionRef = null;
     const wrappedOnUtterance = (utt) => {
-      if (sessionRef) sessionRef._enqueueUtterance(utt);
+      if (!sessionRef || sessionRef.closed) return;
+      sessionRef._enqueueUtterance(utt);
       if (onUtterance) onUtterance(utt);
     };
 
@@ -149,9 +151,20 @@ export class VoiceSession extends NativeHandle {
     return sessionRef;
   }
 
-  start() { native.sessionStart(this._h); this._stopped = false; }
-  stop() { if (!this.closed) native.sessionStop(this._h); this._finishIterators(); }
-  close() { super.close(); this._finishIterators(); }
+  start() {
+    if (this._stopPromise) throw new Error('Wait for session stop to complete before restarting');
+    native.sessionStart(this._h);
+    if (this._stopped) this._asyncItems.length = 0;
+    this._stopped = false;
+  }
+  async stop() {
+    if (this.closed || this._stopped) return Promise.resolve();
+    this._stopPromise ??= Promise.resolve(native.sessionStop(this._h))
+      .then(() => this._finishIterators(false))
+      .finally(() => { this._stopPromise = null; });
+    return this._stopPromise;
+  }
+  close() { super.close(); this._finishIterators(true); }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
   interrupt() { native.sessionInterrupt(this._h); }

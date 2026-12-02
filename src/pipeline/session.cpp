@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "audio/audio_internal.hpp"
 #include "core/error.hpp"
+#include "models/denoiser_internal.hpp"
 #include "pipeline/stt_work_queue.hpp"
 
 #include <algorithm>
@@ -15,6 +16,24 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+struct SessionCall {
+    static thread_local const SessionCall * current;
+    const avf_session_t * session;
+    const SessionCall * previous;
+    explicit SessionCall(const avf_session_t * owner) : session(owner), previous(current) { current = this; }
+    ~SessionCall() { current = previous; }
+
+    static bool contains(const avf_session_t * session) {
+        for (auto * call = current; call; call = call->previous) {
+            if (call->session == session) return true;
+        }
+        return false;
+    }
+};
+thread_local const SessionCall * SessionCall::current = nullptr;
+} // namespace
 
 struct avf_session {
     avf_session_config_t cfg{};
@@ -34,8 +53,10 @@ struct avf_session {
     std::vector<float> aec_ref_scratch;
 
     std::atomic<bool> running{false};
+    std::atomic<bool> stopping{false};
     std::atomic<bool> tts_speaking{false};
     std::thread worker;
+    std::mutex lifecycle_mutex;
     std::mutex proc_mutex;
     std::mutex tts_mutex;
 
@@ -178,7 +199,7 @@ struct avf_session {
             const avf_status_t st = avf_stt_transcribe_pcm(
                 stt, utt_pcm.data(), utt_pcm.size(), &res);
             if (st == AVF_OK) {
-                if (replay) {
+                if (replay && stt_stream) {
                     const char * text = res.text ? res.text : "";
                     if (cfg.on_partial_transcript) cfg.on_partial_transcript(text, "", true, cfg.user_data);
                     else if (cfg.stt_stream.on_transcript) {
@@ -226,6 +247,7 @@ struct avf_session {
     }
 
     void stt_worker_loop() {
+        const SessionCall call(this);
         using Kind = assistvoxflow::pipeline::SttWorkQueue::Kind;
         for (;;) {
             assistvoxflow::pipeline::SttWorkQueue::Work work{};
@@ -248,8 +270,95 @@ struct avf_session {
         }
     }
 
+    void push_capture(const float * samples_16k_f32, size_t n_samples) {
+        constexpr size_t frame_size = kFrame10ms;
+        if (capture_tail_size > 0) {
+            const size_t take = std::min(n_samples, frame_size - capture_tail_size);
+            std::copy_n(samples_16k_f32, take, capture_tail.data() + capture_tail_size);
+            capture_tail_size += take;
+            samples_16k_f32 += take;
+            n_samples -= take;
+            if (capture_tail_size < frame_size) return;
+            capture_tail_size = 0;
+            process_10ms_frame(capture_tail.data());
+        }
+        while (n_samples >= frame_size) {
+            process_10ms_frame(samples_16k_f32);
+            samples_16k_f32 += frame_size;
+            n_samples -= frame_size;
+        }
+        std::copy_n(samples_16k_f32, n_samples, capture_tail.data());
+        capture_tail_size = n_samples;
+    }
+
+    void finish_capture() {
+        if (capture_tail_size != 0) {
+            std::fill(capture_tail.begin() + capture_tail_size, capture_tail.end(), 0.0f);
+            capture_tail_size = 0;
+            process_10ms_frame(capture_tail.data());
+        }
+        if (in_speech) {
+#ifdef AVF_HAS_GTCRN
+            if (stt && denoiser && (cfg.denoise_mode == AVF_DENOISE_STT_ONLY || cfg.denoise_mode == AVF_DENOISE_FULL)) {
+                assistvoxflow::audio::DenoiserTail tail;
+                size_t count = 0;
+                report_error(assistvoxflow::audio::finish_denoiser_pcm(*denoiser, tail, count));
+                if (post_agc_proc) {
+                    post_agc_in_fifo.push(tail.data(), count);
+                    pump_post_agc(true);
+                } else {
+                    stt_fifo.push(tail.data(), count);
+                }
+            }
+#endif
+            if (stt_fifo.size() != 0) {
+                utterance_buf.insert(utterance_buf.end(), stt_fifo.data(), stt_fifo.data() + stt_fifo.size());
+                enqueue_stt_pcm(stt_fifo.data(), stt_fifo.size());
+            }
+            in_speech = false;
+            if (cfg.on_speech_state) cfg.on_speech_state(false, cfg.user_data);
+            enqueue_stt_final(std::move(utterance_buf));
+        }
+        utterance_buf.clear();
+        pending_speech_buf.clear();
+        pre_roll_ring.clear();
+        vad_fifo = {};
+        stt_fifo = {};
+        post_agc_in_fifo = {};
+        aec_ref_fifo = {};
+        silence_ms = speech_ms = pending_speech_ms = pending_silence_frames = silent_frames = barge_in_speech_ms = 0;
+        noise_rms_ema = noise_prob_ema = 0;
+        noise_floor_init = false;
+        last_vad_prob.store(0, std::memory_order_relaxed);
+        if (vad) avf_vad_reset(vad);
+        if (denoiser) avf_denoiser_reset(denoiser);
+        if (audio_proc) avf_audio_proc_reset(audio_proc);
+        if (post_agc_proc) avf_audio_proc_reset(post_agc_proc);
+        if (aec_ref_resampler) avf_resampler_reset(aec_ref_resampler);
+    }
+
     void report_error(avf_status_t status) const {
         if (status != AVF_OK && cfg.on_error) cfg.on_error(status, avf_last_error(), cfg.user_data);
+    }
+
+    void pump_post_agc(bool finish = false) {
+        while (post_agc_in_fifo.size() >= kFrame10ms || (finish && post_agc_in_fifo.size() != 0)) {
+            const size_t count = std::min(kFrame10ms, post_agc_in_fifo.size());
+            std::array<float, kFrame10ms> input;
+            std::array<float, kFrame10ms> output{};
+            const float * frame = post_agc_in_fifo.data();
+            if (count < kFrame10ms) {
+                std::copy_n(frame, count, input.data());
+                std::fill(input.begin() + count, input.end(), 0.0f);
+                frame = input.data();
+            }
+            if (avf_audio_proc_process_capture(post_agc_proc, frame, kFrame10ms, output.data()) == AVF_OK) {
+                frame = output.data();
+            }
+            if (!finish) vad_fifo.push(frame, count);
+            stt_fifo.push(frame, count);
+            post_agc_in_fifo.consume(count);
+        }
     }
 
     void analyze_render_pcm(const float * samples, size_t n_frames, int32_t sample_rate) {
@@ -319,17 +428,7 @@ struct avf_session {
             if (denoised_n > 0) {
                 post_agc_in_fifo.push(denoised_pcm, denoised_n);
             }
-            while (post_agc_in_fifo.size() >= kFrame10ms) {
-                std::array<float, kFrame10ms> agc_frame{};
-                const float * src_f = post_agc_in_fifo.data();
-                const float * out_f = src_f;
-                if (avf_audio_proc_process_capture(post_agc_proc, src_f, kFrame10ms, agc_frame.data()) == AVF_OK) {
-                    out_f = agc_frame.data();
-                }
-                vad_fifo.push(out_f, kFrame10ms);
-                stt_fifo.push(out_f, kFrame10ms);
-                post_agc_in_fifo.consume(kFrame10ms);
-            }
+            pump_post_agc();
         } else {
             if (use_denoise_for_vad) {
                 vad_fifo.push(denoised_pcm, denoised_n);
@@ -667,10 +766,7 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         st = avf_stt_create(&s->cfg.stt, &s->stt);
         if (st != AVF_OK) { avf_session_free(s); return st; }
 
-        const avf_stt_stream_mode_t smode =
-            (s->cfg.stt_stream_mode != AVF_STT_STREAM_NONE)
-                ? s->cfg.stt_stream_mode
-                : (s->cfg.on_partial_transcript ? AVF_STT_STREAM_AUTO : AVF_STT_STREAM_NONE);
+        const avf_stt_stream_mode_t smode = s->cfg.stt_stream_mode;
         if (smode != AVF_STT_STREAM_NONE) {
             avf_stt_stream_config_t sc = s->cfg.stt_stream;
             sc.mode = smode;
@@ -710,12 +806,10 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         st = avf_vad_create(&s->cfg.vad, &s->vad);
         if (st != AVF_OK) { avf_session_free(s); return st; }
     }
-    if (s->cfg.enable_denoiser && s->cfg.denoiser.model_path && s->cfg.denoiser.model_path[0]) {
+    if (s->cfg.enable_denoiser && s->cfg.denoise_mode != AVF_DENOISE_OFF &&
+        s->cfg.denoiser.model_path && s->cfg.denoiser.model_path[0]) {
         st = avf_denoiser_create(&s->cfg.denoiser, &s->denoiser);
         if (st != AVF_OK) { avf_session_free(s); return st; }
-        if (s->cfg.denoise_mode == AVF_DENOISE_OFF) {
-            s->cfg.denoise_mode = AVF_DENOISE_FULL;
-        }
     }
     if (s->cfg.enable_audio_proc) {
         const bool split_agc = s->cfg.audio_proc.enable_agc2 && s->denoiser != nullptr &&
@@ -763,6 +857,10 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
 
 void avf_session_free(avf_session_t * session) {
     if (!session) return;
+    if (SessionCall::contains(session)) {
+        assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot free a session from its callback");
+        return;
+    }
     avf_session_stop(session);
     if (session->aec_ref_resampler) avf_resampler_free(session->aec_ref_resampler);
     if (session->tts_resampler) avf_resampler_free(session->tts_resampler);
@@ -779,6 +877,8 @@ void avf_session_free(avf_session_t * session) {
 
 avf_status_t avf_session_start(avf_session_t * session) {
     if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
+    if (SessionCall::contains(session)) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot start a session from its callback");
+    std::lock_guard<std::mutex> lifecycle_lock(session->lifecycle_mutex);
     if (session->running.load(std::memory_order_acquire)) return AVF_OK;
 
     if (session->audio_stream) {
@@ -798,6 +898,7 @@ avf_status_t avf_session_start(avf_session_t * session) {
     }
     if (session->audio_stream) {
         session->worker = std::thread([session]() {
+            const SessionCall call(session);
             std::vector<float> chunk(1600);
             const int32_t pb_sr = session->cfg.audio_stream.playback_sample_rate > 0
                 ? session->cfg.audio_stream.playback_sample_rate
@@ -829,8 +930,32 @@ avf_status_t avf_session_start(avf_session_t * session) {
 
 avf_status_t avf_session_stop(avf_session_t * session) {
     if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
+    if (SessionCall::contains(session)) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot stop a session from its callback");
+    std::lock_guard<std::mutex> lifecycle_lock(session->lifecycle_mutex);
     if (!session->running.exchange(false, std::memory_order_acq_rel)) return AVF_OK;
+    session->stopping.store(true, std::memory_order_release);
     if (session->worker.joinable()) session->worker.join();
+    if (session->tts) {
+        avf_session_interrupt(session);
+        std::lock_guard<std::mutex> tts_lock(session->tts_mutex);
+    }
+    const auto status = session->audio_stream ? avf_audio_stream_stop(session->audio_stream) : AVF_OK;
+    const std::string stop_error = status == AVF_OK ? "" : avf_last_error();
+    {
+        const SessionCall call(session);
+        std::lock_guard<std::mutex> proc_lock(session->proc_mutex);
+        if (session->audio_stream && status == AVF_OK) {
+            std::array<float, 1600> chunk{};
+            while (avf_audio_stream_capture_available(session->audio_stream) != 0) {
+                size_t frames = 0;
+                if (avf_audio_stream_read_capture(session->audio_stream, chunk.data(), chunk.size(), &frames) != AVF_OK ||
+                    frames == 0) break;
+                session->push_capture(chunk.data(), frames);
+            }
+            avf_audio_stream_clear_playback(session->audio_stream);
+        }
+        session->finish_capture();
+    }
     {
         std::lock_guard<std::mutex> lk(session->stt_mu);
         session->stt_worker_stop = true;
@@ -838,8 +963,9 @@ avf_status_t avf_session_stop(avf_session_t * session) {
     }
     session->stt_cv.notify_all();
     if (session->stt_worker.joinable()) session->stt_worker.join();
-    if (session->audio_stream) avf_audio_stream_stop(session->audio_stream);
-    return AVF_OK;
+    if (session->stt_stream) avf_stt_stream_reset(session->stt_stream);
+    session->stopping.store(false, std::memory_order_release);
+    return status == AVF_OK ? AVF_OK : assistvoxflow::core::fail(status, stop_error.c_str());
 }
 
 bool avf_session_is_running(const avf_session_t * session) {
@@ -851,6 +977,10 @@ avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) 
     if (!session->tts) return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "TTS not configured in session");
 
     std::lock_guard<std::mutex> lk(session->tts_mutex);
+    if (session->stopping.load(std::memory_order_acquire)) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session is stopping");
+    }
+    const SessionCall call(session);
     avf_resampler_reset(session->tts_resampler);
     session->tts_speaking.store(true, std::memory_order_release);
     const avf_status_t st = avf_tts_synthesize_stream(
@@ -876,24 +1006,11 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
         return AVF_OK;
     }
     std::lock_guard<std::mutex> lk(session->proc_mutex);
-    constexpr size_t frame_size = avf_session::kFrame10ms;
-    if (session->capture_tail_size > 0) {
-        const size_t take = std::min(n_samples, frame_size - session->capture_tail_size);
-        std::copy_n(samples_16k_f32, take, session->capture_tail.data() + session->capture_tail_size);
-        session->capture_tail_size += take;
-        samples_16k_f32 += take;
-        n_samples -= take;
-        if (session->capture_tail_size < frame_size) return AVF_OK;
-        session->capture_tail_size = 0;
-        session->process_10ms_frame(session->capture_tail.data());
+    if (session->stopping.load(std::memory_order_acquire)) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session is stopping");
     }
-    while (n_samples >= frame_size) {
-        session->process_10ms_frame(samples_16k_f32);
-        samples_16k_f32 += frame_size;
-        n_samples -= frame_size;
-    }
-    std::copy_n(samples_16k_f32, n_samples, session->capture_tail.data());
-    session->capture_tail_size = n_samples;
+    const SessionCall call(session);
+    session->push_capture(samples_16k_f32, n_samples);
     return AVF_OK;
 }
 
