@@ -95,7 +95,7 @@ cmake --build --preset release-cpu --parallel
 npm pack
 ```
 
-From your application directory, install the tarball with `npm install /path/to/assistvoxflow-1.0.0-beta.tgz`. Set `ASSISTVOXFLOW_NODE_ADDON` to the absolute path of `build-cpu/bindings/node/assistvoxflow_node.node`.
+From your application directory, install the tarball with `npm install /path/to/assistvoxflow-1.1.0-beta.tgz`. Set `ASSISTVOXFLOW_NODE_ADDON` to the absolute path of `build-cpu/bindings/node/assistvoxflow_node.node`.
 
 ```ts
 import { STT } from 'assistvoxflow/stt';
@@ -132,15 +132,15 @@ AssistVoxFlow is [GPL-3.0-only](https://github.com/TahsinCr/assistvoxflow/blob/m
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta
+[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.1.0-beta
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
 [pypi-shield]: https://img.shields.io/pypi/v/assistvoxflow?style=for-the-badge&label=PyPI%20release&logo=pypi&logoColor=white&color=3775A9
-[pypi-url]: https://pypi.org/project/assistvoxflow/1.0.0b0/
+[pypi-url]: https://pypi.org/project/assistvoxflow/1.1.0b0/
 [npm-shield]: https://img.shields.io/npm/v/assistvoxflow/beta?style=for-the-badge&label=npm%20release&logo=npm&logoColor=white&color=CB3837
-[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.0.0-beta
+[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.1.0-beta
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge

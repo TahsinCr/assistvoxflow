@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assistvoxflow"
-version = "1.0.0b0"
+version = "1.1.0b0"
 description = "Typed Python SDK for the AssistVoxFlow local speech and audio runtime"
 readme = "README.md"
 requires-python = ">=3.10"
