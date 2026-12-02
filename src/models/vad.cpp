@@ -2,6 +2,8 @@
 #include "core/error.hpp"
 
 #include <whisper.h>
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -21,6 +23,9 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
     *out_vad = nullptr;
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
+    }
+    if (!std::isfinite(config->threshold) || config->threshold < 0.0f || config->threshold > 1.0f) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "VAD threshold must be finite and in [0.0, 1.0]");
     }
     if (!std::filesystem::exists(config->model_path)) {
         return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND,
@@ -63,8 +68,8 @@ void avf_vad_reset(avf_vad_t * vad) {
 }
 
 void avf_vad_set_threshold(avf_vad_t * vad, float threshold) {
-    if (vad) {
-        vad->threshold = threshold;
+    if (vad && std::isfinite(threshold)) {
+        vad->threshold = std::clamp(threshold, 0.0f, 1.0f);
     }
 }
 
