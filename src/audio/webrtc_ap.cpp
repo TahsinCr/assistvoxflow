@@ -4,30 +4,7 @@
 #include <cstring>
 #include <vector>
 
-#if defined(AVF_HAS_AEC3) || defined(AVF_HAS_AGC2)
-
-#include "api/audio/audio_processing.h"
-#include "api/scoped_refptr.h"
-
-struct avf_audio_proc {
-    webrtc::scoped_refptr<webrtc::AudioProcessing> apm;
-    webrtc::StreamConfig stream_cfg;
-    int32_t sample_rate = 16000;
-    int32_t channels = 1;
-    size_t frame_samples_per_ch = 160;
-    std::vector<float> deinterleaved_in;
-    std::vector<float> deinterleaved_out;
-    std::vector<const float *> in_ptrs;
-    std::vector<float *> out_ptrs;
-};
-
-static bool avf_is_supported_webrtc_rate(int32_t sr) {
-    return sr == 8000 || sr == 16000 || sr == 32000 || sr == 48000;
-}
-
-extern "C" {
-
-avf_audio_proc_config_t avf_audio_proc_config_default(void) {
+extern "C" avf_audio_proc_config_t avf_audio_proc_config_default(void) {
     avf_audio_proc_config_t cfg{};
     cfg.struct_size = sizeof(avf_audio_proc_config_t);
     cfg.sample_rate = 16000;
@@ -50,6 +27,29 @@ avf_audio_proc_config_t avf_audio_proc_config_default(void) {
     cfg.agc2_initial_gain_db = 8.0f;
     return cfg;
 }
+
+#if defined(AVF_HAS_AEC3) || defined(AVF_HAS_AGC2)
+
+#include "api/audio/audio_processing.h"
+#include "api/scoped_refptr.h"
+
+struct avf_audio_proc {
+    webrtc::scoped_refptr<webrtc::AudioProcessing> apm;
+    webrtc::StreamConfig stream_cfg;
+    int32_t sample_rate = 16000;
+    int32_t channels = 1;
+    size_t frame_samples_per_ch = 160;
+    std::vector<float> deinterleaved_in;
+    std::vector<float> deinterleaved_out;
+    std::vector<const float *> in_ptrs;
+    std::vector<float *> out_ptrs;
+};
+
+static bool avf_is_supported_webrtc_rate(int32_t sr) {
+    return sr == 8000 || sr == 16000 || sr == 32000 || sr == 48000;
+}
+
+extern "C" {
 
 avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
                                    avf_audio_proc_t ** out_proc) {
@@ -228,11 +228,6 @@ avf_status_t avf_audio_proc_process_capture(avf_audio_proc_t * proc,
 
 extern "C" {
 
-avf_audio_proc_config_t avf_audio_proc_config_default(void) {
-    avf_audio_proc_config_t cfg{};
-    cfg.struct_size = sizeof(avf_audio_proc_config_t);
-    return cfg;
-}
 avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t *, avf_audio_proc_t **) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "WebRTC AEC3/AGC2 disabled at compile time");
 }

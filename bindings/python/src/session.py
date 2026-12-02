@@ -250,10 +250,17 @@ class VoiceSession(NativeHandle):
         self._error_cb = callback
 
     def start(self) -> None:
-        if self._stopped:
+        previous_queue = self._utterances if self._stopped else None
+        if previous_queue is not None:
             self._utterances = queue.Queue(maxsize=64)
             self._stopped = False
-        check(self._lib.avf_session_start(self._handle))
+        try:
+            check(self._lib.avf_session_start(self._handle))
+        except Exception:
+            if previous_queue is not None:
+                self._utterances = previous_queue
+                self._stopped = True
+            raise
 
     def stop(self) -> None:
         if not self.closed:

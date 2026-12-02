@@ -13,6 +13,24 @@
 #include <mutex>
 #include <vector>
 
+extern "C" avf_audio_stream_config_t avf_audio_stream_config_default(void) {
+    avf_audio_stream_config_t cfg{};
+    cfg.struct_size = sizeof(avf_audio_stream_config_t);
+    cfg.mode = AVF_AUDIO_DUPLEX;
+    cfg.capture_device_index = -1;
+    cfg.playback_device_index = -1;
+    cfg.capture_sample_rate = 16000;
+    cfg.capture_channels = 1;
+    cfg.playback_sample_rate = 48000;
+    cfg.playback_channels = 1;
+    cfg.period_size_ms = 10;
+    cfg.ring_buffer_ms = 500;
+    cfg.resample_quality = AVF_RESAMPLE_SINC;
+    cfg.on_capture = nullptr;
+    cfg.user_data = nullptr;
+    return cfg;
+}
+
 #ifdef AVF_HAS_AUDIO_IO
 
 #define MA_NO_ENGINE
@@ -559,24 +577,6 @@ avf_status_t avf_audio_save_wav(const char * path,
     return AVF_OK;
 }
 
-avf_audio_stream_config_t avf_audio_stream_config_default(void) {
-    avf_audio_stream_config_t cfg{};
-    cfg.struct_size = sizeof(avf_audio_stream_config_t);
-    cfg.mode = AVF_AUDIO_DUPLEX;
-    cfg.capture_device_index = -1;
-    cfg.playback_device_index = -1;
-    cfg.capture_sample_rate = 16000;
-    cfg.capture_channels = 1;
-    cfg.playback_sample_rate = 48000;
-    cfg.playback_channels = 1;
-    cfg.period_size_ms = 10;
-    cfg.ring_buffer_ms = 500;
-    cfg.resample_quality = AVF_RESAMPLE_SINC;
-    cfg.on_capture = nullptr;
-    cfg.user_data = nullptr;
-    return cfg;
-}
-
 avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                                      avf_audio_stream_t ** out_stream) {
     if (!config || !out_stream || config->struct_size < sizeof(avf_audio_stream_config_t)) {
@@ -980,11 +980,6 @@ avf_status_t avf_audio_save_wav(const char *, const avf_audio_buffer_t *) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "Audio I/O disabled at compile time");
 }
 
-avf_audio_stream_config_t avf_audio_stream_config_default(void) {
-    avf_audio_stream_config_t cfg{};
-    cfg.struct_size = sizeof(avf_audio_stream_config_t);
-    return cfg;
-}
 avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t *, avf_audio_stream_t **) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "Audio I/O disabled at compile time");
 }

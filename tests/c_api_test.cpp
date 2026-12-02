@@ -18,14 +18,21 @@ int main() {
     avf_capabilities_t caps{};
     caps.struct_size = sizeof(caps);
     assert(avf_get_capabilities(&caps) == AVF_OK);
-    assert(caps.stt_enabled);
-    assert(caps.tts_enabled);
-    assert(caps.vad_enabled);
-    assert(caps.gtcrn_enabled);
-    assert(caps.aec3_enabled);
-    assert(caps.agc2_enabled);
-    assert(caps.audio_io_enabled);
+    assert(caps.stt_enabled == AVF_TEST_STT);
+    assert(caps.tts_enabled == AVF_TEST_TTS);
+    assert(caps.vad_enabled == AVF_TEST_VAD);
+    assert(caps.gtcrn_enabled == AVF_TEST_GTCRN);
+    assert(caps.aec3_enabled == AVF_TEST_AEC3);
+    assert(caps.agc2_enabled == AVF_TEST_AGC2);
+    assert(caps.audio_io_enabled == AVF_TEST_AUDIO_IO);
     assert(caps.device_count >= 1);
+
+    const auto audio = avf_audio_stream_config_default();
+    assert(audio.mode == AVF_AUDIO_DUPLEX);
+    assert(audio.capture_sample_rate == 16000 && audio.capture_channels == 1);
+    const auto dsp = avf_audio_proc_config_default();
+    assert(dsp.sample_rate == 16000 && dsp.channels == 1);
+    assert(dsp.enable_aec3 == AVF_TEST_AEC3 && dsp.enable_agc2 == AVF_TEST_AGC2);
 
     std::vector<avf_device_info_t> devs(caps.device_count);
     size_t count = 0;
@@ -65,7 +72,7 @@ int main() {
     avf_stt_config_t stt_cfg = avf_stt_config_default();
     stt_cfg.model_path = "/nonexistent/whisper.bin";
     avf_stt_t * stt = nullptr;
-    assert(avf_stt_create(&stt_cfg, &stt) == AVF_ERR_NOT_FOUND);
+    assert(avf_stt_create(&stt_cfg, &stt) == (caps.stt_enabled ? AVF_ERR_NOT_FOUND : AVF_ERR_DISABLED_FEATURE));
     assert(stt == nullptr);
     assert(std::strlen(avf_last_error()) > 0);
 
@@ -74,27 +81,33 @@ int main() {
     tts_cfg.model_path = AVF_SILERO_TEST_MODEL; // existing file to reach backend check
     tts_cfg.backend = AVF_BACKEND_CUDA;
     avf_tts_t * tts = nullptr;
-    assert(avf_tts_create(&tts_cfg, &tts) == AVF_ERR_UNSUPPORTED_BACKEND);
-    assert(tts == nullptr);
+    if (!caps.tts_enabled || !AVF_TEST_CUDA) {
+        assert(avf_tts_create(&tts_cfg, &tts) == (caps.tts_enabled ? AVF_ERR_UNSUPPORTED_BACKEND : AVF_ERR_DISABLED_FEATURE));
+        assert(tts == nullptr);
+    }
 
     // 3. Live Silero VAD via C99 ABI
     avf_vad_config_t vad_cfg = avf_vad_config_default();
     vad_cfg.model_path = AVF_SILERO_TEST_MODEL;
     avf_vad_t * vad = nullptr;
-    assert(avf_vad_create(&vad_cfg, &vad) == AVF_OK);
-    assert(vad != nullptr);
-
-    std::vector<float> buf(1600, 0.0f);
-    bool is_speech = false;
-    assert(avf_vad_detect(vad, buf.data(), buf.size(), &is_speech) == AVF_OK);
-    avf_vad_reset(vad);
-    avf_vad_free(vad);
+    if (caps.vad_enabled) {
+        assert(avf_vad_create(&vad_cfg, &vad) == AVF_OK);
+        assert(vad != nullptr);
+        std::vector<float> buf(1600, 0.0f);
+        bool is_speech = false;
+        assert(avf_vad_detect(vad, buf.data(), buf.size(), &is_speech) == AVF_OK);
+        avf_vad_reset(vad);
+        avf_vad_free(vad);
+    } else {
+        assert(avf_vad_create(&vad_cfg, &vad) == AVF_ERR_DISABLED_FEATURE);
+        assert(vad == nullptr);
+    }
 
     // 4. GTCRN missing model check
     avf_denoiser_config_t den_cfg = avf_denoiser_config_default();
     den_cfg.model_path = "/nonexistent/gtcrn_streaming.safetensors";
     avf_denoiser_t * den = nullptr;
-    assert(avf_denoiser_create(&den_cfg, &den) == AVF_ERR_NOT_FOUND);
+    assert(avf_denoiser_create(&den_cfg, &den) == (caps.gtcrn_enabled ? AVF_ERR_NOT_FOUND : AVF_ERR_DISABLED_FEATURE));
     assert(den == nullptr);
 
     std::printf("Phase 2 C99 ABI tests PASSED.\n");

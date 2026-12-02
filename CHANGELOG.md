@@ -17,6 +17,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Preserve linear resampler state on output-capacity errors and bound streaming GTCRN buffering.
 - Validate Balbal inference tensor shapes and limits, and release graph and worker resources on failure.
 - Distinguish playback end from underruns and order ring clearing before new PCM writes.
+- Roll back voice session startup if a worker or audio device fails to start.
+- Preserve valid audio configuration defaults and smoke tests in reduced-feature builds.
 - Preserve spoken repetitions, require agreed text for STT-confirmed interruption, and reject overlapping TTS inference and option changes.
 - Release Supertonic graph caches held by live synthesis workers before freeing their model backend.
 - Reserve a Node.js final-transcript drain slot, surface overload, and scope Workbench synthesis cancellation to its connection.

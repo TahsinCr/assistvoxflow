@@ -55,7 +55,7 @@ struct avf_session {
     int32_t aec_ref_resampler_in_sr = 0;
     std::vector<float> aec_ref_scratch;
 
-    enum class SessionState : int { Created = 0, Running = 1, Stopping = 2, Stopped = 3 };
+    enum class SessionState { Created, Starting, Running, Stopping, Stopped };
     std::atomic<SessionState> state{SessionState::Created};
     std::atomic<bool> tts_synthesizing{false};
     std::atomic<bool> tts_interrupting{false};
@@ -932,49 +932,79 @@ avf_status_t avf_session_start(avf_session_t * session) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot start a session while stopping");
     }
 
-    if (session->audio_stream) {
-        const avf_status_t st = avf_audio_stream_start(session->audio_stream);
-        if (st != AVF_OK) return st;
-    }
-
-    session->state.store(avf_session::SessionState::Running, std::memory_order_release);
-    if (session->stt || session->stt_stream) {
+    auto rollback = [&] {
         {
-            std::lock_guard<std::mutex> lk(session->stt_mu);
-            session->stt_worker_stop = false;
-            session->stt_worker_active = true;
-            session->stt_work.clear();
+            const std::lock_guard<std::mutex> lock(session->stt_mu);
+            session->stt_worker_stop = true;
+            session->stt_worker_active = false;
+            session->state.store(cur_state, std::memory_order_release);
         }
-        session->stt_worker = std::thread([session]() { session->stt_worker_loop(); });
-    }
-    if (session->audio_stream) {
-        session->worker = std::thread([session]() {
-            std::vector<float> chunk(1600);
+        session->stt_cv.notify_all();
+        if (session->stt_worker.joinable()) session->stt_worker.join();
+    };
+
+    bool audio_started = false;
+    session->state.store(avf_session_t::SessionState::Starting, std::memory_order_release);
+    try {
+        if (session->stt || session->stt_stream) {
+            {
+                const std::lock_guard<std::mutex> lock(session->stt_mu);
+                session->stt_worker_stop = false;
+                session->stt_worker_active = true;
+                session->stt_work.clear();
+            }
+            session->stt_worker = std::thread([session]() { session->stt_worker_loop(); });
+        }
+        if (session->audio_stream) {
             const int32_t pb_sr = session->cfg.audio_stream.playback_sample_rate > 0
                 ? session->cfg.audio_stream.playback_sample_rate
                 : 48000;
-            std::vector<float> tap_chunk(static_cast<size_t>(pb_sr / 10) + 512);
-            while (session->state.load(std::memory_order_acquire) == avf_session::SessionState::Running) {
-                if (session->audio_proc) {
-                    for (;;) {
-                        const size_t tap_frames = assistvoxflow::audio::read_stream_render_tap(
-                            session->audio_stream, tap_chunk.data(), tap_chunk.size());
-                        if (tap_frames == 0) break;
-                        session->analyze_render_pcm(tap_chunk.data(), tap_frames, pb_sr);
-                        if (tap_frames < tap_chunk.size()) break;
+            std::vector<float> tap_chunk(session->audio_proc ? static_cast<size_t>(pb_sr / 10) + 512 : 0);
+            const auto status = avf_audio_stream_start(session->audio_stream);
+            if (status != AVF_OK) {
+                rollback();
+                return status;
+            }
+            audio_started = true;
+            session->worker = std::thread([session, pb_sr, tap_chunk = std::move(tap_chunk)]() mutable {
+                {
+                    std::unique_lock<std::mutex> lock(session->stt_mu);
+                    session->stt_cv.wait(lock, [&] {
+                        return session->state.load(std::memory_order_acquire) != avf_session_t::SessionState::Starting;
+                    });
+                }
+                std::array<float, 1600> chunk{};
+                while (session->state.load(std::memory_order_acquire) == avf_session::SessionState::Running) {
+                    if (session->audio_proc) {
+                        for (;;) {
+                            const size_t tap_frames = assistvoxflow::audio::read_stream_render_tap(
+                                session->audio_stream, tap_chunk.data(), tap_chunk.size());
+                            if (tap_frames == 0) break;
+                            session->analyze_render_pcm(tap_chunk.data(), tap_frames, pb_sr);
+                            if (tap_frames < tap_chunk.size()) break;
+                        }
+                    }
+                    size_t read_frames = 0;
+                    if (avf_audio_stream_read_capture(session->audio_stream,
+                                                      chunk.data(), chunk.size(), &read_frames) == AVF_OK &&
+                        read_frames > 0) {
+                        avf_session_push_capture_pcm(session, chunk.data(), read_frames);
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                 }
-                size_t read_frames = 0;
-                if (avf_audio_stream_read_capture(session->audio_stream,
-                                                  chunk.data(), chunk.size(), &read_frames) == AVF_OK &&
-                    read_frames > 0) {
-                    avf_session_push_capture_pcm(session, chunk.data(), read_frames);
-                } else {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                }
-            }
-        });
+            });
+        }
+    } catch (const std::exception & error) {
+        if (audio_started) avf_audio_stream_stop(session->audio_stream);
+        rollback();
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
     }
+    {
+        const std::lock_guard<std::mutex> lock(session->stt_mu);
+        session->state.store(avf_session_t::SessionState::Running, std::memory_order_release);
+    }
+    session->stt_cv.notify_all();
     return AVF_OK;
 }
 

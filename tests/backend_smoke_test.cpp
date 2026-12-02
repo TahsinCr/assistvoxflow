@@ -2,7 +2,9 @@
 #include <cstdlib>
 #include <vector>
 #include <ggml-backend.h>
+#ifdef AVF_TEST_HAS_WHISPER
 #include <whisper.h>
+#endif
 #include "assistvoxflow/assistvoxflow.h"
 
 int main() {
@@ -16,16 +18,16 @@ int main() {
                     ggml_backend_dev_description(dev));
     }
 
-    auto wparams = whisper_context_default_params();
+#ifdef AVF_TEST_HAS_WHISPER
     auto vparams = whisper_vad_default_params();
     std::printf("Whisper version: %s | VAD threshold=%.2f\n",
                 whisper_version(), vparams.threshold);
+#endif
 
     if (dev_count == 0) {
         std::fprintf(stderr, "ERROR: no ggml backend devices found\n");
         return 1;
     }
-    (void)wparams;
 
 #ifdef AVF_SILERO_TEST_MODEL
     {
@@ -48,7 +50,10 @@ int main() {
 #endif
 
     const char * model_env = std::getenv("AVF_TEST_SUPERTONIC_GGUF");
-    if (model_env && model_env[0] != '\0') {
+    avf_capabilities_t caps{};
+    caps.struct_size = sizeof(caps);
+    if (avf_get_capabilities(&caps) != AVF_OK) return 1;
+    if (caps.tts_enabled && model_env && model_env[0] != '\0') {
         avf_tts_config_t cfg = avf_tts_config_default();
         cfg.model_path = model_env;
         cfg.language = "tr";

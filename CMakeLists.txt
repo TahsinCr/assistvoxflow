@@ -225,10 +225,16 @@ if (AVF_ENABLE_TESTS)
     add_test(NAME avf_c99_smoke_test COMMAND avf_c99_smoke_test)
     add_executable(avf_backend_smoke_test tests/backend_smoke_test.cpp)
     target_include_directories(avf_backend_smoke_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml whisper)
-    target_compile_definitions(avf_backend_smoke_test PRIVATE
-        AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
-    )
+    target_link_libraries(avf_backend_smoke_test PRIVATE assistvoxflow ggml)
+    if (TARGET whisper)
+        target_link_libraries(avf_backend_smoke_test PRIVATE whisper)
+        target_compile_definitions(avf_backend_smoke_test PRIVATE AVF_TEST_HAS_WHISPER)
+    endif()
+    if (AVF_ENABLE_VAD)
+        target_compile_definitions(avf_backend_smoke_test PRIVATE
+            AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
+        )
+    endif()
     add_test(NAME avf_backend_smoke_test COMMAND avf_backend_smoke_test)
 
     add_executable(avf_c_api_test tests/c_api_test.cpp)
@@ -236,6 +242,9 @@ if (AVF_ENABLE_TESTS)
     target_compile_definitions(avf_c_api_test PRIVATE
         AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
     )
+    foreach (feature STT TTS VAD GTCRN AEC3 AGC2 AUDIO_IO CUDA)
+        target_compile_definitions(avf_c_api_test PRIVATE AVF_TEST_${feature}=$<BOOL:${AVF_ENABLE_${feature}}>)
+    endforeach()
     add_test(NAME avf_c_api_test COMMAND avf_c_api_test)
 
     add_executable(avf_session_test tests/session_test.cpp)
@@ -253,25 +262,33 @@ if (AVF_ENABLE_TESTS)
         add_executable(avf_balbal_stt_test tests/balbal_stt_test.cpp)
         target_include_directories(avf_balbal_stt_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(avf_balbal_stt_test PRIVATE assistvoxflow)
-        target_compile_definitions(avf_balbal_stt_test PRIVATE
-            AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
-            AVF_BALBAL_TEST_WAV="${AVF_TEST_WAV_TR}"
-            AVF_BALBAL_TEST_WAV_EN="${AVF_TEST_WAV_EN}"
-        )
-        if (AVF_ENABLE_GTCRN)
+        if (AVF_ENABLE_AUDIO_IO)
             target_compile_definitions(avf_balbal_stt_test PRIVATE
-                AVF_SESSION_TEST_DENOISER="${CMAKE_CURRENT_SOURCE_DIR}/data/models/gtcrn_dns3.safetensors"
+                AVF_BALBAL_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/balbal-v2-manas-q8_0.gguf"
+                AVF_BALBAL_TEST_WAV="${AVF_TEST_WAV_TR}"
+                AVF_BALBAL_TEST_WAV_EN="${AVF_TEST_WAV_EN}"
             )
+            if (AVF_ENABLE_GTCRN)
+                target_compile_definitions(avf_balbal_stt_test PRIVATE
+                    AVF_SESSION_TEST_DENOISER="${CMAKE_CURRENT_SOURCE_DIR}/data/models/gtcrn_dns3.safetensors"
+                )
+            endif()
         endif()
         add_test(NAME avf_balbal_stt_test COMMAND avf_balbal_stt_test)
 
         add_executable(avf_whisper_stt_test tests/whisper_stt_test.cpp)
         target_link_libraries(avf_whisper_stt_test PRIVATE assistvoxflow whisper)
-        target_compile_definitions(avf_whisper_stt_test PRIVATE
-            AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
-            AVF_WHISPER_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/ggml-tiny.bin"
-            AVF_WHISPER_TEST_WAV="${AVF_TEST_WAV_TR}"
-        )
+        if (AVF_ENABLE_VAD)
+            target_compile_definitions(avf_whisper_stt_test PRIVATE
+                AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
+            )
+        endif()
+        if (AVF_ENABLE_AUDIO_IO)
+            target_compile_definitions(avf_whisper_stt_test PRIVATE
+                AVF_WHISPER_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/data/models/ggml-tiny.bin"
+                AVF_WHISPER_TEST_WAV="${AVF_TEST_WAV_TR}"
+            )
+        endif()
         add_test(NAME avf_whisper_stt_test COMMAND avf_whisper_stt_test)
     endif()
 
