@@ -78,14 +78,17 @@ export class BrowserCaptureResampler {
     this.kernel = new Float32Array(inputRate === target ? 0 : taps * phases);
     if (inputRate === target) return;
     const cutoff = 0.45 * Math.min(1, target / inputRate);
+    const taper = new Float64Array(taps);
+    for (let k = 0; k < taps; k++) {
+      taper[k] = 0.42 - 0.5 * Math.cos(2 * Math.PI * k / (taps - 1))
+        + 0.08 * Math.cos(4 * Math.PI * k / (taps - 1));
+    }
     for (let phase = 0; phase < phases; phase++) {
       let sum = 0;
       for (let k = 0; k < taps; k++) {
         const x = k - (taps / 2 - 1) - phase / phases;
         const angle = 2 * Math.PI * cutoff * x;
-        const taper = 0.42 - 0.5 * Math.cos(2 * Math.PI * k / (taps - 1))
-          + 0.08 * Math.cos(4 * Math.PI * k / (taps - 1));
-        const weight = 2 * cutoff * (angle === 0 ? 1 : Math.sin(angle) / angle) * taper;
+        const weight = 2 * cutoff * (angle === 0 ? 1 : Math.sin(angle) / angle) * taper[k];
         this.kernel[phase * taps + k] = weight;
         sum += weight;
       }
