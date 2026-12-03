@@ -32,6 +32,7 @@ public:
     virtual void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) = 0;
     virtual void set_options(const avf_tts_runtime_options_t & opts) = 0;
     virtual void cancel() = 0;
+    virtual std::string backend_name() const = 0;
 };
 
 /** Instantiate the Supertonic 3 GGUF TTS engine. */

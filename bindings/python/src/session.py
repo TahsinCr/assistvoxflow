@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import queue
 import threading
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
@@ -35,18 +35,72 @@ from .stt import _apply_stt_sub_options
 from .types import BalbalOptions, PartialTranscript, SttResult, SttSegment, WhisperOptions
 
 
-def _put_recent(
-    target: queue.Queue[SttResult | None] | asyncio.Queue[SttResult | None],
-    value: SttResult | None,
-) -> None:
-    try:
-        target.put_nowait(value)
-    except (queue.Full, asyncio.QueueFull):
-        try:
-            target.get_nowait()
-        except (queue.Empty, asyncio.QueueEmpty):
-            pass
-        target.put_nowait(value)
+class _FinalTranscripts:
+    """Bound accepted finals and keep completion outside the data queue."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        self._items: deque[SttResult] = deque()
+        self._condition = threading.Condition()
+        self._closed = False
+        self._overflow = False
+        self._loop = loop
+        self._event = asyncio.Event()
+        self._wake_pending = False
+
+    def _wake_loop(self) -> None:
+        with self._condition:
+            self._wake_pending = False
+            self._event.set()
+
+    def _notify(self) -> None:
+        self._condition.notify_all()
+        if self._loop is not None and not self._wake_pending:
+            self._wake_pending = True
+            try:
+                self._loop.call_soon_threadsafe(self._wake_loop)
+            except RuntimeError:
+                self._wake_pending = False
+                self._closed = True
+
+    def push(self, item: SttResult) -> None:
+        with self._condition:
+            if self._closed:
+                return
+            if len(self._items) == 64:
+                self._overflow = True
+                self._closed = True
+            else:
+                self._items.append(item)
+            self._notify()
+
+    def finish(self) -> None:
+        with self._condition:
+            if not self._closed:
+                self._closed = True
+                self._notify()
+
+    def _ready(self) -> bool:
+        return bool(self._items) or self._closed
+
+    def _take(self) -> SttResult | None:
+        if self._items:
+            return self._items.popleft()
+        if self._overflow:
+            raise OverflowError("Session iterator cannot keep up with final transcripts")
+        return None
+
+    def take(self) -> SttResult | None:
+        with self._condition:
+            self._condition.wait_for(self._ready)
+            return self._take()
+
+    async def take_async(self) -> SttResult | None:
+        while True:
+            with self._condition:
+                if self._ready():
+                    return self._take()
+                self._event.clear()
+            await self._event.wait()
 
 
 class VoiceSession(NativeHandle):
@@ -157,10 +211,10 @@ class VoiceSession(NativeHandle):
         cfg.pre_roll_ms = pre_roll_ms
         cfg.max_utterance_ms = max_utterance_ms
 
-        self._utterances: queue.Queue[SttResult | None] = queue.Queue(maxsize=64)
+        self._utterances = _FinalTranscripts()
         self._stopped = False
         self._async_lock = threading.Lock()
-        self._async_queues: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[SttResult | None]]] = []
+        self._async_queues: list[_FinalTranscripts] = []
         self._speech_cb: Callable[[bool], None] | None = None
         self._partial_cb: Callable[[PartialTranscript], None] | None = None
         self._utterance_cb: Callable[[SttResult], None] | None = None
@@ -184,11 +238,10 @@ class VoiceSession(NativeHandle):
                     language=r.language.decode("utf-8", errors="replace"),
                     segments=segs,
                 )
-                _put_recent(self._utterances, res)
+                self._utterances.push(res)
                 with self._async_lock:
-                    for loop, aq in self._async_queues:
-                        if not loop.is_closed():
-                            loop.call_soon_threadsafe(_put_recent, aq, res)
+                    for subscriber in self._async_queues:
+                        subscriber.push(res)
                 if self._utterance_cb:
                     self._utterance_cb(res)
 
@@ -252,7 +305,7 @@ class VoiceSession(NativeHandle):
     def start(self) -> None:
         previous_queue = self._utterances if self._stopped else None
         if previous_queue is not None:
-            self._utterances = queue.Queue(maxsize=64)
+            self._utterances = _FinalTranscripts()
             self._stopped = False
         try:
             check(self._lib.avf_session_start(self._handle))
@@ -269,10 +322,9 @@ class VoiceSession(NativeHandle):
                 if self._stopped:
                     return
                 self._stopped = True
-                _put_recent(self._utterances, None)
-                for loop, aq in self._async_queues:
-                    if not loop.is_closed():
-                        loop.call_soon_threadsafe(_put_recent, aq, None)
+                self._utterances.finish()
+                for subscriber in self._async_queues:
+                    subscriber.finish()
 
     @property
     def is_running(self) -> bool:
@@ -295,7 +347,10 @@ class VoiceSession(NativeHandle):
         snapshot = AvfAudioStreamTelemetry()
         if not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
             return None
-        return {field[0]: getattr(snapshot, field[0]) for field in snapshot._fields_}
+        counts = {field[0]: int(getattr(snapshot, field[0])) for field in snapshot._fields_}
+        if hasattr(self._lib, "avf_session_playback_frames_discarded"):
+            counts["playback_frames_discarded"] = int(self._lib.avf_session_playback_frames_discarded(self._handle))
+        return counts
 
     @property
     def last_vad_prob(self) -> float:
@@ -308,10 +363,8 @@ class VoiceSession(NativeHandle):
         if not self.is_running and not self._stopped:
             return
         while True:
-            item = utterances.get()
+            item = utterances.take()
             if item is None:
-                # Wake other listeners on the same closed queue.
-                utterances.put_nowait(None)
                 break
             yield item
 
@@ -338,16 +391,14 @@ class VoiceSession(NativeHandle):
 
     async def alisten(self) -> AsyncIterator[SttResult]:
         """Async generator yielding finalized utterances without blocking the event loop."""
-        loop = asyncio.get_running_loop()
-        aq: asyncio.Queue[SttResult | None] = asyncio.Queue(maxsize=64)
-        sub = (loop, aq)
+        sub = _FinalTranscripts(asyncio.get_running_loop())
         with self._async_lock:
             if self._stopped or not self.is_running:
                 return
             self._async_queues.append(sub)
         try:
             while True:
-                item = await aq.get()
+                item = await sub.take_async()
                 if item is None:
                     break
                 yield item

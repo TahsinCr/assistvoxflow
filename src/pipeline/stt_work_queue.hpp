@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <utility>
 #include <vector>
@@ -11,15 +12,20 @@ namespace assistvoxflow::pipeline {
 class SttWorkQueue {
 public:
     enum class Kind { Partial, Final, Reset };
+    struct Context {
+        uint64_t utterance = 0;
+        uint64_t playback = 0;
+    };
     struct Work {
         Kind kind;
         std::vector<float> pcm;
         bool replay = false;
+        Context context{};
     };
 
     explicit SttWorkQueue(size_t sample_limit) : sample_limit_(sample_limit) {}
 
-    bool push_partial(const float * pcm, size_t size) {
+    bool push_partial(const float * pcm, size_t size, Context context) {
         if (replay_) return false;
         if (size > sample_limit_ - queued_samples_) {
             // Free the queued suffix of this utterance. The capture thread
@@ -32,7 +38,7 @@ public:
             return false;
         }
         if (work_.empty() || work_.back().kind != Kind::Partial) {
-            work_.push_back({Kind::Partial, {}, false});
+            work_.push_back({Kind::Partial, {}, false, context});
         }
         auto & pending = work_.back().pcm;
         pending.insert(pending.end(), pcm, pcm + size);
@@ -40,7 +46,7 @@ public:
         return true;
     }
 
-    bool push_final(std::vector<float> pcm) {
+    bool push_final(std::vector<float> pcm, Context context) {
         if (!work_.empty() && work_.back().kind == Kind::Partial &&
             pcm.size() > sample_limit_ - queued_samples_) {
             queued_samples_ -= work_.back().pcm.size();
@@ -55,7 +61,7 @@ public:
             return false;
         }
         queued_samples_ += pcm.size();
-        work_.push_back({Kind::Final, std::move(pcm), std::exchange(replay_, false)});
+        work_.push_back({Kind::Final, std::move(pcm), std::exchange(replay_, false), context});
         return true;
     }
 

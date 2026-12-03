@@ -218,14 +218,17 @@ bool load_balbal_gguf(avf_balbal & b,
         }
         return true;
     };
-    auto linear = [&](const std::string & name, int64_t in, int64_t out) {
-        const auto key = name + ".weight";
+    auto matrix_weight = [&](const std::string & key, int64_t in, int64_t out) {
         if (!shape(key, in, out)) return false;
-        const auto * weight = tensor(key);
-        const auto type = weight->type;
+        const auto type = tensor(key)->type;
         if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16 && type != GGML_TYPE_Q8_0)
             return load_fail("Unsupported Balbal weight type: " + key);
-        return shape(name + ".bias", weight->ne[1], 1, 1, 1, true, true);
+        return true;
+    };
+    auto linear = [&](const std::string & name, int64_t in, int64_t out) {
+        const auto key = name + ".weight";
+        return matrix_weight(key, in, out) &&
+               shape(name + ".bias", tensor(key)->ne[1], 1, 1, 1, true, true);
     };
     auto norm = [&](const std::string & name, int64_t width) {
         return shape(name + ".weight", width, 1, 1, 1, true) &&
@@ -277,11 +280,11 @@ bool load_balbal_gguf(avf_balbal & b,
             !shape(pfx + "conv.depthwise_conv.bias", dm, 1, 1, 1, true, true)) return false;
     }
     if (!norm("ctc_extra.memory.0", dm) ||
-        !shape("ctc_extra.memory.memory.1.weight", dm, rw) ||
+        !matrix_weight("ctc_extra.memory.memory.1.weight", dm, rw) ||
         !shape("ctc_extra.memory.1.bias", rw, 1, 1, 1, true, true) ||
         !norm("ctc_extra.memory.2", rw)) return false;
     if (b.hp.refiner_loops > 0) {
-        if (!shape("ctc_extra.embedding.weight", rw, vocab) ||
+        if (!matrix_weight("ctc_extra.embedding.weight", rw, vocab) ||
             !norm("ctc_extra.input_norm", rw) || !norm("ctc_extra.block.norm", rw) ||
             !norm("ctc_extra.state_norm", rw) || !shape("ctc_extra.mix_logit", rw, 1, 1, 1, true) ||
             !linear("ctc_extra.output", rw, vocab)) return false;
@@ -308,11 +311,11 @@ bool load_balbal_gguf(avf_balbal & b,
         const int64_t query_width = 2 * kd * kh;
         const auto *values = tensor(pkm + "values.weight");
         if (kh <= 0 || kh > 32 || b.hp.pkm_context_frames != 3 ||
-            !shape(pkm + "query.weight", rw * 3, query_width) ||
+            !matrix_weight(pkm + "query.weight", rw * 3, query_width) ||
             !shape(pkm + "keys", kd, ks, 2, kh, true) ||
             !shape(pkm + "values.weight", vd, ks * ks) ||
             (values->type != GGML_TYPE_F32 && !ggml_get_type_traits(values->type)->to_float) ||
-            !shape(pkm + "value.weight", vd, rw) || !shape(pkm + "key.weight", vd, rw) ||
+            !matrix_weight(pkm + "value.weight", vd, rw) || !matrix_weight(pkm + "key.weight", vd, rw) ||
             !shape(pkm + "gate_bias", 1, 1, 1, 1, true) ||
             !shape(pkm + "inv_temp", kh, 1, 1, 1, true, true)) return false;
         for (int32_t pass = 0; pass < b.hp.refiner_loops; ++pass) {

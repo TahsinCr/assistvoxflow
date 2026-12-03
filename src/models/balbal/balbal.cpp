@@ -89,6 +89,9 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_balbal_config_t or out_balbal");
     }
     *out_balbal = nullptr;
+    if (!std::isfinite(config->temperature) || !std::isfinite(config->blank_bias)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal temperature and blank bias must be finite");
+    }
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
@@ -98,13 +101,9 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         }
 
         assistvoxflow::backend::ResolvedDevice dev;
-        const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev);
+        const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev, /*cpu_or_vulkan_only=*/true);
         if (st != AVF_OK) return st;
         const bool explicit_device = config->backend != AVF_BACKEND_AUTO || config->device_index >= 0;
-        if (explicit_device && dev.type != AVF_DEVICE_CPU && dev.vulkan_index < 0) {
-            return assistvoxflow::core::fail(AVF_ERR_UNSUPPORTED_BACKEND,
-                "Balbal supports CPU and Vulkan devices");
-        }
 
         auto handle = std::make_unique<avf_balbal>();
         handle->temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
@@ -152,10 +151,10 @@ void avf_balbal_set_runtime_options(
     int8_t itn,
     int8_t low_memory_idle) {
     if (!balbal) return;
-    if (temperature >= 0.0f) {
+    if (std::isfinite(temperature) && temperature >= 0.0f) {
         balbal->temperature = (temperature > 0.0f) ? temperature : 1.0f;
     }
-    if (!std::isnan(blank_bias)) {
+    if (std::isfinite(blank_bias)) {
         balbal->blank_bias = blank_bias;
     }
     if (itn >= 0) {

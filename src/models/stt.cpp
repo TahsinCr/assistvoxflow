@@ -50,6 +50,9 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_stt_config_t or out_stt");
     }
     *out_stt = nullptr;
+    if (!std::isfinite(config->temperature)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT temperature must be finite");
+    }
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
@@ -122,7 +125,8 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
     handle->initial_prompt = (config->whisper.initial_prompt && config->whisper.initial_prompt[0]) ? config->whisper.initial_prompt : "";
     handle->no_timestamps = config->whisper.no_timestamps;
     handle->suppress_blank = config->whisper.suppress_blank;
-    handle->active_backend = dev.backend_label;
+    const char * active_backend = whisper_get_primary_backend_name(ctx);
+    handle->active_backend = active_backend && active_backend[0] ? active_backend : "unknown";
 
     assistvoxflow::core::clear_last_error();
     *out_stt = handle;
@@ -151,6 +155,10 @@ const char * avf_stt_engine_name(const avf_stt_t * stt) {
 avf_status_t avf_stt_set_options(avf_stt_t * stt, const avf_stt_runtime_options_t * options) {
     if (!stt || !options || options->struct_size < sizeof(avf_stt_runtime_options_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or avf_stt_runtime_options_t");
+    }
+    if (!std::isfinite(options->temperature) ||
+        (stt->engine == avf_stt::Engine::Balbal && std::isinf(options->balbal_blank_bias))) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT temperature and explicit Balbal blank bias must be finite");
     }
     if (options->language) {
         stt->language = options->language[0] ? options->language : "auto";

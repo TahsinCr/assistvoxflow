@@ -98,14 +98,17 @@ inline size_t avf_rb_read_f32(ma_pcm_rb * rb, float * dst, size_t max_frames, ma
     return total_read;
 }
 
-inline void avf_rb_drain_consumer(ma_pcm_rb * rb) {
+inline uint64_t avf_rb_drain_consumer(ma_pcm_rb * rb) {
+    uint64_t discarded = 0;
     for (;;) {
         ma_uint32 avail = ma_pcm_rb_available_read(rb);
         if (avail == 0) break;
         void * ptr = nullptr;
         if (ma_pcm_rb_acquire_read(rb, &avail, &ptr) != MA_SUCCESS || avail == 0) break;
         ma_pcm_rb_commit_read(rb, avail);
+        discarded += avail;
     }
+    return discarded;
 }
 
 } // namespace
@@ -164,6 +167,7 @@ struct avf_audio_stream {
     std::atomic<uint64_t> render_frames_dropped{0};
     std::atomic<uint64_t> playback_frames_written{0};
     std::atomic<uint64_t> playback_frames_rendered{0};
+    std::atomic<uint64_t> playback_frames_discarded{0};
     std::atomic<uint64_t> playback_underrun_frames{0};
     std::atomic<uint64_t> capture_resampler_errors{0};
 };
@@ -171,7 +175,7 @@ struct avf_audio_stream {
 static void acknowledge_playback_clear(avf_audio_stream_t & stream) {
     const auto requested = stream.playback_clear_requested.load(std::memory_order_acquire);
     if (requested == stream.playback_clear_completed.load(std::memory_order_relaxed)) return;
-    avf_rb_drain_consumer(&stream.playback_rb);
+    stream.playback_frames_discarded.fetch_add(avf_rb_drain_consumer(&stream.playback_rb), std::memory_order_relaxed);
     stream.playback_active.store(false, std::memory_order_relaxed);
     stream.playback_clear_completed.store(requested, std::memory_order_release);
 }
@@ -895,6 +899,10 @@ bool avf_audio_stream_get_telemetry(const avf_audio_stream_t * stream, avf_audio
     return true;
 }
 
+uint64_t avf_audio_stream_playback_frames_discarded(const avf_audio_stream_t * stream) {
+    return stream ? stream->playback_frames_discarded.load(std::memory_order_relaxed) : 0;
+}
+
 void avf_audio_stream_set_playback_expected(avf_audio_stream_t * stream, bool expected) {
     if (stream) stream->playback_expected.store(expected, std::memory_order_release);
 }
@@ -1001,6 +1009,7 @@ size_t avf_audio_stream_capture_available(const avf_audio_stream_t *) { return 0
 size_t avf_audio_stream_playback_available(const avf_audio_stream_t *) { return 0; }
 void avf_audio_stream_clear_playback(avf_audio_stream_t *) {}
 bool avf_audio_stream_get_telemetry(const avf_audio_stream_t *, avf_audio_stream_telemetry_t *) { return false; }
+uint64_t avf_audio_stream_playback_frames_discarded(const avf_audio_stream_t *) { return 0; }
 void avf_audio_stream_set_playback_expected(avf_audio_stream_t *, bool) {}
 
 } // extern "C"

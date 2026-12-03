@@ -274,7 +274,9 @@ int main() {
     AVF_CHECK(wait_until("playback after clear", [&] {
         snapshot();
         return avf_audio_stream_playback_available(stream) == playback_capacity &&
-            telemetry.playback_frames_rendered >= initially_rendered + next_frames;
+            telemetry.playback_frames_rendered >= initially_rendered + next_frames &&
+            telemetry.playback_frames_written == telemetry.playback_frames_rendered +
+                avf_audio_stream_playback_frames_discarded(stream);
     }));
     AVF_CHECK(telemetry.playback_frames_written == playback_capacity + next_frames);
     AVF_CHECK(telemetry.playback_underrun_frames == 0);

@@ -2091,40 +2091,44 @@ namespace {
 struct SupertonicTlSlot {
     std::recursive_mutex mtx;
     std::vector<SupertonicCacheRegistration *> caches;
+    uint64_t last_generation = 0;
 };
 
-std::mutex & tl_registry_mu() {
-    static auto * m = new std::mutex();
-    return *m;
-}
+using CacheWorkers = std::vector<std::weak_ptr<SupertonicTlSlot>>;
 
-std::vector<SupertonicTlSlot *> & tl_registry_slots() {
-    static auto * v = new std::vector<SupertonicTlSlot *>();
-    return *v;
-}
-
-struct SupertonicTlSlotHolder {
-    SupertonicTlSlot slot;
-    SupertonicTlSlotHolder() {
-        std::lock_guard<std::mutex> lk(tl_registry_mu());
-        tl_registry_slots().push_back(&slot);
-    }
-    ~SupertonicTlSlotHolder() {
-        std::lock_guard<std::mutex> reg_lk(tl_registry_mu());
-        auto & slots = tl_registry_slots();
-        slots.erase(std::remove(slots.begin(), slots.end(), &slot), slots.end());
-    }
+struct SupertonicCacheRegistry {
+    std::mutex mutex;
+    std::unordered_map<uint64_t, CacheWorkers> workers;
 };
 
-SupertonicTlSlot & current_tl_slot() {
-    thread_local SupertonicTlSlotHolder holder;
-    return holder.slot;
+SupertonicCacheRegistry & tl_registry() {
+    static auto * registry = new SupertonicCacheRegistry();
+    return *registry;
+}
+
+const std::shared_ptr<SupertonicTlSlot> & current_tl_slot() {
+    thread_local const auto slot = std::make_shared<SupertonicTlSlot>();
+    return slot;
+}
+
+void record_cache_worker(const std::shared_ptr<SupertonicTlSlot> & slot, uint64_t generation) {
+    if (slot->last_generation == generation) return;
+    auto & registry = tl_registry();
+    const std::lock_guard<std::mutex> lock(registry.mutex);
+    auto & workers = registry.workers[generation];
+    workers.erase(std::remove_if(workers.begin(), workers.end(),
+                                 [](const auto & worker) { return worker.expired(); }),
+                  workers.end());
+    const bool registered = std::any_of(workers.begin(), workers.end(),
+        [&](const auto & worker) { return !worker.owner_before(slot) && !slot.owner_before(worker); });
+    if (!registered) workers.push_back(slot);
+    slot->last_generation = generation;
 }
 
 } // namespace
 
 SupertonicCacheRegistration::SupertonicCacheRegistration(std::function<void(uint64_t)> release)
-    : release_(std::move(release)), slot_(&current_tl_slot()) {
+    : release_(std::move(release)), slot_(current_tl_slot().get()) {
     auto & slot = *static_cast<SupertonicTlSlot *>(slot_);
     std::lock_guard<std::recursive_mutex> lock(slot.mtx);
     slot.caches.push_back(this);
@@ -2139,19 +2143,28 @@ SupertonicCacheRegistration::~SupertonicCacheRegistration() {
 }
 
 void release_supertonic_thread_local_caches(uint64_t generation) {
-    std::lock_guard<std::mutex> registry_lock(tl_registry_mu());
-    for (auto * slot : tl_registry_slots()) {
-        std::lock_guard<std::recursive_mutex> slot_lock(slot->mtx);
-        for (const auto * cache : slot->caches) {
-            cache->release_(generation);
-        }
+    CacheWorkers workers;
+    {
+        auto & registry = tl_registry();
+        const std::lock_guard<std::mutex> lock(registry.mutex);
+        const auto entry = registry.workers.find(generation);
+        if (entry == registry.workers.end()) return;
+        workers = std::move(entry->second);
+        registry.workers.erase(entry);
+    }
+    for (const auto & worker : workers) {
+        const auto slot = worker.lock();
+        if (!slot) continue;
+        const std::lock_guard<std::recursive_mutex> lock(slot->mtx);
+        for (const auto * cache : slot->caches) cache->release_(generation);
     }
 }
 
-SupertonicSynthSlotLock::SupertonicSynthSlotLock() {
-    auto & s = current_tl_slot();
-    s.mtx.lock();
-    slot_ = &s;
+SupertonicSynthSlotLock::SupertonicSynthSlotLock(uint64_t generation) {
+    const auto & slot = current_tl_slot();
+    record_cache_worker(slot, generation);
+    slot->mtx.lock();
+    slot_ = slot.get();
 }
 
 SupertonicSynthSlotLock::~SupertonicSynthSlotLock() {

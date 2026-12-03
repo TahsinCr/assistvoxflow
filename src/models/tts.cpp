@@ -13,6 +13,7 @@
 #endif
 #include <memory>
 #include <atomic>
+#include <cmath>
 #include <string>
 
 struct avf_tts {
@@ -46,6 +47,9 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_tts_config_t or out_tts");
     }
     *out_tts = nullptr;
+    if (!std::isfinite(config->speed) || config->steps > 100) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "TTS speed must be finite and steps must be at most 100");
+    }
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
@@ -62,12 +66,12 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
     try {
         auto eng = assistvoxflow::tts::create_supertonic_engine(*config, dev);
 
-        auto * handle = new avf_tts();
+        auto handle = std::make_unique<avf_tts>();
+        handle->active_backend = eng->backend_name();
         handle->engine = std::move(eng);
-        handle->active_backend = dev.backend_label;
 
         assistvoxflow::core::clear_last_error();
-        *out_tts = handle;
+        *out_tts = handle.release();
         return AVF_OK;
     } catch (const std::exception & e) {
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, e.what());
@@ -157,6 +161,9 @@ void avf_tts_cancel(avf_tts_t * tts) {
 avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_t * options) {
     if (!tts || !tts->engine || !options || options->struct_size < sizeof(avf_tts_runtime_options_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts or avf_tts_runtime_options_t");
+    }
+    if (!std::isfinite(options->speed) || options->steps > 100) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "TTS speed must be finite and steps must be at most 100");
     }
     try {
         const TtsOperation operation(*tts);

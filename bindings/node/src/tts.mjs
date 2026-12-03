@@ -4,6 +4,7 @@ import { defaultRegistry } from './models.mjs';
 export class TTS extends NativeHandle {
   constructor(handle) {
     super(handle, native.ttsFree);
+    this._synthesizingStream = false;
   }
 
   static async create({
@@ -63,7 +64,18 @@ export class TTS extends NativeHandle {
   }
 
   synthesizeStream(text, onChunk) {
-    return native.ttsSynthesizeStream(this._h, text, onChunk);
+    if (this._synthesizingStream) throw new Error('TTS synthesis is already active');
+    this._synthesizingStream = true;
+    try {
+      return native.ttsSynthesizeStream(this._h, text, onChunk);
+    } finally {
+      this._synthesizingStream = false;
+    }
+  }
+
+  close() {
+    if (this._synthesizingStream) throw new Error('Wait for TTS synthesis to complete before closing');
+    super.close();
   }
 
   cancel() {

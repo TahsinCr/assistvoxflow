@@ -595,6 +595,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_interrupt.restype = None
     lib.avf_session_push_capture_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
     lib.avf_session_push_capture_pcm.restype = c_int32
+    if hasattr(lib, "avf_session_playback_frames_discarded"):
+        lib.avf_session_playback_frames_discarded.argtypes = [c_void_p]
+        lib.avf_session_playback_frames_discarded.restype = c_uint64
     if hasattr(lib, "avf_session_get_audio_telemetry"):
         lib.avf_session_get_audio_telemetry.argtypes = [c_void_p, POINTER(AvfAudioStreamTelemetry)]
         lib.avf_session_get_audio_telemetry.restype = c_bool

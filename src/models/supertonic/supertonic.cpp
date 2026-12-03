@@ -2038,12 +2038,14 @@ struct Engine::Impl {
                                      bool is_continuation = false,
                                      SpeechRate * speech_rate = nullptr,
                                      bool expressive_end = false) {
-        detail::SupertonicSynthSlotLock synth_slot_lock;
+        detail::SupertonicSynthSlotLock synth_slot_lock(model.generation_id);
         const int   steps = opts.steps > 0 ? opts.steps : model.hparams.default_steps;
         const float speed =
             detail::apply_pace_factor(opts.speed, pace_factor, model.hparams.default_speed);
-        if (steps <= 0) throw std::runtime_error("Supertonic Engine: steps must be positive");
-        if (speed <= 0.0f) throw std::runtime_error("Supertonic Engine: speed must be positive");
+        if (steps <= 0 || steps > 100) throw std::runtime_error("Supertonic Engine: steps must be in [1, 100]");
+        if (!std::isfinite(speed) || speed <= 0.0f) {
+            throw std::runtime_error("Supertonic Engine: speed must be finite and positive");
+        }
 
         const float * style_ttl = nullptr;
         const float * style_dp  = nullptr;
@@ -2094,15 +2096,34 @@ struct Engine::Impl {
                                               style_dp, duration_raw, &error)) {
             throw std::runtime_error("Supertonic Engine: duration failed: " + error);
         }
+        if (!std::isfinite(duration_raw) || duration_raw <= 0.0f) {
+            throw std::runtime_error("Supertonic Engine: invalid predicted duration");
+        }
         if (speech_rate) {
             duration_raw = speech_rate->stabilize(duration_raw, analyze_chunk_timing(text), expressive_end);
         }
-        const float duration_s  = duration_raw / speed;
-        const int   sample_rate = model.hparams.sample_rate;
-        const int   chunk = model.hparams.base_chunk_size *
-                            model.hparams.ttl_chunk_compress_factor;
-        int wav_len = (int) (duration_s * sample_rate);
-        int latent_len = std::max(1, (wav_len + chunk - 1) / chunk);
+        const float duration_s = duration_raw / speed;
+        const int sample_rate = model.hparams.sample_rate;
+        const int64_t chunk = int64_t(model.hparams.base_chunk_size) *
+                              model.hparams.ttl_chunk_compress_factor;
+        constexpr int max_chunk_seconds = 120;
+        const int64_t max_samples = int64_t(sample_rate) * max_chunk_seconds;
+        const float sample_count = duration_s * sample_rate;
+        if (sample_rate <= 0 || sample_rate > 192000 || chunk <= 0 || chunk > max_samples ||
+            model.hparams.latent_channels <= 0 || model.hparams.latent_channels > 512 ||
+            max_samples > std::numeric_limits<int>::max() ||
+            !std::isfinite(sample_count) || sample_count < 1.0f || double(sample_count) > max_samples) {
+            throw std::runtime_error("Supertonic Engine: synthesis chunk exceeds the duration limit");
+        }
+        int wav_len = static_cast<int>(sample_count);
+        constexpr int64_t max_latent_elements = 16 * 1024 * 1024;
+        const int64_t duration_latent_limit = (max_samples + chunk - 1) / chunk;
+        const int64_t max_latent_len = std::min(duration_latent_limit,
+                                               max_latent_elements / model.hparams.latent_channels);
+        int latent_len = static_cast<int>(std::max<int64_t>(1, (wav_len + chunk - 1) / chunk));
+        if (latent_len > max_latent_len) {
+            throw std::runtime_error("Supertonic Engine: latent tensor exceeds the allocation limit");
+        }
 
         std::vector<float> latent;
         if (!opts.noise_npy_path.empty()) {
@@ -2111,8 +2132,12 @@ struct Engine::Impl {
                 noise.shape[1] != model.hparams.latent_channels) {
                 throw std::runtime_error("Supertonic Engine: noise npy must be float32 [1, latent_channels, L]");
             }
-            latent_len = (int) noise.shape[2];
-            wav_len = latent_len * chunk;
+            if (noise.shape[2] <= 0 || noise.shape[2] > max_latent_len ||
+                noise.shape[2] > std::numeric_limits<int>::max() / chunk) {
+                throw std::runtime_error("Supertonic Engine: noise exceeds the synthesis chunk limit");
+            }
+            latent_len = static_cast<int>(noise.shape[2]);
+            wav_len = static_cast<int>(latent_len * chunk);
             latent.resize(noise.n_elements());
             std::memcpy(latent.data(), npy_as_f32(noise), latent.size() * sizeof(float));
         } else {
@@ -2134,20 +2159,17 @@ struct Engine::Impl {
 
         std::vector<float> latent_mask((size_t) latent_len, 1.0f);
 
-        // The estimator receives no cancellation flag, including its CPU
-        // fallback. Cancellation is checked around the entire call.
         if (cancel_flag.load(std::memory_order_acquire)) {
             throw std::runtime_error("Supertonic Engine: cancelled before vector estimator");
         }
         // Non-CPU backends run all CFM steps in one graph; CPU uses per-step
-        // graphs. SUPERTONIC_DISABLE_LOOP_GRAPH=1 also selects per-step graphs,
-        // without adding cancellation checks between them.
+        // graphs and checks for cancellation between steps.
         std::vector<float> final_latent;
         std::string vector_backend;
         if (!supertonic_vector_loop_ggml(model, latent.data(), latent_len,
                                           text_emb.data(), (int) text_ids.size(),
                                           style_ttl, latent_mask.data(),
-                                          steps, final_latent, &error, &vector_backend)) {
+                                          steps, final_latent, &error, &vector_backend, &cancel_flag)) {
             throw std::runtime_error("Supertonic Engine: vector estimator failed: " + error);
         }
         latent = std::move(final_latent);
@@ -2687,6 +2709,10 @@ public:
             engine_->backend_device() != tts_cpp::BackendDevice::CPU) {
             engine_->warm_up(warm_text);
         }
+    }
+
+    std::string backend_name() const override {
+        return engine_->backend_name();
     }
 
     TtsSynthesis synthesize(const std::string & text) override {

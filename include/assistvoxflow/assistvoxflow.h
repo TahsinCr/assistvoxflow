@@ -189,6 +189,8 @@ typedef struct avf_tts_config_t {
 
 AVF_API avf_tts_config_t avf_tts_config_default(void);
 AVF_API avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tts);
+/* The caller must wait for active synthesis, option updates and cancellation
+ * calls to finish before freeing a TTS handle. Do not free it from a callback. */
 AVF_API void avf_tts_free(avf_tts_t * tts);
 AVF_API const char * avf_tts_active_backend(const avf_tts_t * tts);
 
@@ -400,6 +402,8 @@ typedef struct avf_audio_stream_telemetry_t {
 } avf_audio_stream_telemetry_t;
 
 AVF_API bool avf_audio_stream_get_telemetry(const avf_audio_stream_t * stream, avf_audio_stream_telemetry_t * out);
+/* Counts queued PCM discarded by clear_playback over the stream lifetime. */
+AVF_API uint64_t avf_audio_stream_playback_frames_discarded(const avf_audio_stream_t * stream);
 /* Declare that more stream PCM is expected. Clear this at normal end of stream. */
 AVF_API void avf_audio_stream_set_playback_expected(avf_audio_stream_t * stream, bool expected);
 /* While a clear is pending, write_playback reports zero frames until the device has drained it. */
@@ -529,6 +533,7 @@ AVF_API avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                                   size_t n_samples);
 /* Returns false when the session has no native audio device. */
 AVF_API bool avf_session_get_audio_telemetry(const avf_session_t * session, avf_audio_stream_telemetry_t * out);
+AVF_API uint64_t avf_session_playback_frames_discarded(const avf_session_t * session);
 AVF_API float avf_session_last_vad_prob(const avf_session_t * session);
 
 /* -------------------------------------------------------------------------- */

@@ -26,9 +26,11 @@ export class VoiceSession extends NativeHandle {
     this._stopped = false;
     this._stopPromise = null;
     this._speakPromise = null;
+    this._closePromise = null;
   }
 
   _enqueueUtterance(utt) {
+    if (this._iteratorError) return;
     if (this._asyncWaiters.length > 0) {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: utt, done: false });
@@ -163,7 +165,7 @@ export class VoiceSession extends NativeHandle {
   }
 
   start() {
-    if (this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
+    if (this._closePromise || this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
     native.sessionStart(this._h);
     if (this._stopped) {
       this._asyncItems.length = 0;
@@ -172,6 +174,7 @@ export class VoiceSession extends NativeHandle {
     this._stopped = false;
   }
   async stop() {
+    if (this._closePromise) return this._closePromise;
     if (this.closed || this._stopped) return Promise.resolve();
     this._stopPromise ??= Promise.resolve(native.sessionStop(this._h))
       .then(() => this._finishIterators(false), (error) => {
@@ -183,6 +186,10 @@ export class VoiceSession extends NativeHandle {
     return this._stopPromise;
   }
   close() {
+    void this.closeAsync();
+  }
+  closeAsync() {
+    if (this._closePromise) return this._closePromise;
     const close = () => {
       super.close();
       this._finishIterators(true);
@@ -190,13 +197,17 @@ export class VoiceSession extends NativeHandle {
     const pending = [this._stopPromise, this._speakPromise].filter(Boolean);
     if (pending.length > 0) {
       if (this._speakPromise) this.interrupt();
-      Promise.allSettled(pending).then(close);
-    } else close();
+      this._closePromise = Promise.allSettled(pending).then(close);
+    } else {
+      close();
+      this._closePromise = Promise.resolve();
+    }
+    return this._closePromise;
   }
   pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
   speak(text) { native.sessionSpeak(this._h, text); }
   async speakAsync(text) {
-    if (this._speakPromise || this._stopPromise) throw new Error('Session operation is already pending');
+    if (this._closePromise || this._speakPromise || this._stopPromise) throw new Error('Session operation is already pending');
     this._speakPromise = native.sessionSpeakAsync(this._h, text)
       .finally(() => { this._speakPromise = null; });
     return this._speakPromise;
@@ -209,6 +220,7 @@ export class VoiceSession extends NativeHandle {
       if (this._asyncItems.length > 0) {
         yield this._asyncItems.shift();
       } else {
+        if (this._iteratorError) throw this._iteratorError;
         const res = await new Promise((resolve) => this._asyncWaiters.push(resolve));
         if (res.error) throw res.error;
         if (res.done) break;

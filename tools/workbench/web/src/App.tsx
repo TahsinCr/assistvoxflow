@@ -1134,7 +1134,14 @@ export default function App() {
         addLog(`TTS_START: "${msg.text}"`);
       } else if (msg.type === 'tts_end' || msg.type === 'tts_done') {
         setTtsActive(false);
-        addLog(`TTS_END (${msg.wall_ms ?? 0} ms)`, 'ok');
+        if (msg.status === 'cancelled') {
+          player.stop();
+          addLog('Synthesis cancelled', 'warn');
+        } else if (msg.status === 'rejected') {
+          addLog('Synthesis rejected', 'warn');
+        } else {
+          addLog(`TTS_END (${msg.wall_ms ?? 0} ms)`, 'ok');
+        }
       } else if (msg.type === 'barge_in' || msg.type === 'interrupted') {
         player.stop();
         setTtsActive(false);

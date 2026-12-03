@@ -366,6 +366,7 @@ export interface AudioStreamTelemetry {
   renderFramesDropped: number;
   playbackFramesWritten: number;
   playbackFramesRendered: number;
+  playbackFramesDiscarded?: number;
   playbackUnderrunFrames: number;
   captureInputRate: number;
   captureOutputRate: number;
@@ -387,5 +388,6 @@ export class VoiceSession {
   [Symbol.asyncIterator](): AsyncIterableIterator<SttResult>;
   readonly closed: boolean;
   close(): void;
+  closeAsync(): Promise<void>;
   [Symbol.dispose](): void;
 }

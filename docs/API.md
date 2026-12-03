@@ -63,4 +63,12 @@ Native audio telemetry is available through `avf_audio_stream_get_telemetry()`, 
 
 Balbal supports up to 60 seconds per inference window. Use the streaming API to process longer recordings in bounded windows. GTCRN streaming accepts up to 16 seconds per call and at most two seconds of pending input. Drain output and retry a rejected batch without advancing the input.
 
+Python session iterators preserve accepted final transcripts in order and raise `OverflowError` when the consumer falls behind. The async Python subscriber has room for 64 results and at most one scheduled wakeup. The Node.js iterator reports overflow after delivering its accepted results. Use `await session.closeAsync()` in Node.js when the caller must wait for native cleanup.
+
+Supertonic checks cancellation between estimator steps when it runs per-step graphs. A fused GPU graph runs to completion before cancellation can be observed. A synthesis chunk may produce up to 120 seconds of audio. Use streaming for long text. Wait for active TTS calls to finish before closing a TTS handle.
+
+The playback discard counter measures frames intentionally removed by a playback clear. Take the totals after the stream has stopped when reconciling written, rendered and discarded frames. The new counter uses its own C accessor and retains the existing telemetry structure layout.
+
+Reset a streaming GTCRN handle after an inference error before submitting more PCM or STFT. Any samples already reported in the failed PCM call remain valid.
+
 Set `ASSISTVOXFLOW_CACHE` to share a model directory between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.

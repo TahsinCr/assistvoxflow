@@ -1901,6 +1901,7 @@ static napi_value js_session_audio_telemetry(napi_env env, napi_callback_info in
     set_prop_f64(env, snapshot, "captureInputRate", (double)counts.capture_input_rate);
     set_prop_f64(env, snapshot, "captureOutputRate", (double)counts.capture_output_rate);
     set_prop_f64(env, snapshot, "playbackRate", (double)counts.playback_rate);
+    set_prop_f64(env, snapshot, "playbackFramesDiscarded", (double)avf_session_playback_frames_discarded(w->handle));
     return snapshot;
 }
 

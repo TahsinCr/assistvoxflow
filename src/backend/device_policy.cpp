@@ -123,7 +123,8 @@ std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
 
 avf_status_t resolve_device(avf_backend_mode_t mode,
                             int32_t requested_device_index,
-                            ResolvedDevice & out) {
+                            ResolvedDevice & out,
+                            bool cpu_or_vulkan_only) {
     // Fast-path explicit CPU mode without loading or enumerating GPU drivers (Vulkan/Mesa/CUDA/OpenCL).
     if (mode == AVF_BACKEND_CPU && requested_device_index < 0) {
         out.ggml_index = 0;
@@ -140,6 +141,9 @@ avf_status_t resolve_device(avf_backend_mode_t mode,
         return core::fail(AVF_ERR_RUNTIME, "No GGML backend devices available");
     }
 
+    const auto supported = [cpu_or_vulkan_only](const avf_device_info_t & device) {
+        return !cpu_or_vulkan_only || device.type == AVF_DEVICE_CPU || device.vulkan_index >= 0;
+    };
     const avf_device_info_t * chosen = nullptr;
 
     if (requested_device_index >= 0) {
@@ -153,14 +157,14 @@ avf_status_t resolve_device(avf_backend_mode_t mode,
             return core::fail(AVF_ERR_INVALID_ARG,
                               "Requested device_index " + std::to_string(requested_device_index) + " is out of range");
         }
-        if (mode != AVF_BACKEND_AUTO && !matches_mode(*chosen, mode)) {
+        if (!supported(*chosen) || (mode != AVF_BACKEND_AUTO && !matches_mode(*chosen, mode))) {
             return core::fail(AVF_ERR_UNSUPPORTED_BACKEND,
                               std::string("Device '") + chosen->name + "' does not match requested backend mode");
         }
     } else {
         int best_score = -1;
         for (const auto & d : devs) {
-            if (!matches_mode(d, mode)) continue;
+            if (!supported(d) || !matches_mode(d, mode)) continue;
             const int sc = score_device(d);
             if (sc > best_score) {
                 best_score = sc;

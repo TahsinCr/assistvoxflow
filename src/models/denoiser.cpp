@@ -35,6 +35,7 @@ struct avf_denoiser {
     std::vector<float> in_fifo;
     size_t in_fifo_head = 0;
     bool has_previous_hop = false;
+    bool streaming_faulted = false;
     std::array<float, kGtcrnFft> windowed{};
     std::array<std::complex<float>, kGtcrnBins> fft_out{};
     std::array<std::complex<float>, kGtcrnBins> ifft_in{};
@@ -132,8 +133,14 @@ void avf_denoiser_free(avf_denoiser_t * denoiser) {
 
 void avf_denoiser_reset(avf_denoiser_t * denoiser) {
     if (!denoiser) return;
-    if (denoiser->session) denoiser->session->reset();
-    denoiser->reset_streaming_pcm();
+    try {
+        if (denoiser->session) denoiser->session->reset();
+        denoiser->reset_streaming_pcm();
+        denoiser->streaming_faulted = false;
+    } catch (const std::exception & error) {
+        denoiser->streaming_faulted = true;
+        assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
+    }
 }
 
 avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
@@ -142,11 +149,15 @@ avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
     if (!denoiser || !denoiser->session || !spec_frame_257x2 || !out_spec_frame_257x2) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid denoiser or STFT frame pointers");
     }
+    if (denoiser->streaming_faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
+    }
     try {
         denoiser->session->process_stft_frame(spec_frame_257x2, out_spec_frame_257x2);
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const std::exception & e) {
+        denoiser->streaming_faulted = true;
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
     }
 }
@@ -162,6 +173,9 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_denoiser_process_pcm");
     }
     *out_written = 0;
+    if (denoiser->streaming_faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
+    }
     constexpr size_t max_pending = 2 * 16000;
     constexpr size_t max_batch = 16 * 16000;
     const size_t pending = denoiser->in_fifo.size() - denoiser->in_fifo_head;
@@ -206,6 +220,7 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const std::exception & e) {
+        denoiser->streaming_faulted = true;
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
     }
 }
@@ -271,6 +286,9 @@ namespace assistvoxflow::audio {
 
 avf_status_t finish_denoiser_pcm(avf_denoiser_t & denoiser, DenoiserTail & out, size_t & written) {
     written = 0;
+    if (denoiser.streaming_faulted) {
+        return core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
+    }
     const size_t pending = denoiser.in_fifo.size() - denoiser.in_fifo_head;
     if (!denoiser.has_previous_hop && pending == 0) return AVF_OK;
     if (pending >= kGtcrnHop) {
@@ -290,6 +308,7 @@ avf_status_t finish_denoiser_pcm(avf_denoiser_t & denoiser, DenoiserTail & out, 
         written += pending == 0 ? kGtcrnHop : pending;
         return AVF_OK;
     } catch (const std::exception & e) {
+        denoiser.streaming_faulted = true;
         written = 0;
         return core::fail(AVF_ERR_RUNTIME, e.what());
     }

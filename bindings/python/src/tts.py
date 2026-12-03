@@ -6,6 +6,7 @@ import ctypes
 import queue
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ._marshal import NativeHandle, c_str, from_c_float_pointer, parse_backend
@@ -41,6 +42,8 @@ class TTS(NativeHandle):
         prewarm: bool = True,
         registry: ModelRegistry = DEFAULT_REGISTRY,
     ) -> None:
+        self._lifecycle_lock = threading.Lock()
+        self._active_calls = 0
         lib = get_lib()
         path = registry.resolve("tts", model, quant=quant)
         cfg = lib.avf_tts_config_default()
@@ -64,9 +67,28 @@ class TTS(NativeHandle):
         check(lib.avf_tts_create(ctypes.byref(cfg), ctypes.byref(handle)))
         super().__init__(lib, handle)
 
+    @contextmanager
+    def _native_call(self) -> Iterator[ctypes.c_void_p]:
+        with self._lifecycle_lock:
+            if self.closed:
+                raise RuntimeError("TTS handle is closed")
+            self._active_calls += 1
+        try:
+            yield self._handle
+        finally:
+            with self._lifecycle_lock:
+                self._active_calls -= 1
+
+    def close(self) -> None:
+        with self._lifecycle_lock:
+            if self._active_calls:
+                raise RuntimeError("Wait for active TTS calls to complete before closing")
+            super().close()
+
     @property
     def active_backend(self) -> str:
-        val = self._lib.avf_tts_active_backend(self._handle)
+        with self._native_call() as handle:
+            val = self._lib.avf_tts_active_backend(handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
     def set_options(
@@ -113,12 +135,14 @@ class TTS(NativeHandle):
             opts.stream_max_chunk_tokens = int(stream_max_chunk_tokens)
         if stream_adaptive is not None:
             opts.stream_adaptive = 1 if stream_adaptive else 0
-        check(self._lib.avf_tts_set_options(self._handle, ctypes.byref(opts)))
+        with self._native_call() as handle:
+            check(self._lib.avf_tts_set_options(handle, ctypes.byref(opts)))
         return self
 
     def synthesize(self, text: str) -> AudioData:
         buf = AvfAudioBuffer()
-        check(self._lib.avf_tts_synthesize(self._handle, text.encode("utf-8"), ctypes.byref(buf)))
+        with self._native_call() as handle:
+            check(self._lib.avf_tts_synthesize(handle, text.encode("utf-8"), ctypes.byref(buf)))
         return audio_from_c(buf)
 
     def stream(self, text: str, max_queued_chunks: int = 1) -> Iterator[AudioData]:
@@ -145,7 +169,8 @@ class TTS(NativeHandle):
 
         def _worker() -> None:
             try:
-                check(self._lib.avf_tts_synthesize_stream(self._handle, text.encode("utf-8"), _cb, None))
+                with self._native_call() as handle:
+                    check(self._lib.avf_tts_synthesize_stream(handle, text.encode("utf-8"), _cb, None))
             except BaseException as exc:
                 while not stop_flag.is_set():
                     try:
@@ -191,6 +216,8 @@ class TTS(NativeHandle):
             th.join()
 
     def cancel(self) -> None:
-        self._lib.avf_tts_cancel(self._handle)
+        with self._lifecycle_lock:
+            if not self.closed:
+                self._lib.avf_tts_cancel(self._handle)
 
     __call__ = synthesize

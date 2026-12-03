@@ -69,6 +69,7 @@ enum class BackendDevice : int {
 
 }
 // --- voice_controls.h (minimal Supertonic subset) ---
+#include <atomic>
 #include <string>
 namespace tts_cpp::controls {
 enum class EngineId : int { Supertonic = 2 };
@@ -2421,7 +2422,7 @@ private:
 void release_supertonic_thread_local_caches(uint64_t generation);
 
 struct SupertonicSynthSlotLock {
-    SupertonicSynthSlotLock();
+    explicit SupertonicSynthSlotLock(uint64_t generation);
     ~SupertonicSynthSlotLock();
     SupertonicSynthSlotLock(const SupertonicSynthSlotLock &) = delete;
     SupertonicSynthSlotLock & operator=(const SupertonicSynthSlotLock &) = delete;
@@ -2897,7 +2898,8 @@ bool supertonic_vector_loop_ggml(const supertonic_model & model,
                                   int total_steps,
                                   std::vector<float> & final_latent_out,
                                   std::string * error = nullptr,
-                                  std::string * backend_used = nullptr);
+                                  std::string * backend_used = nullptr,
+                                  const std::atomic<bool> * cancel = nullptr);
 
 bool supertonic_vector_trace_proj_ggml(const supertonic_model & model,
                                        const float * noisy_latent,

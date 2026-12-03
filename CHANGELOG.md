@@ -4,6 +4,21 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Report playback frames explicitly discarded by a clear without changing the existing C telemetry structure.
+- Add `VoiceSession.closeAsync()` for awaitable Node.js session cleanup.
+
+### Fixed
+
+- Validate Supertonic duration and step limits, check cancellation between per-step estimator graphs, and limit cache teardown to workers that used the closing model.
+- Validate additional Balbal tensor types and finite runtime options, and select devices supported by Balbal.
+- Report the initialized Whisper and Supertonic backends.
+- Finish in-flight native capture and drain the render reference during stop, contain worker errors, and prevent stale STT results from interrupting newer synthesis.
+- Propagate explicitly requested DSP initialization failures and require reset after a streaming GTCRN inference error.
+- Preserve accepted Python final transcripts with bounded async delivery and report live iterator overflow in Python and Node.js.
+- Bound browser duplex PCM in flight and report completed, cancelled, and rejected synthesis separately.
+
 ## [1.2.0-beta] - 2026-12-03
 
 ### Added

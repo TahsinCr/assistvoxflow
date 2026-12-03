@@ -1086,6 +1086,7 @@ if (fs.existsSync(WEB_DIST_DIR)) {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
+let pendingDuplexPcmFrames = 0;
 
 function isAllowedWsOrigin(originHeader: string | undefined): boolean {
   if (!originHeader) return true;
@@ -1203,11 +1204,25 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
   }
 
   // /ws/duplex
+  let pendingPcmFrames = 0;
   ws.on('message', async (data, isBinary) => {
     if (isBinary) {
-      const pcm = pcm16BytesToFloat32(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
+      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const frames = Math.floor(bytes.length / 2);
+      if (frames === 0 || ws.readyState !== WebSocket.OPEN) return;
+      if (pendingPcmFrames + frames > 32000 || pendingDuplexPcmFrames + frames > 64000) {
+        sendJson(ws, { type: 'error', detail: 'Duplex capture exceeded its PCM backlog limit' });
+        ws.close(1013, 'Capture backlog exceeded');
+        return;
+      }
+      const pcm = pcm16BytesToFloat32(bytes);
+      pendingPcmFrames += frames;
+      pendingDuplexPcmFrames += frames;
       void callWorker('duplex_pcm', { wsId, pcm }).catch((error) => {
         sendJson(ws, { type: 'error', detail: error.message });
+      }).finally(() => {
+        pendingPcmFrames -= frames;
+        pendingDuplexPcmFrames -= frames;
       });
       return;
     }
@@ -1228,8 +1243,9 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         });
         sendJson(ws, { type: 'ready' });
       } else if (msg.cmd === 'speak') {
-        await callWorker('duplex_speak', { ...msg, wsId });
-        sendJson(ws, { type: 'tts_done' });
+        const result = await callWorker('duplex_speak', { ...msg, wsId });
+        const status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'rejected';
+        sendJson(ws, { type: 'tts_done', status });
       } else if (msg.cmd === 'interrupt') {
         await callWorker('duplex_interrupt', { wsId });
         sendJson(ws, { type: 'interrupted' });

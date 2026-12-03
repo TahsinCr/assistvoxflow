@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -96,8 +97,19 @@ int main() {
         const char * be = avf_tts_active_backend(tts);
         CHECK(be != nullptr && std::strlen(be) > 0);
 
-        // 1. Batch synthesis
+        // A rejected duration must leave the handle reusable.
+        auto safety_options = avf_tts_runtime_options_default();
+        safety_options.speed = std::numeric_limits<float>::infinity();
+        CHECK(avf_tts_set_options(tts, &safety_options) == AVF_ERR_INVALID_ARG);
+        safety_options.speed = 1.0e-6f;
+        CHECK(avf_tts_set_options(tts, &safety_options) == AVF_OK);
         avf_audio_buffer_t batch{};
+        CHECK(avf_tts_synthesize(tts, "Merhaba dünya.", &batch) == AVF_ERR_RUNTIME);
+        CHECK(batch.samples == nullptr);
+        safety_options.speed = cfg.speed;
+        CHECK(avf_tts_set_options(tts, &safety_options) == AVF_OK);
+
+        // 1. Batch synthesis
         CHECK(avf_tts_synthesize(tts, "Merhaba dünya, yerel ses testi.", &batch) == AVF_OK);
         CHECK(batch.sample_rate > 0);
         CHECK(batch.n_samples > 0);
