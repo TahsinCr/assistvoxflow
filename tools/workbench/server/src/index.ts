@@ -1086,7 +1086,7 @@ if (fs.existsSync(WEB_DIST_DIR)) {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
-let pendingDuplexPcmFrames = 0;
+let duplexPcmInFlight = 0;
 
 function isAllowedWsOrigin(originHeader: string | undefined): boolean {
   if (!originHeader) return true;
@@ -1204,25 +1204,27 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
   }
 
   // /ws/duplex
-  let pendingPcmFrames = 0;
+  let connectionPcmInFlight = 0;
   ws.on('message', async (data, isBinary) => {
     if (isBinary) {
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       const frames = Math.floor(bytes.length / 2);
       if (frames === 0 || ws.readyState !== WebSocket.OPEN) return;
-      if (pendingPcmFrames + frames > 32000 || pendingDuplexPcmFrames + frames > 64000) {
+      // Reserve queue space for the IPC request even for very small packets.
+      const units = Math.max(frames, 256);
+      if (connectionPcmInFlight + units > 32000 || duplexPcmInFlight + units > 64000) {
         sendJson(ws, { type: 'error', detail: 'Duplex capture exceeded its PCM backlog limit' });
         ws.close(1013, 'Capture backlog exceeded');
         return;
       }
       const pcm = pcm16BytesToFloat32(bytes);
-      pendingPcmFrames += frames;
-      pendingDuplexPcmFrames += frames;
+      connectionPcmInFlight += units;
+      duplexPcmInFlight += units;
       void callWorker('duplex_pcm', { wsId, pcm }).catch((error) => {
         sendJson(ws, { type: 'error', detail: error.message });
       }).finally(() => {
-        pendingPcmFrames -= frames;
-        pendingDuplexPcmFrames -= frames;
+        connectionPcmInFlight -= units;
+        duplexPcmInFlight -= units;
       });
       return;
     }
