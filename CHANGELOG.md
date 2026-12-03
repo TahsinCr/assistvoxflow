@@ -7,23 +7,39 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - Expose sample-rate-aware native audio telemetry in C, Python, Node.js, and Workbench.
+- Add `VoiceSession.speakAsync()` to the Node.js SDK so native synthesis can run without blocking the event loop.
+- Add `AVF_WHISPER_FULL_AUDIO_CTX=1` to use Whisper's full audio context for short batch and streaming inputs.
 
 ### Changed
 
-- Route local-device Workbench duplex through native VoiceSession capture and playback.
+- Route local-device Workbench duplex through native VoiceSession capture and playback, and serialize model and session lifecycle operations.
+- Make Linux glibc allocator tuning opt-in through `AVF_TUNE_ALLOCATOR=1`.
+- Limit individual Balbal inference windows to 60 seconds. Use streaming for longer recordings.
+- Document that agreed streaming transcripts can be revised until the final event.
+- Allow manual PyPI and npm publishing from the release workflow alongside tag-triggered publishing.
+- Update the Workbench to Lucide React 1.84.0 and simplify the PyPI and npm badge labels in both READMEs.
 
 ### Fixed
 
 - Preserve linear resampler state on output-capacity errors and bound streaming GTCRN buffering.
-- Validate Balbal inference tensor shapes and limits, and release graph and worker resources on failure.
-- Distinguish playback end from underruns and order ring clearing before new PCM writes.
+- Check Balbal's selected backend, GGUF metadata and tensor shapes, and release graph and worker resources on inference failure.
+- Distinguish playback end from underruns, account for queued playback during barge-in, and acknowledge ring clearing before new PCM writes.
+- Report DSP and VAD errors to session callers and enforce the utterance limit across the entire captured span.
 - Roll back voice session startup if a worker or audio device fails to start.
 - Preserve valid audio configuration defaults and smoke tests in reduced-feature builds.
-- Preserve spoken repetitions, require agreed text for STT-confirmed interruption, and reject overlapping TTS inference and option changes.
+- Use the same Whisper log-probability filtering in batch and streaming recognition, and preserve spoken repetitions.
+- Require agreed or final text for STT-confirmed interruption and reject overlapping TTS inference and option changes on the same handle.
 - Release Supertonic graph caches held by live synthesis workers before freeing their model backend.
-- Reserve a Node.js final-transcript drain slot, surface overload, and scope Workbench synthesis cancellation to its connection.
-- Reset Silero state before screening an independently transcribed file.
-- Publish the verified npm tarball using its absolute path.
+- Bound Node.js callback queues, reserve space to finish delivering queued final transcripts on stop, and report final transcript overload to callers.
+- Scope Workbench synthesis cancellation to the requesting connection and prevent callbacks from closed sessions reaching new sessions.
+- Validate Silero thresholds and reset recurrent state before screening each independently transcribed file.
+- Correct the Python SDK type check for `ctypes` field descriptors in audio telemetry.
+- Publish the verified npm tarball by absolute path and attach npm provenance through Trusted Publishing.
+- Allow extra startup time for virtual PulseAudio devices in Linux CI and print audio counters when the duplex smoke test times out.
+
+### Security
+
+- Restrict Workbench browser WebSocket upgrades to loopback origins.
 
 ## [1.1.0-beta] - 2026-12-02
 
