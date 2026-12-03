@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(assistvoxflow VERSION 1.1.0 LANGUAGES C CXX)
+project(assistvoxflow VERSION 1.2.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 

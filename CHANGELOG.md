@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.2.0-beta] - 2026-12-03
+
 ### Added
 
 - Expose sample-rate-aware native audio telemetry in C, Python, Node.js, and Workbench.
@@ -124,6 +126,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target microphone, playback device, and audio routing before relying on it.
 
-[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.1.0-beta...main
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.2.0-beta...main
+[1.2.0-beta]: https://github.com/TahsinCr/assistvoxflow/compare/v1.1.0-beta...v1.2.0-beta
 [1.1.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.1.0-beta
 [1.0.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta
