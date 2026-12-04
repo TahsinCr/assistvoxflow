@@ -856,7 +856,7 @@ void ggml_opt_result_loss(ggml_opt_result_t result, double * loss, double * unc)
         // If the loss is per datapoint it was scaled by 1.0f/opt_period for each physical batch.
         const float loss_scaled = result->loss_per_datapoint ? loss*result->opt_period : loss;
         sum         += loss_scaled;
-        sum_squared += loss_scaled*loss_scaled;
+        sum_squared += static_cast<double>(loss_scaled) * loss_scaled;
     }
 
     const double mean = sum/nbatches;
