@@ -30,7 +30,7 @@ vendored component under `third_party/`.
      `src/models/gtcrn/include/avf_ggml_compat.h` and
      `src/models/gtcrn/gtcrn_shim.cpp`.
 
-5. miniaudio (`third_party/miniaudio/miniaudio.h`)
+5. miniaudio (`src/audio/miniaudio.h`)
    - Upstream: https://github.com/mackron/miniaudio
    - Version: v0.11.24 (2026-01-17)
    - License: Public Domain (Unlicense) or MIT-0 (see end of `miniaudio.h`)

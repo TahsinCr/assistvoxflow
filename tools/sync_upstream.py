@@ -21,7 +21,7 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
 
 def sync_miniaudio(repo_dir: Path, apply: bool) -> None:
     src = repo_dir / "miniaudio.h"
-    dst = ROOT / "third_party" / "miniaudio" / "miniaudio.h"
+    dst = ROOT / "src" / "audio" / "miniaudio.h"
     if not src.is_file():
         raise FileNotFoundError(f"Missing miniaudio.h in {repo_dir}")
     print(f"[miniaudio] {src} -> {dst}")
@@ -48,8 +48,8 @@ def sync_qvac_ggml(repo_dir: Path, apply: bool) -> None:
 
 
 def sync_whisper(repo_dir: Path, apply: bool) -> None:
-    dst = ROOT / "third_party" / "whisper.cpp"
-    print(f"[whisper.cpp] sync core cmake/include/src -> {dst} (preserving PATCHES.md & test Silero model)")
+    dst = ROOT / "src" / "models" / "whisper"
+    print(f"[whisper.cpp] sync core header/source -> {dst}")
     if apply:
         for sub in ("cmake", "include", "src", "CMakeLists.txt", "LICENSE", "AUTHORS"):
             s_path = repo_dir / sub

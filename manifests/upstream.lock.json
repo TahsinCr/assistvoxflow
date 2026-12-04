@@ -15,16 +15,16 @@
       "repository": "https://github.com/ggml-org/whisper.cpp",
       "version": "1.9.4",
       "upstream_pin": "927cfce3",
-      "patches": "third_party/whisper.cpp/PATCHES.md (QVAC mobile/GPU patches)",
+      "patches": "QVAC mobile/GPU patches (src/models/whisper/whisper_fit_memory.h, src/models/whisper/whisper_logits_slice.h)",
       "license": "MIT",
-      "target_path": "third_party/whisper.cpp",
+      "target_path": "src/models/whisper",
       "status": "integrated"
     },
     "qvac-speech": {
       "repository": "https://github.com/tetherto/qvac-fabric-speech.cpp",
       "commit": "931b63be72e825671e3adc996139dd3a755d39a6",
       "license": "MIT",
-      "target_path": "third_party/qvac-speech",
+      "target_path": "src/models/supertonic",
       "status": "integrated",
       "included_components": [
         "engines/whisper-gpu-picker.h",
@@ -35,18 +35,18 @@
       "repository": "https://github.com/0xShug0/audio.cpp",
       "commit": "f4e28c7",
       "license": "Apache-2.0",
-      "target_path": "third_party/gtcrn",
+      "target_path": "src/models/gtcrn",
       "status": "integrated",
       "modifications": [
-        "third_party/gtcrn/include/avf_ggml_compat.h",
-        "src/models/avf_gtcrn_shim.cpp"
+        "src/models/gtcrn/include/avf_ggml_compat.h",
+        "src/models/gtcrn/gtcrn_shim.cpp"
       ]
     },
     "miniaudio": {
       "repository": "https://github.com/mackron/miniaudio",
       "version": "0.11.24",
       "license": "Public Domain / MIT-0",
-      "target_path": "third_party/miniaudio/miniaudio.h",
+      "target_path": "src/audio/miniaudio.h",
       "status": "integrated"
     },
     "webrtc-audio-processing": {

@@ -191,9 +191,6 @@ if (AVF_ENABLE_AEC3 OR AVF_ENABLE_AGC2)
     endif()
 endif()
 if (AVF_ENABLE_AUDIO_IO)
-    target_include_directories(assistvoxflow PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio"
-    )
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_AUDIO_IO)
     if (UNIX AND NOT APPLE)
         find_package(Threads REQUIRED)
