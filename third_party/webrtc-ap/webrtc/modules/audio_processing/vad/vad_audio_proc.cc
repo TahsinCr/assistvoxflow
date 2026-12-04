@@ -267,7 +267,7 @@ void VadAudioProc::Rms(double* rms, size_t length_rms) {
   for (size_t i = 0; i < kNum10msSubframes; i++) {
     rms[i] = 0;
     for (size_t n = 0; n < kNumSubframeSamples; n++, offset++)
-      rms[i] += audio_buffer_[offset] * audio_buffer_[offset];
+      rms[i] += static_cast<double>(audio_buffer_[offset]) * audio_buffer_[offset];
     rms[i] = sqrt(rms[i] / kNumSubframeSamples);
   }
 }
