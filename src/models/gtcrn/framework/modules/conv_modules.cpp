@@ -288,11 +288,11 @@ core::TensorValue build_conv1d_pertap_fast_path(
 }
 
 int64_t conv2d_output_dim(int64_t input, int kernel, int stride, int padding, int dilation) {
-    return (input + 2 * padding - dilation * (kernel - 1) - 1) / stride + 1;
+    return (input + static_cast<int64_t>(2) * padding - static_cast<int64_t>(dilation) * (kernel - 1) - 1) / stride + 1;
 }
 
 int64_t conv3d_output_dim(int64_t input, int kernel, int stride, int padding, int dilation) {
-    return (input + 2 * padding - dilation * (kernel - 1) - 1) / stride + 1;
+    return (input + static_cast<int64_t>(2) * padding - static_cast<int64_t>(dilation) * (kernel - 1) - 1) / stride + 1;
 }
 
 int64_t conv_transpose1d_output_frames(const ConvTranspose1dConfig & config, int64_t input_frames) {

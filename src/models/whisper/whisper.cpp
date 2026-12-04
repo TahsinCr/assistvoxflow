@@ -916,10 +916,10 @@ struct whisper_state {
 
     // (Re)compute the banded attention mask for a given context length.
     void compute_window_mask(int n_ctx, int half_w) {
-        window_mask_data.resize(n_ctx * n_ctx);
+        window_mask_data.resize(static_cast<size_t>(n_ctx) * n_ctx);
         for (int i = 0; i < n_ctx; ++i) {
             for (int j = 0; j < n_ctx; ++j) {
-                window_mask_data[i * n_ctx + j] =
+                window_mask_data[static_cast<size_t>(i) * n_ctx + j] =
                     (std::abs(i - j) <= half_w) ? 0.0f : -INFINITY;
             }
         }
@@ -1743,7 +1743,7 @@ static bool whisper_model_load(struct whisper_model_loader * loader, whisper_con
         read_safe(loader, filters.n_mel);
         read_safe(loader, filters.n_fft);
 
-        filters.data.resize(filters.n_mel * filters.n_fft);
+        filters.data.resize(static_cast<size_t>(filters.n_mel) * filters.n_fft);
         loader->read(loader->context, filters.data.data(), filters.data.size() * sizeof(float));
         BYTESWAP_FILTERS(filters);
     }
@@ -2379,8 +2379,8 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
             const bool layer_needs_mask = window_mask && il <= last_window_layer;
 
             if (wctx.params.flash_attn && !layer_needs_mask) {
-                ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, n_ctx*n_state, 0)));
-                ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, n_ctx*n_state, 0)));
+                ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, static_cast<int64_t>(n_ctx)*n_state, 0)));
+                ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, static_cast<int64_t>(n_ctx)*n_state, 0)));
 
                 struct ggml_tensor * K =
                     ggml_view_3d(ctx0, kv_pad.k,
@@ -2560,20 +2560,20 @@ static struct ggml_cgraph * whisper_build_graph_cross(
         struct ggml_tensor * v;
 
         if (wctx.params.flash_attn) {
-            k = ggml_view_1d(ctx0, wstate.kv_cross.k, n_state*n_ctx,
-                    (ggml_element_size(wstate.kv_cross.k)*n_state)*(il*n_ctx_pad));
+            k = ggml_view_1d(ctx0, wstate.kv_cross.k, static_cast<int64_t>(n_state)*n_ctx,
+                    (ggml_element_size(wstate.kv_cross.k)*n_state)*(static_cast<size_t>(il)*n_ctx_pad));
 
-            v = ggml_view_1d(ctx0, wstate.kv_cross.v, n_state*n_ctx,
-                    (ggml_element_size(wstate.kv_cross.v)*n_state)*(il*n_ctx_pad));
+            v = ggml_view_1d(ctx0, wstate.kv_cross.v, static_cast<int64_t>(n_state)*n_ctx,
+                    (ggml_element_size(wstate.kv_cross.v)*n_state)*(static_cast<size_t>(il)*n_ctx_pad));
         } else {
             Vcross = ggml_transpose(ctx0, ggml_reshape_2d(ctx0, Vcross, n_state, n_ctx));
 
-            k = ggml_view_1d(ctx0, wstate.kv_cross.k, n_state*n_ctx,
-                    (ggml_element_size(wstate.kv_cross.k)*n_state)*(il*n_ctx));
+            k = ggml_view_1d(ctx0, wstate.kv_cross.k, static_cast<int64_t>(n_state)*n_ctx,
+                    (ggml_element_size(wstate.kv_cross.k)*n_state)*(static_cast<size_t>(il)*n_ctx));
 
             v = ggml_view_2d(ctx0, wstate.kv_cross.v, n_ctx, n_state,
                     (   n_ctx)*ggml_element_size(wstate.kv_cross.v),
-                    (il*n_ctx)*ggml_element_size(wstate.kv_cross.v)*n_state);
+                    (static_cast<size_t>(il)*n_ctx)*ggml_element_size(wstate.kv_cross.v)*n_state);
         }
 
         ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcross, k));
@@ -2820,20 +2820,20 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
                 struct ggml_tensor * v;
 
                 if (wctx.params.flash_attn) {
-                    k = ggml_view_1d(ctx0, kv_self.k, n_tokens*n_state,
-                            (ggml_element_size(kv_self.k)*n_state)*(il*n_ctx + kv_head));
+                    k = ggml_view_1d(ctx0, kv_self.k, static_cast<int64_t>(n_tokens)*n_state,
+                            (ggml_element_size(kv_self.k)*n_state)*(static_cast<size_t>(il)*n_ctx + kv_head));
 
-                    v = ggml_view_1d(ctx0, kv_self.v, n_tokens*n_state,
-                            (ggml_element_size(kv_self.v)*n_state)*(il*n_ctx + kv_head));
+                    v = ggml_view_1d(ctx0, kv_self.v, static_cast<int64_t>(n_tokens)*n_state,
+                            (ggml_element_size(kv_self.v)*n_state)*(static_cast<size_t>(il)*n_ctx + kv_head));
                 } else {
                     Vcur = ggml_transpose(ctx0, ggml_reshape_2d(ctx0, Vcur, n_state, n_tokens));
 
-                    k = ggml_view_1d(ctx0, kv_self.k, n_tokens*n_state,
-                            (ggml_element_size(kv_self.k)*n_state)*(il*n_ctx + kv_head));
+                    k = ggml_view_1d(ctx0, kv_self.k, static_cast<int64_t>(n_tokens)*n_state,
+                            (ggml_element_size(kv_self.k)*n_state)*(static_cast<size_t>(il)*n_ctx + kv_head));
 
                     v = ggml_view_2d(ctx0, kv_self.v, n_tokens, n_state,
                             (   n_ctx)*ggml_element_size(kv_self.v),
-                            (il*n_ctx)*ggml_element_size(kv_self.v)*n_state + kv_head*ggml_element_size(kv_self.v));
+                            (static_cast<size_t>(il)*n_ctx)*ggml_element_size(kv_self.v)*n_state + kv_head*ggml_element_size(kv_self.v));
                 }
 
                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, k));
@@ -3200,14 +3200,14 @@ static bool whisper_decode_internal(
         }
     }
 
-    logits_out.resize(n_tokens*n_vocab);
+    logits_out.resize(static_cast<size_t>(n_tokens)*n_vocab);
     const int n_logits_rows = (int) logits->ne[1]; // < n_tokens when the graph sliced unused rows off
     for (int i = 0; i < n_tokens; i++) {
         if (batch.logits[i] == 0) {
             continue;
         }
         const int src_row = i - (n_tokens - n_logits_rows);
-        ggml_backend_tensor_get(logits, logits_out.data() + (n_vocab*i), sizeof(float)*(n_vocab*src_row), sizeof(float)*n_vocab);
+        ggml_backend_tensor_get(logits, logits_out.data() + (static_cast<size_t>(n_vocab)*i), sizeof(float)*(static_cast<size_t>(n_vocab)*src_row), sizeof(float)*n_vocab);
     }
 
     if (batch.n_tokens > 1) {
@@ -3406,7 +3406,7 @@ static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const
             }
             // handle n_fft remainder
             for (; k < n_fft; k++) {
-                sum += fft_out[k] * filters.data[j * n_fft + k];
+                sum += static_cast<double>(fft_out[k]) * filters.data[static_cast<size_t>(j) * n_fft + k];
             }
             sum = log10(std::max(sum, 1e-10));
             mel.data[j * mel.n_len + i] = sum;
@@ -3466,7 +3466,7 @@ static bool log_mel_spectrogram(
     mel.n_len     = (samples_padded.size() - frame_size) / frame_step;
     // Calculate semi-padded sample length to ensure compatibility
     mel.n_len_org = 1 + (n_samples + stage_2_pad - frame_size) / frame_step;
-    mel.data.resize(mel.n_mel * mel.n_len);
+    mel.data.resize(static_cast<size_t>(mel.n_mel) * mel.n_len);
 
     {
         std::vector<std::thread> workers(n_threads - 1);
@@ -3649,7 +3649,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
         WHISPER_LOG_INFO("%s: alignment heads masks size = %ld B\n", __func__, memory_size);
     }
 
-    state->logits.reserve(ctx->vocab.n_vocab * ctx->model.hparams.n_text_ctx);
+    state->logits.reserve(static_cast<size_t>(ctx->vocab.n_vocab) * ctx->model.hparams.n_text_ctx);
 
     state->batch = whisper_batch_init(ctx->model.hparams.n_text_ctx, WHISPER_MAX_DECODERS);
 
@@ -4071,8 +4071,8 @@ int whisper_set_mel_with_state(
     state->mel.n_len_org = n_len;
     state->mel.n_mel     = n_mel;
 
-    state->mel.data.resize(n_len*n_mel);
-    memcpy(state->mel.data.data(), data, n_len*n_mel*sizeof(float));
+    state->mel.data.resize(static_cast<size_t>(n_len)*n_mel);
+    memcpy(state->mel.data.data(), data, static_cast<size_t>(n_len)*n_mel*sizeof(float));
 
     return 0;
 }
