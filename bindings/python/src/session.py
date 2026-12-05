@@ -284,9 +284,28 @@ class VoiceSession(NativeHandle):
         super().__init__(lib, handle)
 
     def close(self) -> None:
-        if not self.closed:
+        if self.closed:
+            return
+        if not hasattr(self._lib, "avf_session_close_ref"):
             self.stop()
             super().close()
+            return
+        error: tuple[int, str] | None = None
+        try:
+            check(self._lib.avf_session_close_ref(ctypes.byref(self._handle)))
+        except AssistVoxFlowError as failure:
+            error = (failure.status, str(failure))
+            raise
+        finally:
+            if self.closed:
+                self._finish_transcripts(error)
+
+    def _finish_transcripts(self, error: tuple[int, str] | None) -> None:
+        with self._async_lock:
+            self._stopped = True
+            self._utterances.finish(error)
+            for subscriber in self._async_queues:
+                subscriber.finish(error)
 
     def __enter__(self) -> VoiceSession:
         self.start()
@@ -331,11 +350,7 @@ class VoiceSession(NativeHandle):
             raise
         finally:
             if error is None or not self.is_running:
-                with self._async_lock:
-                    self._stopped = True
-                    self._utterances.finish(error)
-                    for subscriber in self._async_queues:
-                        subscriber.finish(error)
+                self._finish_transcripts(error)
 
     @property
     def is_running(self) -> bool:

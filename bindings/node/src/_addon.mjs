@@ -79,6 +79,12 @@ export class NativeHandle {
     return this.#handle === null;
   }
 
+  _takeHandle() {
+    const handle = this.#handle;
+    this.#handle = null;
+    return handle;
+  }
+
   close() {
     if (!this.closed) {
       const handle = this.#handle;

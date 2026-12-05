@@ -390,6 +390,12 @@ public:
     }
     void start() { check(avf_session_start(handle_.get())); }
     void stop() { check(avf_session_stop(handle_.get())); }
+    void close() {
+        auto * raw = handle_.get();
+        const auto status = avf_session_close_ref(&raw);
+        if (!raw) handle_.release();
+        check(status);
+    }
     bool is_running() const { return avf_session_is_running(handle_.get()); }
     void speak(const std::string & text) { check(avf_session_speak_text(handle_.get(), text.c_str())); }
     void interrupt() { avf_session_interrupt(handle_.get()); }

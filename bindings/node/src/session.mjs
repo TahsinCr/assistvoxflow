@@ -187,21 +187,36 @@ export class VoiceSession extends NativeHandle {
     return this._stopPromise;
   }
   close() {
-    void this.closeAsync();
+    void this.closeAsync().catch(() => {});
   }
   closeAsync() {
     if (this._closePromise) return this._closePromise;
     const close = () => {
-      super.close();
-      this._finishIterators(true);
+      try {
+        const handle = this._takeHandle();
+        if (handle) native.sessionClose(handle);
+      } catch (error) {
+        this._iteratorError ??= error;
+        throw error;
+      } finally {
+        this._finishIterators(true);
+      }
     };
-    const pending = [this._stopPromise, this._speakPromise].filter(Boolean);
+    const stop = this._stopPromise;
+    const pending = [stop, this._speakPromise].filter(Boolean);
     if (pending.length > 0) {
       if (this._speakPromise) this.interrupt();
-      this._closePromise = Promise.allSettled(pending).then(close);
+      this._closePromise = Promise.allSettled(pending).then(results => {
+        close();
+        if (stop && results[0].status === 'rejected') throw results[0].reason;
+      });
     } else {
-      close();
-      this._closePromise = Promise.resolve();
+      try {
+        close();
+        this._closePromise = Promise.resolve();
+      } catch (error) {
+        this._closePromise = Promise.reject(error);
+      }
     }
     return this._closePromise;
   }

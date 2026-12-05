@@ -1915,7 +1915,9 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
             napi_throw_error(env, NULL, "Wait for session work to complete before closing");
             return NULL;
         }
-        release_session_resources(w, napi_tsfn_abort);
+        const avf_status_t status = avf_session_close_ref(&w->handle);
+        if (!w->handle) release_session_resources(w, napi_tsfn_abort);
+        if (!check_avf(env, status)) return NULL;
     }
     return NULL;
 }

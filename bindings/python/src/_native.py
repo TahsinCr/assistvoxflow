@@ -583,6 +583,9 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_create.restype = c_int32
     lib.avf_session_free.argtypes = [c_void_p]
     lib.avf_session_free.restype = None
+    if hasattr(lib, "avf_session_close_ref"):
+        lib.avf_session_close_ref.argtypes = [POINTER(c_void_p)]
+        lib.avf_session_close_ref.restype = c_int32
     lib.avf_session_start.argtypes = [c_void_p]
     lib.avf_session_start.restype = c_int32
     lib.avf_session_stop.argtypes = [c_void_p]
