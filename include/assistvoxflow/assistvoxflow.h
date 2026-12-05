@@ -520,6 +520,8 @@ AVF_API void avf_session_free(avf_session_t * session);
  * A call from a session callback is rejected without consuming the handle. Serialize with all
  * other calls on this handle. Use stop instead when the session must remain available for retry. */
 AVF_API avf_status_t avf_session_close(avf_session_t * session);
+/* Like close. Sets *session to NULL when ownership is consumed, including on stop failure. */
+AVF_API avf_status_t avf_session_close_ref(avf_session_t ** session);
 
 AVF_API avf_status_t avf_session_start(avf_session_t * session);
 /* Finalizes active speech and waits for queued work. Call from outside session callbacks. */

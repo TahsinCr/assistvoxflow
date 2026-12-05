@@ -9,19 +9,21 @@
 namespace assistvoxflow::core {
 
 namespace {
-thread_local std::string g_last_error;
+thread_local char g_last_error[2048]{};
 }
 
-void set_last_error(const std::string & msg) {
-    g_last_error = msg;
+void set_last_error(std::string_view msg) noexcept {
+    const size_t n = msg.size() < sizeof(g_last_error) ? msg.size() : sizeof(g_last_error) - 1;
+    if (n != 0) std::memmove(g_last_error, msg.data(), n);
+    g_last_error[n] = '\0';
 }
 
-void clear_last_error() {
-    g_last_error.clear();
+void clear_last_error() noexcept {
+    g_last_error[0] = '\0';
 }
 
-const char * get_last_error() {
-    return g_last_error.c_str();
+const char * get_last_error() noexcept {
+    return g_last_error;
 }
 
 void configure_allocator_for_large_models() {

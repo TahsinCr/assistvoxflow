@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 #include "models/balbal/mel_stream_cache.hpp"
 #include "models/stt_internal.hpp"
 #include "models/stt_window.hpp"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -320,7 +322,7 @@ extern "C" {
 
 avf_status_t avf_stt_stream_create(avf_stt_t * stt,
                                    const avf_stt_stream_config_t * config,
-                                   avf_stt_stream_t ** out_stream) {
+                                   avf_stt_stream_t ** out_stream) try {
     if (!stt || !config || !out_stream || config->struct_size < sizeof(avf_stt_stream_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stt or avf_stt_stream_config_t");
     }
@@ -338,7 +340,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     }
     assistvoxflow::core::clear_last_error();
 
-    auto * s = new avf_stt_stream();
+    auto s = std::make_unique<avf_stt_stream>();
     s->stt = stt;
     s->auto_step = (config->step_ms <= 0);
     s->step_ms = config->step_ms;
@@ -360,10 +362,11 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     const bool cpu_like = ab.empty() || ab.rfind("cpu", 0) == 0 || ab.rfind("CPU", 0) == 0;
     s->min_step_ms = cpu_like ? 500 : 250;
 
-    *out_stream = s;
+    *out_stream = s.release();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
-
 void avf_stt_stream_free(avf_stt_stream_t * stream) {
     delete stream;
 }
@@ -373,7 +376,7 @@ void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     stream->audio_window.clear();
     stream->balbal_mel_cache.reset();
     if (stream->audio_window.capacity() > 480000) {
-        stream->audio_window.shrink_to_fit();
+        std::vector<float>().swap(stream->audio_window);
     }
     stream->samples_since_last_step = 0;
     stream->prev_words.clear();
@@ -391,7 +394,7 @@ avf_stt_stream_mode_t avf_stt_stream_active_mode(const avf_stt_stream_t * stream
 
 avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
                                      const float * samples_16k_f32,
-                                     size_t n_samples) {
+                                     size_t n_samples) try {
     if (!stream || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream or PCM");
     }
@@ -400,9 +403,8 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     if (n_samples > static_cast<size_t>((std::numeric_limits<int>::max)()) - stream->window_size()) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream input exceeds sample count limit");
     }
-    if (!std::all_of(samples_16k_f32, samples_16k_f32 + n_samples,
-                     [](float sample) { return std::isfinite(sample); })) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream PCM input contains NaN or Inf");
+    if (!assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream PCM input must be finite and within [-16, 16]");
     }
     const size_t limit = static_cast<size_t>(stream->max_window_ms) * 16;
     while (n_samples != 0) {
@@ -424,10 +426,12 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
         return stream->run_step(stream->window_size(), false);
     }
     return AVF_OK;
+} catch (...) {
+    avf_stt_stream_reset(stream);
+    return assistvoxflow::core::exception_status();
 }
-
 avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
-                                  avf_stt_result_t * out_final) {
+                                  avf_stt_result_t * out_final) try {
     if (!stream) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream");
     if (out_final) *out_final = {};
     const auto status = stream->run_step(stream->window_size(), true);
@@ -449,6 +453,8 @@ avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
     }
     avf_stt_stream_reset(stream);
     return AVF_OK;
+} catch (...) {
+    avf_stt_stream_reset(stream);
+    return assistvoxflow::core::exception_status();
 }
-
 } // extern "C"

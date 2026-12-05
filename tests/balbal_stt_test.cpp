@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -99,6 +100,28 @@ int main() {
         CHECK(avf_stt_create(&scfg, &stt) == AVF_OK);
         CHECK(stt != nullptr);
         CHECK(std::strcmp(avf_stt_engine_name(stt), "balbal") == 0);
+
+        const char * invalid_wav = "avf_invalid_stt_pcm.wav";
+        std::vector<float> bad_pcm(4800, 0.25f);
+        bad_pcm[0] = std::numeric_limits<float>::quiet_NaN();
+        const avf_audio_buffer_t bad_audio{bad_pcm.data(), bad_pcm.size(), 16000, 1, 0.3f};
+        CHECK(avf_audio_save_wav(invalid_wav, &bad_audio) == AVF_OK);
+        avf_stt_result_t invalid_result{};
+        CHECK(avf_stt_transcribe_file(stt, invalid_wav, nullptr, nullptr, &invalid_result) == AVF_ERR_INVALID_ARG);
+        CHECK(std::strstr(avf_last_error(), "Decoded STT PCM") != nullptr);
+        std::remove(invalid_wav);
+
+        auto fault_cfg = avf_stt_stream_config_default();
+        fault_cfg.step_ms = 200;
+        fault_cfg.on_transcript = [](const char *, const char *, bool, void *) { throw std::bad_alloc(); };
+        avf_stt_stream_t * fault_stream = nullptr;
+        CHECK(avf_stt_stream_create(stt, &fault_cfg, &fault_stream) == AVF_OK);
+        CHECK(avf_stt_stream_push_pcm(fault_stream, wav.samples, 4800) == AVF_ERR_RUNTIME);
+        CHECK(std::strcmp(avf_last_error(), "Out of memory") == 0);
+        CHECK(avf_stt_stream_flush(fault_stream, &invalid_result) == AVF_OK);
+        CHECK(invalid_result.text && invalid_result.text[0] == '\0');
+        avf_stt_result_free(&invalid_result);
+        avf_stt_stream_free(fault_stream);
 
         avf_stt_runtime_options_t ropts = avf_stt_runtime_options_default();
         ropts.balbal_itn = 1;

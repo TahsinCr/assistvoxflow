@@ -329,7 +329,7 @@ avf_resampler_config_t avf_resampler_config_default(void) {
 }
 
 avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
-                                  avf_resampler_t ** out_resampler) {
+                                  avf_resampler_t ** out_resampler) try {
     if (!config || !out_resampler || config->struct_size < sizeof(avf_resampler_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid resampler config or output pointer");
     }
@@ -342,13 +342,12 @@ avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
     }
     assistvoxflow::core::clear_last_error();
 
-    auto * r = new avf_resampler();
+    auto r = std::make_unique<avf_resampler>();
     r->in_channels = config->in_channels;
     r->out_channels = config->out_channels;
 
     if (config->quality == AVF_RESAMPLE_SINC && config->in_channels == config->out_channels) {
         if (!r->sinc.init(config->in_sample_rate, config->out_sample_rate, config->in_channels)) {
-            delete r;
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize polyphase sinc resampler");
         }
         r->use_polyphase_sinc = true;
@@ -364,15 +363,15 @@ avf_status_t avf_resampler_create(const avf_resampler_config_t * config,
         dc_cfg.resampling.linear.lpfOrder = (config->quality == AVF_RESAMPLE_SINC) ? 8 : 2;
 
         if (ma_data_converter_init(&dc_cfg, nullptr, &r->converter) != MA_SUCCESS) {
-            delete r;
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio data converter");
         }
     }
 
-    *out_resampler = r;
+    *out_resampler = r.release();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
-
 void avf_resampler_free(avf_resampler_t * resampler) {
     if (!resampler) return;
     if (!resampler->use_polyphase_sinc) {
@@ -548,7 +547,26 @@ avf_status_t avf_audio_load_file(const char * path,
         }
 #endif
 
-        std::vector<float> pcm;
+        std::unique_ptr<float, decltype(&std::free)> pcm(nullptr, std::free);
+        size_t size = 0;
+        size_t capacity = 0;
+        const auto reserve_tail = [&](size_t count) {
+            constexpr size_t max_samples = std::numeric_limits<size_t>::max() / sizeof(float);
+            if (count > max_samples - size) throw std::length_error("Decoded PCM exceeds audio buffer size");
+            const size_t total = size + count;
+            if (total > capacity) {
+                const size_t grown = capacity + std::min(capacity / 2, max_samples - capacity);
+                const size_t next = std::max(total, grown);
+                auto * previous = pcm.release();
+                auto * buffer = static_cast<float *>(std::realloc(previous, next * sizeof(float)));
+                if (!buffer) {
+                    pcm.reset(previous);
+                    throw std::bad_alloc();
+                }
+                pcm.reset(buffer);
+                capacity = next;
+            }
+        };
         constexpr ma_uint64 kChunkFrames = 4096;
         std::vector<float> tmp(static_cast<size_t>(kChunkFrames) * ch);
         ma_uint64 decoded_frames = 0;
@@ -559,15 +577,14 @@ avf_status_t avf_audio_load_file(const char * path,
         }
         const auto append_resampled = [&](const float * input, size_t frames, bool final) {
             const auto needed = sinc.output_frames_for(frames, final);
-            const auto offset = pcm.size();
-            if (needed > (pcm.max_size() - offset) / ch) {
+            if (needed > std::numeric_limits<size_t>::max() / ch) {
                 throw std::length_error("Resampled PCM exceeds audio buffer size");
             }
-            pcm.resize(offset + needed * ch);
+            reserve_tail(needed * ch);
             float unused = 0.0f;
-            auto * dst = needed == 0 ? &unused : pcm.data() + offset;
+            auto * dst = needed == 0 ? &unused : pcm.get() + size;
             const auto written = sinc.process(input, frames, dst, needed, final);
-            pcm.resize(offset + written * ch);
+            size += written * ch;
         };
         for (;;) {
             ma_uint64 frames_read = 0;
@@ -578,7 +595,12 @@ avf_status_t avf_audio_load_file(const char * path,
             if (frames_read > 0) {
                 decoded_frames += frames_read;
                 if (resample) append_resampled(tmp.data(), static_cast<size_t>(frames_read), false);
-                else pcm.insert(pcm.end(), tmp.data(), tmp.data() + static_cast<size_t>(frames_read) * ch);
+                else {
+                    const size_t count = static_cast<size_t>(frames_read) * ch;
+                    reserve_tail(count);
+                    std::memcpy(pcm.get() + size, tmp.data(), count * sizeof(float));
+                    size += count;
+                }
             }
             if (res == MA_AT_END) break;
         }
@@ -587,21 +609,15 @@ avf_status_t avf_audio_load_file(const char * path,
             return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Audio ended before its declared frame count");
         }
         if (resample && decoded_frames != 0) append_resampled(nullptr, 0, true);
-        if (pcm.empty()) {
+        if (size == 0) {
             return AVF_OK;
         }
 
-        auto * buf = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
-        if (!buf) {
-            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating audio buffer");
-        }
-        std::memcpy(buf, pcm.data(), pcm.size() * sizeof(float));
-
-        out_audio->samples = buf;
-        out_audio->n_samples = pcm.size();
+        out_audio->samples = pcm.release();
+        out_audio->n_samples = size;
         out_audio->sample_rate = resample ? target_sample_rate : static_cast<int32_t>(sr);
         out_audio->channels = static_cast<int32_t>(ch);
-        out_audio->duration_s = static_cast<float>(pcm.size() / ch) / static_cast<float>(out_audio->sample_rate);
+        out_audio->duration_s = static_cast<float>(size / ch) / static_cast<float>(out_audio->sample_rate);
         return AVF_OK;
     } catch (const std::exception & error) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
@@ -641,7 +657,7 @@ avf_status_t avf_audio_save_wav(const char * path,
 }
 
 avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
-                                     avf_audio_stream_t ** out_stream) {
+                                     avf_audio_stream_t ** out_stream) try {
     if (!config || !out_stream || config->struct_size < sizeof(avf_audio_stream_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream config or output pointer");
     }
@@ -674,7 +690,7 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     }
     assistvoxflow::core::clear_last_error();
 
-    auto * stream = new avf_audio_stream();
+    std::unique_ptr<avf_audio_stream_t, decltype(&avf_audio_stream_free)> stream(new avf_audio_stream_t(), avf_audio_stream_free);
     stream->mode = config->mode;
     stream->capture_sample_rate = config->capture_sample_rate;
     stream->capture_channels = config->capture_channels;
@@ -684,7 +700,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     stream->user_data = config->user_data;
 
     if (ma_context_init(nullptr, 0, nullptr, &stream->context) != MA_SUCCESS) {
-        delete stream;
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio context");
     }
     stream->context_init = true;
@@ -696,7 +711,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     if (config->capture_device_index >= 0 || config->playback_device_index >= 0) {
         if (ma_context_get_devices(&stream->context, &pb_infos, &pb_count,
                                    &cap_infos, &cap_count) != MA_SUCCESS) {
-            avf_audio_stream_free(stream);
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to query audio devices");
         }
     }
@@ -708,7 +722,7 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     ma_device_config dev_cfg = ma_device_config_init(dev_type);
     dev_cfg.periodSizeInMilliseconds = static_cast<ma_uint32>(config->period_size_ms);
     dev_cfg.dataCallback = avf_audio_data_callback;
-    dev_cfg.pUserData = stream;
+    dev_cfg.pUserData = stream.get();
     dev_cfg.resampling.algorithm = ma_resample_algorithm_linear;
     dev_cfg.resampling.linear.lpfOrder = (config->resample_quality == AVF_RESAMPLE_SINC) ? 8 : 2;
 
@@ -727,7 +741,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         dev_cfg.capture.channels = static_cast<ma_uint32>(stream->capture_channels);
         if (config->capture_device_index >= 0) {
             if (static_cast<ma_uint32>(config->capture_device_index) >= cap_count) {
-                avf_audio_stream_free(stream);
                 return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Capture device index out of range");
             }
             dev_cfg.capture.pDeviceID = &cap_infos[config->capture_device_index].id;
@@ -737,7 +750,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                                static_cast<ma_uint32>(stream->capture_channels),
                                capture_ring_frames,
                                nullptr, nullptr, &stream->capture_rb) != MA_SUCCESS) {
-                avf_audio_stream_free(stream);
                 return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init capture ring buffer");
             }
             stream->capture_rb_init = true;
@@ -748,7 +760,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                 if (!stream->duplex_cap_sinc.init(stream->playback_sample_rate,
                                                   stream->capture_sample_rate,
                                                   stream->capture_channels)) {
-                    avf_audio_stream_free(stream);
                     return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init duplex capture sinc resampler");
                 }
                 stream->use_duplex_cap_sinc = true;
@@ -762,7 +773,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                     static_cast<ma_uint32>(stream->capture_sample_rate));
                 dc_cfg.resampling.algorithm = dev_cfg.resampling.algorithm;
                 if (ma_data_converter_init(&dc_cfg, nullptr, &stream->duplex_cap_converter) != MA_SUCCESS) {
-                    avf_audio_stream_free(stream);
                     return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init duplex capture resampler");
                 }
                 stream->has_duplex_cap_converter = true;
@@ -778,7 +788,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         dev_cfg.playback.channels = static_cast<ma_uint32>(stream->playback_channels);
         if (config->playback_device_index >= 0) {
             if (static_cast<ma_uint32>(config->playback_device_index) >= pb_count) {
-                avf_audio_stream_free(stream);
                 return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Playback device index out of range");
             }
             dev_cfg.playback.pDeviceID = &pb_infos[config->playback_device_index].id;
@@ -787,7 +796,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
                            static_cast<ma_uint32>(stream->playback_channels),
                            playback_ring_frames,
                            nullptr, nullptr, &stream->playback_rb) != MA_SUCCESS) {
-            avf_audio_stream_free(stream);
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to init playback ring buffer");
         }
         stream->playback_rb_init = true;
@@ -800,7 +808,6 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     }
 
     if (ma_device_init(&stream->context, &dev_cfg, &stream->device) != MA_SUCCESS) {
-        avf_audio_stream_free(stream);
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio device");
     }
     stream->device_init = true;
@@ -810,10 +817,11 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
         stream->playback_tail_ns = static_cast<int64_t>(std::min(1.0e9, period_ns * playback.internalPeriods));
     }
 
-    *out_stream = stream;
+    *out_stream = stream.release();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
-
 void avf_audio_stream_free(avf_audio_stream_t * stream) {
     if (!stream) return;
     if (stream->device_init) {

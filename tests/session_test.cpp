@@ -67,17 +67,25 @@ int main() {
         auto config = avf_session_config_default();
         config.enable_audio_io = false;
         config.enable_audio_proc = false;
-        config.on_speech_state = [](bool speaking, void *) {
-            if (!speaking) throw std::runtime_error("test capture drain failure");
-        };
         avf_session_t * session = nullptr;
+        config.user_data = &session;
+        config.on_speech_state = [](bool speaking, void * data) {
+            if (!speaking) throw std::runtime_error("test capture drain failure");
+            auto ** handle = static_cast<avf_session_t **>(data);
+            auto * before = *handle;
+            AVF_CHECK(avf_session_close_ref(handle) == AVF_ERR_RUNTIME);
+            AVF_CHECK(*handle == before);
+        };
         AVF_CHECK(avf_session_create(&config, &session) == AVF_OK);
         AVF_CHECK(avf_session_start(session) == AVF_OK);
         const float nonfinite = std::numeric_limits<float>::infinity();
         AVF_CHECK(avf_session_push_capture_pcm(session, &nonfinite, 1) == AVF_ERR_INVALID_ARG);
+        const float too_large = std::numeric_limits<float>::max();
+        AVF_CHECK(avf_session_push_capture_pcm(session, &too_large, 1) == AVF_ERR_INVALID_ARG);
         const std::vector<float> pcm(16000, 0.25f);
         AVF_CHECK(avf_session_push_capture_pcm(session, pcm.data(), pcm.size()) == AVF_OK);
-        AVF_CHECK(avf_session_close(session) == AVF_ERR_RUNTIME);
+        AVF_CHECK(avf_session_close_ref(&session) == AVF_ERR_RUNTIME);
+        AVF_CHECK(session == nullptr);
         AVF_CHECK(std::string(avf_last_error()) == "test capture drain failure");
         AVF_CHECK(avf_session_close(nullptr) == AVF_OK);
     }

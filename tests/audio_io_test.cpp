@@ -102,34 +102,39 @@ int main() {
     avf_resampler_free(resampler);
 
     // Arbitrary block boundaries and flush must match a complete sinc stream.
-    for (const auto in_rate : {44100, 16000}) {
+    struct Rates { int in_rate, out_rate, channels; };
+    for (const auto [in_rate, out_rate, channels] : {
+             Rates{48000, 16000, 1}, {44100, 16000, 2}, {16000, 48000, 1},
+             {24000, 44100, 1}, {48000, 48000, 2}, {8000, 192000, 1}}) {
         rcfg.in_sample_rate = in_rate;
-        rcfg.out_sample_rate = in_rate == 44100 ? 16000 : 44100;
-        rcfg.in_channels = rcfg.out_channels = 2;
+        rcfg.out_sample_rate = out_rate;
+        rcfg.in_channels = rcfg.out_channels = channels;
         AVF_CHECK(avf_resampler_create(&rcfg, &resampler) == AVF_OK);
         constexpr size_t frames = 4411;
-        std::vector<float> stereo(frames * 2);
+        std::vector<float> stereo(frames * channels);
         for (size_t i = 0; i < stereo.size(); ++i) stereo[i] = std::sin(static_cast<float>(i) * 0.0123f);
-        const size_t capacity = frames * rcfg.out_sample_rate / in_rate + 64;
-        std::vector<float> whole(capacity * 2), blocked(capacity * 2);
+        const size_t capacity = frames * rcfg.out_sample_rate / in_rate + 512;
+        std::vector<float> whole(capacity * channels), blocked(capacity * channels);
         size_t head = 0, tail = 0;
         AVF_CHECK(avf_resampler_process(resampler, stereo.data(), frames, whole.data(), 1, &head) == AVF_ERR_INVALID_ARG);
         AVF_CHECK(avf_resampler_process(resampler, stereo.data(), frames, whole.data(), capacity, &head) == AVF_OK);
-        AVF_CHECK(avf_resampler_flush(resampler, whole.data() + head * 2, capacity - head, &tail) == AVF_OK);
+        AVF_CHECK(avf_resampler_flush(resampler, whole.data() + head * channels, capacity - head, &tail) == AVF_OK);
         AVF_CHECK(head + tail == (frames * rcfg.out_sample_rate + in_rate - 1) / in_rate);
-        whole.resize((head + tail) * 2);
+        whole.resize((head + tail) * channels);
 
         size_t pos = 0, used = 0;
+        uint32_t seed = 0xB4B4u;
         while (pos < frames) {
-            const size_t n = std::min(frames - pos, 1 + pos % 197);
+            seed = seed * 1664525u + 1013904223u;
+            const size_t n = std::min(frames - pos, size_t{1} + (seed >> 16) % 197);
             size_t written = 0;
-            AVF_CHECK(avf_resampler_process(resampler, stereo.data() + pos * 2, n,
-                                           blocked.data() + used * 2, capacity - used, &written) == AVF_OK);
+            AVF_CHECK(avf_resampler_process(resampler, stereo.data() + pos * channels, n,
+                                           blocked.data() + used * channels, capacity - used, &written) == AVF_OK);
             pos += n;
             used += written;
         }
-        AVF_CHECK(avf_resampler_flush(resampler, blocked.data() + used * 2, capacity - used, &tail) == AVF_OK);
-        blocked.resize((used + tail) * 2);
+        AVF_CHECK(avf_resampler_flush(resampler, blocked.data() + used * channels, capacity - used, &tail) == AVF_OK);
+        blocked.resize((used + tail) * channels);
         AVF_CHECK(whole == blocked);
         AVF_CHECK(avf_resampler_flush(resampler, blocked.data(), 0, &tail) == AVF_OK && tail == 0);
         avf_resampler_free(resampler);

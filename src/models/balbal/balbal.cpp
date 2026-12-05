@@ -1,5 +1,6 @@
 #include "models/balbal/balbal_internal.hpp"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 #include "models/balbal/mel_stream_cache.hpp"
 
 #include <algorithm>
@@ -186,12 +187,8 @@ avf_status_t avf_balbal_transcribe_ex(
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
     }
     // The stream validates blocks before appending them to its PCM window.
-    if (!mel_cache) {
-        for (size_t i = 0; i < n_samples; ++i) {
-            if (!std::isfinite(samples_16k_f32[i])) {
-                return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input contains NaN or Inf");
-            }
-        }
+    if (!mel_cache && !assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input must be finite and within [-16, 16]");
     }
     try {
     std::memset(out_result, 0, sizeof(*out_result));
