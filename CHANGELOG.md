@@ -20,6 +20,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Match the Balbal ONNX frontend's mel-frame normalization and preserve headroom while rejecting invalid STT and session PCM before neural processing.
+- Report terminal session cleanup failures through the SDKs and contain exceptions at native speech and audio entry points.
+- Avoid a second full PCM allocation when transferring decoded audio to the caller.
 - Reject non-finite PCM at STT and session injection boundaries.
 - Process oversized duplex sinc capture bursts in blocks using fixed scratch space.
 - Reject MP3 files that end early when their headers provide a frame count.

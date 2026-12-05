@@ -104,11 +104,11 @@ jobs:
         if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
         with:
           path: data/models
-          key: release-models-v1-${{ hashFiles('manifests/models.catalog.json') }}
+          key: release-models-v2-${{ hashFiles('manifests/models.catalog.json') }}
       - name: Download regression test models
         if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
         run: |
-          python tools/models/download.py --only ggml-tiny.bin balbal-v2-manas-q8_0.gguf supertonic-3-q8_0.gguf gtcrn_dns3.safetensors
+          python tools/models/download.py --only ggml-tiny.bin balbal-v2-manas-q8_0.gguf supertonic-3-q8_0.gguf gtcrn_dns3.safetensors ggml-silero-v6.2.0.bin
       - name: Test native runtime and SDKs
         shell: bash
         env:
@@ -121,6 +121,15 @@ jobs:
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
+      - name: Test real-model Workbench duplex
+        if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
+        shell: bash
+        run: |
+          npm ci --prefix tools/workbench/server
+          npm run build --prefix tools/workbench/server
+          addon="$(find "$PWD/build-ci/installed" -name assistvoxflow_node.node -print -quit)"
+          test -n "$addon"
+          ASSISTVOXFLOW_NODE_ADDON="$addon" node --test tools/workbench/server/test/duplex-lifecycle.test.mjs
       - uses: actions/upload-artifact@v7
         if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:

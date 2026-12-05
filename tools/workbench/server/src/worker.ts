@@ -1160,6 +1160,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
               sample_rate: sr,
               chunk_index: idx,
               is_last: isLast,
+              synthesis_id: p.synthesis_id,
             },
             chunk.buffer instanceof ArrayBuffer ? [chunk.buffer] : undefined,
           );

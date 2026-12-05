@@ -134,6 +134,7 @@ function handleWorkerMessage(msg: any): void {
       chunk_index: msg.chunk_index,
       is_last: msg.is_last,
       sample_rate: msg.sample_rate,
+      synthesis_id: msg.synthesis_id,
     });
     if (ws.readyState === WebSocket.OPEN) ws.send(float32ToPcm16Bytes(samples));
   }
@@ -1243,7 +1244,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
       } else if (msg.cmd === 'speak') {
         const result = await callWorker('duplex_speak', { ...msg, wsId });
         const status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'rejected';
-        sendJson(ws, { type: 'tts_done', status });
+        sendJson(ws, { type: 'tts_done', status, synthesis_id: msg.synthesis_id });
       } else if (msg.cmd === 'interrupt') {
         await callWorker('duplex_interrupt', { wsId });
         sendJson(ws, { type: 'interrupted' });
