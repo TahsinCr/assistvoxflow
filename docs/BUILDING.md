@@ -148,4 +148,4 @@ python tools/models/convert_hf_whisper.py \
   --ftype q8_0 --out data/models/ggml-whisper-small-tr-q8_0.bin
 ```
 
-Compare the generated file with the catalog's SHA-256, or pass an explicit local path for custom conversions. The Balbal converter records hashes for its ONNX graph, external weight files, tokenizer and converter source. A Balbal GGUF with F32 storage can contain values dequantized from INT8. Inspect `balbal.source_precision` when comparing quantizations.
+Compare the generated file with the catalog's SHA-256, or pass an explicit local path for custom conversions. The Balbal converter records hashes for its ONNX graph, external weight files, tokenizer and converter source, along with the Python and dependency versions, architecture and output quantization. A Balbal GGUF with F32 storage can contain values dequantized from INT8. Inspect `balbal.source_precision` when comparing quantizations.

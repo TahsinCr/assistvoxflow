@@ -65,14 +65,11 @@ void compute_balbal_mel(
     // frontend.basis is [514, 1, 512] -> 514 rows (257 cos + 257 sin) of length 512
     // Center pad with 256 zeros on each side, hop = 160, win = 512
     const int64_t pad = kFrontendFftSize / 2;
-    const int64_t win = kFrontendFftSize;
     const int64_t hop = 160;
     const int64_t padded_len = static_cast<int64_t>(n_samples) + 2 * pad;
-    out_frames = (padded_len >= win) ? (1 + (padded_len - win) / hop) : 0;
-    if (out_frames <= 0) {
-        out_mel.clear();
-        return;
-    }
+    // The ONNX frontend slices to floor(samples / hop) before measuring
+    // its per-band statistics. Keep one frame for sub-hop internal inputs.
+    out_frames = std::max<int64_t>(1, static_cast<int64_t>(n_samples) / hop);
 
     constexpr int32_t n_fft_bins = kFrontendBins;
     const int32_t n_mels = b.hp.n_mels; // 80
@@ -189,7 +186,7 @@ void compute_balbal_mel(
                   cache->rows.begin() + cached_values);
     }
 
-    // Keep the exporter’s whole-window statistics, including its final reference frame.
+    // Normalize only the frames that the exporter passes to the encoder.
     for (double & mean : means) mean /= static_cast<double>(out_frames);
     for (int64_t t = 0; t < out_frames; ++t) {
         const float * row = out_mel.data() + t * n_mels;
@@ -201,12 +198,8 @@ void compute_balbal_mel(
     std::vector<float> mean_f32(n_mels), inv_std(n_mels);
     for (int32_t m = 0; m < n_mels; ++m) {
         mean_f32[m] = static_cast<float>(means[m]);
-        inv_std[m] = 1.0f / std::sqrt(static_cast<float>(
-            variances[m] / std::max<int64_t>(1, out_frames - 1)) + 1e-5f);
-    }
-    if (out_frames > 1) {
-        --out_frames;
-        out_mel.resize(static_cast<size_t>(out_frames * n_mels));
+        inv_std[m] = 1.0f / (std::sqrt(static_cast<float>(
+            variances[m] / std::max<int64_t>(1, out_frames - 1))) + 1e-5f);
     }
     for (int64_t t = 0; t < out_frames; ++t) {
         float * row = out_mel.data() + t * n_mels;
