@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "audio/polyphase_sinc.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -135,6 +136,28 @@ int main() {
     }
 
     // 4. WAV Save + Load + Resample round-trip
+    {
+        // The callback receives a one-second burst with ~200 ms of stereo scratch.
+        using assistvoxflow::audio::PolyphaseSincResampler;
+        PolyphaseSincResampler whole, split;
+        AVF_CHECK(whole.init(44100, 16000, 2) && split.init(44100, 16000, 2));
+        constexpr size_t frames = 44103;
+        std::vector<float> stereo(frames * 2);
+        for (size_t i = 0; i < stereo.size(); ++i) stereo[i] = in_48k[i % in_48k.size()];
+        std::vector<float> expected(whole.output_frames_for(frames, true) * 2);
+        AVF_CHECK(whole.process(stereo.data(), frames, expected.data(), expected.size() / 2, true) * 2 == expected.size());
+        std::vector<float> scratch((16000 / 5 + 256) * 2), actual;
+        int blocks = 0;
+        AVF_CHECK(split.process_capture(stereo.data(), frames, scratch.data(), scratch.size() / 2,
+            [&](const float * data, size_t count) {
+                ++blocks;
+                actual.insert(actual.end(), data, data + count * 2);
+            }) == frames);
+        const size_t tail = split.process(nullptr, 0, scratch.data(), scratch.size() / 2, true);
+        actual.insert(actual.end(), scratch.data(), scratch.data() + tail * 2);
+        AVF_CHECK(blocks > 1 && actual == expected);
+    }
+
     const char * tmp_wav = "avf_phase4_test.wav";
     avf_audio_buffer_t save_buf{};
     save_buf.samples = out_16k.data();
@@ -182,6 +205,16 @@ int main() {
     AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_ERR_LOAD_FAILED);
     AVF_CHECK(loaded.samples == nullptr && loaded.n_samples == 0);
     std::remove(tmp_wav);
+
+    AVF_CHECK(avf_audio_load_file(AVF_AUDIO_TEST_MP3, 16000, 1, &loaded) == AVF_OK);
+    AVF_CHECK(loaded.n_samples > 10000);
+    avf_audio_buffer_free(&loaded);
+    const char * tmp_mp3 = "avf_truncated_test.mp3";
+    std::filesystem::copy_file(AVF_AUDIO_TEST_MP3, tmp_mp3, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::resize_file(tmp_mp3, std::filesystem::file_size(tmp_mp3) / 2);
+    AVF_CHECK(avf_audio_load_file(tmp_mp3, 16000, 1, &loaded) == AVF_ERR_LOAD_FAILED);
+    AVF_CHECK(loaded.samples == nullptr && loaded.n_samples == 0);
+    std::remove(tmp_mp3);
 
     avf_audio_stream_config_t oversized = avf_audio_stream_config_default();
     oversized.ring_buffer_ms = std::numeric_limits<int32_t>::max();

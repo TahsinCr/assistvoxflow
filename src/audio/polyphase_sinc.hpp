@@ -10,16 +10,14 @@
 
 namespace assistvoxflow::audio {
 
-// Zero-dependency Kaiser-windowed polyphase sinc resampler (32 taps, 256 phases).
-// Eliminates aliasing on downsampling (e.g. 48 kHz -> 16 kHz) and preserves HF detail
-// on upsampling (e.g. 44.1 kHz -> 48 kHz), unlike linear interpolation.
-class PolyphaseSincResampler {
+// Zero-dependency Kaiser-windowed polyphase sinc resampler (256 phases).
+template<int32_t HalfTaps>
+class KaiserSincResampler {
 public:
-    static constexpr int32_t kHalfTaps = 16;
+    static_assert(HalfTaps >= 2, "At least four taps are needed");
+    static constexpr int32_t kHalfTaps = HalfTaps;
     static constexpr int32_t kTaps = kHalfTaps * 2;
     static constexpr int32_t kPhases = 256;
-
-    PolyphaseSincResampler() = default;
 
     bool init(int32_t in_sr, int32_t out_sr, int32_t channels) {
         if (in_sr <= 0 || out_sr <= 0 || channels <= 0) return false;
@@ -172,6 +170,31 @@ public:
         return out_written;
     }
 
+    // Consume a capture burst with fixed output scratch. Only split input if the
+    // current state would produce more than the available output capacity.
+    template<class Sink>
+    size_t process_capture(const float * input, size_t frames, float * scratch, size_t capacity, Sink && sink) {
+        size_t consumed = 0;
+        while (consumed < frames) {
+            size_t count = frames - consumed;
+            if (output_frames_for(count) > capacity) {
+                size_t lower = 0;
+                size_t upper = count;
+                while (upper - lower > 1) {
+                    const size_t middle = lower + (upper - lower) / 2;
+                    if (output_frames_for(middle) <= capacity) lower = middle;
+                    else upper = middle;
+                }
+                if (lower == 0) break;
+                count = lower;
+            }
+            const size_t written = process(input + consumed * channels_, count, scratch, capacity);
+            if (written != 0) sink(scratch, written);
+            consumed += count;
+        }
+        return consumed;
+    }
+
 private:
     static double bessel_i0(double x) {
         double sum = 1.0;
@@ -232,5 +255,7 @@ private:
     std::vector<float> history_;
     std::vector<float> table_;
 };
+
+using PolyphaseSincResampler = KaiserSincResampler<16>;
 
 } // namespace assistvoxflow::audio

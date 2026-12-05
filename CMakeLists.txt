@@ -256,6 +256,11 @@ if (AVF_ENABLE_TESTS)
     add_test(NAME avf_mini_json_test COMMAND avf_mini_json_test)
 
     if (AVF_ENABLE_STT)
+        add_executable(avf_balbal_mel_test tests/balbal_mel_test.cpp src/models/balbal/balbal_mel.cpp)
+        target_include_directories(avf_balbal_mel_test PRIVATE include src)
+        target_link_libraries(avf_balbal_mel_test PRIVATE whisper)
+        add_test(NAME avf_balbal_mel_test COMMAND avf_balbal_mel_test)
+
         add_executable(avf_balbal_stt_test tests/balbal_stt_test.cpp)
         target_include_directories(avf_balbal_stt_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(avf_balbal_stt_test PRIVATE assistvoxflow)
@@ -311,7 +316,11 @@ if (AVF_ENABLE_TESTS)
 
     if (AVF_ENABLE_AUDIO_IO)
         add_executable(avf_audio_io_test tests/audio_io_test.cpp)
+        target_include_directories(avf_audio_io_test PRIVATE src)
         target_link_libraries(avf_audio_io_test PRIVATE assistvoxflow)
+        target_compile_definitions(avf_audio_io_test PRIVATE
+            AVF_AUDIO_TEST_MP3="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-mp3-silence.mp3"
+        )
         add_test(NAME avf_audio_io_test COMMAND avf_audio_io_test)
     endif()
 

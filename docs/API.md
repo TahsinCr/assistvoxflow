@@ -47,19 +47,25 @@ Balbal offers opt-in bounded CTC prefix search on uncertain Turkish final result
 
 Audio buffers contain interleaved float32 PCM with their sample rate and channel count. Low-level C and C++ resampler and audio processor APIs use frame counts, while Python and Node accept interleaved sample arrays. Flush a resampler after its final input block to emit buffered samples. WebRTC audio processing accepts 10 ms blocks.
 
+Offline file loading returns the entire decoded output as a PCM buffer. Decoder errors are propagated. WAV, FLAC and MP3 with a declared frame count also have a length check, and RIFF WAV has a declared data-size check. The completeness checks for formats without a reliable declared length depend on the decoder. Public STT PCM and session PCM injection reject non-finite samples. Real-time device callbacks and low-level DSP calls expect finite input from the caller.
+
 `VoiceSession` combines optional STT, TTS, VAD, denoising, audio processing, and device I/O. Configure barge-in independently of language and backend selection. With text-confirmed barge-in, a recognition result can interrupt the playback generation active at the speech onset. Use the asynchronous iterator for turn-based applications, or register callbacks for partial transcripts, speech state, VAD probability, completed utterances, and errors. Session iterators retain up to 64 accepted final utterances and report overflow after delivering them. Python iterators already waiting for a final result receive a terminal stop failure after draining their accepted results.
 
 Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select `AUTO` or a concrete streaming mode to receive partial transcripts. Whisper's `ALIGN_ATT` mode uses approximate token-timestamp alignment. Select a denoise mode to load and apply a denoiser. Invoke lifecycle, capture and synthesis calls from outside the C session's callbacks. In Node.js, `await session.stop()` finalizes speech off the event loop and delivers queued final utterances before closing or restarting. Speech-state, VAD and partial callbacks are dispatched independently.
 
+In C, wait for pending synthesis to return before freeing its TTS handle, including after requesting cancellation. Use `avf_session_stop()` to finish a session that the caller may need to retry or restart. `avf_session_close()` reports the stop status and consumes the handle even when stopping fails. `avf_session_free()` provides terminal cleanup for callers that discard the status. Serialize destruction with any operation on the same handle.
+
 ## Models and versions
 
-The model registry resolves local paths, cached model entries, and then configured downloads. Explicit model and quantization requests are checked against the catalog. The registry verifies the catalog digest before accepting a download and before returning a cached model. Unchanged files reuse the verification result within the registry instance. An explicit file path gives the caller responsibility for verification.
+The model registry resolves local paths, cached model entries, and then configured downloads. Explicit model and quantization requests are checked against the catalog. The registry streams a full SHA-256 check before accepting a download and each time it returns a cached catalog model. An explicit file path gives the caller responsibility for verification.
 
 Start a voice session before pushing capture PCM or synthesizing speech. Node.js `speakAsync()` leaves the event loop available for interruption. Its `stop()` drains pending final callbacks and rejects with `AVF_SESSION_OVERLOAD` if final events could not be queued. The async iterator reports its own backlog overflow after delivering buffered results.
 
 The `confirmed` field is the current agreed transcript and may be revised until the final event. Silero retains context across streaming frames. File transcription resets its optional VAD before screening each recording. Use a separate handle for live streaming when that stream must retain its state.
 
 Native audio telemetry is available through `avf_audio_stream_get_telemetry()`, `VoiceSession.audio_telemetry()` in Python and `VoiceSession.audioTelemetry()` in Node.js. Capture input, capture output and playback counters each report their sample rate. For a standalone playback stream, mark whether more PCM is expected to measure underruns. Native Workbench duplex uses device capture, playback and the AEC render tap through VoiceSession. Browser mode uses WebAudio capture and playback, a headless STT session and a separate synthesis worker. Browser echo control follows the browser's media settings.
+
+Duplex sinc capture allocates about 200 ms of conversion scratch plus a 256-frame margin. Larger device callbacks are processed in blocks using the same scratch. With the linear converter, a burst larger than the available scratch can drop input. Check `capture_resampler_errors`, `capture_input_frames_dropped` and `capture_ring_frames_dropped` to distinguish conversion and ring-buffer pressure.
 
 Balbal supports up to 60 seconds per inference window. Use the streaming API to process longer recordings in bounded windows. GTCRN streaming accepts up to 16 seconds per call and at most two seconds of pending input. Drain output and retry a rejected batch without advancing the input.
 

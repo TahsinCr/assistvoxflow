@@ -1038,15 +1038,19 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
 }
 
 void avf_session_free(avf_session_t * session) {
-    if (!session) return;
+    (void)avf_session_close(session);
+}
+
+avf_status_t avf_session_close(avf_session_t * session) {
+    if (!session) return AVF_OK;
     if (SessionCall::contains(session)) {
-        assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot free a session from its callback");
-        return;
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot close a session from its callback");
     }
-    avf_session_stop(session);
+    const auto status = avf_session_stop(session);
+    // Quiesce the device callbacks before releasing the session's audio state.
+    if (session->audio_stream) avf_audio_stream_free(session->audio_stream);
     if (session->aec_ref_resampler) avf_resampler_free(session->aec_ref_resampler);
     if (session->tts_resampler) avf_resampler_free(session->tts_resampler);
-    if (session->audio_stream) avf_audio_stream_free(session->audio_stream);
     if (session->post_agc_proc) avf_audio_proc_free(session->post_agc_proc);
     if (session->audio_proc) avf_audio_proc_free(session->audio_proc);
     if (session->denoiser) avf_denoiser_free(session->denoiser);
@@ -1055,6 +1059,7 @@ void avf_session_free(avf_session_t * session) {
     if (session->stt_stream) avf_stt_stream_free(session->stt_stream);
     if (session->stt) avf_stt_free(session->stt);
     delete session;
+    return status;
 }
 
 avf_status_t avf_session_start(avf_session_t * session) {
@@ -1256,6 +1261,10 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
     }
     if (n_samples == 0) {
         return AVF_OK;
+    }
+    if (!std::all_of(samples_16k_f32, samples_16k_f32 + n_samples,
+                     [](float sample) { return std::isfinite(sample); })) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Session PCM input contains NaN or Inf");
     }
     if (SessionCall::contains(session, false)) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot push capture PCM from a capture or synthesis callback");

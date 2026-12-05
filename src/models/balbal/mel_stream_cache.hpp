@@ -10,7 +10,7 @@ namespace assistvoxflow::balbal {
 struct MelStreamCache {
     static constexpr std::size_t max_values = 512 * 1024 / sizeof(float);
 
-    std::size_t input_offset = 0;
+    std::size_t input_offset = 0; // Left trim in samples, relative to the current PCM window.
     std::vector<float> rows;
 
     void reset() { rows.clear(); }

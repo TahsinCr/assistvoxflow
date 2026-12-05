@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #define AVF_CHECK(cond)                                                               \
@@ -60,6 +62,24 @@ int main() {
             headless.stop();
             AVF_CHECK(!headless.is_running());
         }
+    }
+    {
+        auto config = avf_session_config_default();
+        config.enable_audio_io = false;
+        config.enable_audio_proc = false;
+        config.on_speech_state = [](bool speaking, void *) {
+            if (!speaking) throw std::runtime_error("test capture drain failure");
+        };
+        avf_session_t * session = nullptr;
+        AVF_CHECK(avf_session_create(&config, &session) == AVF_OK);
+        AVF_CHECK(avf_session_start(session) == AVF_OK);
+        const float nonfinite = std::numeric_limits<float>::infinity();
+        AVF_CHECK(avf_session_push_capture_pcm(session, &nonfinite, 1) == AVF_ERR_INVALID_ARG);
+        const std::vector<float> pcm(16000, 0.25f);
+        AVF_CHECK(avf_session_push_capture_pcm(session, pcm.data(), pcm.size()) == AVF_OK);
+        AVF_CHECK(avf_session_close(session) == AVF_ERR_RUNTIME);
+        AVF_CHECK(std::string(avf_last_error()) == "test capture drain failure");
+        AVF_CHECK(avf_session_close(nullptr) == AVF_OK);
     }
 
     if (caps.vad_enabled) {

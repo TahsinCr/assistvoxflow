@@ -22,7 +22,7 @@ typedef enum avf_barge_in_strategy_t {
     AVF_BARGE_IN_IMMEDIATE      = 0, /* Interrupt on first 32 ms speech frame (default) */
     AVF_BARGE_IN_SUSTAINED      = 1, /* Interrupt after barge_in_min_speech_ms continuous speech */
     AVF_BARGE_IN_HIGH_THRESHOLD = 2, /* Raise VAD threshold to barge_in_vad_threshold while TTS speaks */
-    AVF_BARGE_IN_STT_CONFIRMED  = 3  /* Interrupt only after streaming STT produces non-empty text */
+    AVF_BARGE_IN_STT_CONFIRMED  = 3  /* Recognized speech can interrupt playback active at its onset. */
 } avf_barge_in_strategy_t;
 
 /* -------------------------------------------------------------------------- */
@@ -191,6 +191,7 @@ AVF_API avf_tts_config_t avf_tts_config_default(void);
 AVF_API avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tts);
 /* The caller must wait for active synthesis, option updates and cancellation
  * calls to finish before freeing a TTS handle. Do not free it from a callback. */
+/* Wait for every operation on this handle, including an interrupted synthesis, before freeing it. */
 AVF_API void avf_tts_free(avf_tts_t * tts);
 AVF_API const char * avf_tts_active_backend(const avf_tts_t * tts);
 
@@ -515,6 +516,10 @@ AVF_API avf_session_config_t avf_session_config_default(void);
 AVF_API avf_status_t avf_session_create(const avf_session_config_t * config,
                                         avf_session_t ** out_session);
 AVF_API void avf_session_free(avf_session_t * session);
+/* Terminal cleanup that reports the stop status. The handle is consumed on stop failure as well.
+ * A call from a session callback is rejected without consuming the handle. Serialize with all
+ * other calls on this handle. Use stop instead when the session must remain available for retry. */
+AVF_API avf_status_t avf_session_close(avf_session_t * session);
 
 AVF_API avf_status_t avf_session_start(avf_session_t * session);
 /* Finalizes active speech and waits for queued work. Call from outside session callbacks. */

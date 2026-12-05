@@ -56,6 +56,12 @@ void compute_balbal_mel(
     std::vector<float> & out_mel,
     int64_t & out_frames,
     MelStreamCache * cache) {
+    if (n_samples == 0) {
+        out_frames = 0;
+        out_mel.clear();
+        if (cache) cache->reset();
+        return;
+    }
     // frontend.basis is [514, 1, 512] -> 514 rows (257 cos + 257 sin) of length 512
     // Center pad with 256 zeros on each side, hop = 160, win = 512
     const int64_t pad = kFrontendFftSize / 2;

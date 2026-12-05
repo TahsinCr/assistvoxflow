@@ -217,18 +217,29 @@ static void avf_audio_data_callback(ma_device * pDevice,
         size_t cap_frames = frameCount;
         stream->capture_input_frames.fetch_add(frameCount, std::memory_order_relaxed);
 
+        const auto deliver_capture = [&](const float * samples, size_t frames) {
+            stream->capture_output_frames.fetch_add(frames, std::memory_order_relaxed);
+            if (stream->on_capture) {
+                stream->on_capture(samples, frames, stream->capture_sample_rate,
+                                   stream->capture_channels, stream->user_data);
+            } else if (stream->capture_rb_init) {
+                const size_t written = avf_rb_write_f32(&stream->capture_rb, samples, frames,
+                                                        static_cast<ma_uint32>(stream->capture_channels));
+                if (written < frames) {
+                    stream->capture_ring_frames_dropped.fetch_add(frames - written, std::memory_order_relaxed);
+                }
+            }
+        };
         if (stream->use_duplex_cap_sinc) {
             const size_t cap = stream->duplex_cap_scratch.size() /
                                static_cast<size_t>(stream->capture_channels);
-            if (stream->duplex_cap_sinc.output_frames_for(frameCount) > cap) {
+            const size_t consumed = stream->duplex_cap_sinc.process_capture(
+                cap_ptr, frameCount, stream->duplex_cap_scratch.data(), cap, deliver_capture);
+            if (consumed < frameCount) {
                 stream->capture_resampler_errors.fetch_add(1, std::memory_order_relaxed);
-                stream->capture_input_frames_dropped.fetch_add(frameCount, std::memory_order_relaxed);
-                cap_frames = 0;
-            } else {
-                cap_frames = stream->duplex_cap_sinc.process(cap_ptr, frameCount,
-                                                             stream->duplex_cap_scratch.data(), cap);
-                cap_ptr = cap_frames > 0 ? stream->duplex_cap_scratch.data() : cap_ptr;
+                stream->capture_input_frames_dropped.fetch_add(frameCount - consumed, std::memory_order_relaxed);
             }
+            cap_frames = 0;
         } else if (stream->has_duplex_cap_converter) {
             ma_uint64 in_f = frameCount;
             ma_uint64 out_f = stream->duplex_cap_scratch.size() /
@@ -252,22 +263,7 @@ static void avf_audio_data_callback(ma_device * pDevice,
         }
 
         if (cap_frames > 0) {
-            stream->capture_output_frames.fetch_add(cap_frames, std::memory_order_relaxed);
-            if (stream->on_capture) {
-                stream->on_capture(cap_ptr,
-                                   cap_frames,
-                                   stream->capture_sample_rate,
-                                   stream->capture_channels,
-                                   stream->user_data);
-            } else if (stream->capture_rb_init) {
-                const size_t written = avf_rb_write_f32(&stream->capture_rb,
-                                                        cap_ptr,
-                                                        cap_frames,
-                                                        static_cast<ma_uint32>(stream->capture_channels));
-                if (written < cap_frames) {
-                    stream->capture_ring_frames_dropped.fetch_add(cap_frames - written, std::memory_order_relaxed);
-                }
-            }
+            deliver_capture(cap_ptr, cap_frames);
         }
     }
 
@@ -538,11 +534,19 @@ avf_status_t avf_audio_load_file(const char * path,
             return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Invalid decoded audio format");
         }
         ma_uint64 declared_frames = 0;
-        // These formats expose a frame count from their headers without decoding.
+        // Use counts that the decoder already read from the file headers.
         if (decoder.pBackendVTable == &g_ma_decoding_backend_vtable_wav ||
             decoder.pBackendVTable == &g_ma_decoding_backend_vtable_flac) {
             ma_decoder_get_length_in_pcm_frames(&decoder, &declared_frames);
         }
+#ifdef MA_HAS_MP3
+        if (decoder.pBackendVTable == &g_ma_decoding_backend_vtable_mp3) {
+            auto & mp3 = static_cast<ma_mp3 *>(decoder.pBackend)->dr;
+            if (mp3.totalPCMFrameCount != MA_UINT64_MAX) {
+                declared_frames = ma_dr_mp3_get_pcm_frame_count(&mp3);
+            }
+        }
+#endif
 
         std::vector<float> pcm;
         constexpr ma_uint64 kChunkFrames = 4096;
@@ -550,7 +554,9 @@ avf_status_t avf_audio_load_file(const char * path,
         ma_uint64 decoded_frames = 0;
         const bool resample = target_sample_rate > 0 && static_cast<ma_uint32>(target_sample_rate) != sr;
         assistvoxflow::audio::PolyphaseSincResampler sinc;
-        if (resample) sinc.init(static_cast<int32_t>(sr), target_sample_rate, static_cast<int32_t>(ch));
+        if (resample && !sinc.init(static_cast<int32_t>(sr), target_sample_rate, static_cast<int32_t>(ch))) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not initialize file resampler");
+        }
         const auto append_resampled = [&](const float * input, size_t frames, bool final) {
             const auto needed = sinc.output_frames_for(frames, final);
             const auto offset = pcm.size();

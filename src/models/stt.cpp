@@ -217,6 +217,10 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
         out_result->text = dup_cstr("");
         return AVF_OK;
     }
+    if (!std::all_of(samples_16k_f32, samples_16k_f32 + n_samples,
+                     [](float sample) { return std::isfinite(sample); })) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT PCM input contains NaN or Inf");
+    }
 
     struct whisper_full_params wparams = whisper_full_default_params(
         stt->beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
