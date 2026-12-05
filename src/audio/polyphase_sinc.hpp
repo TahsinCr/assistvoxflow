@@ -112,12 +112,24 @@ public:
                 if (ch == 1) {
                     double acc0 = 0.0;
                     double acc1 = 0.0;
-                    for (int32_t t = 0; t < kTaps; ++t) {
-                        const double s = static_cast<double>(src[t]);
-                        acc0 += s * static_cast<double>(w0[t]);
-                        acc1 += s * static_cast<double>(w1[t]);
+                    // At an exact phase interpolation contributes zero. In
+                    // particular, integer downsampling stays here throughout.
+                    if (phase_ == 0) {
+                        for (int32_t t = 0; t < kTaps; ++t) {
+                            acc0 += static_cast<double>(src[t]) * static_cast<double>(w0[t]);
+                        }
+                        // Keep the IEEE NaN result of multiplying a nonfinite
+                        // interpolation delta by zero.
+                        if (!std::isfinite(acc0)) acc0 += acc0 * 0.0;
+                    } else {
+                        for (int32_t t = 0; t < kTaps; ++t) {
+                            const double s = static_cast<double>(src[t]);
+                            acc0 += s * static_cast<double>(w0[t]);
+                            acc1 += s * static_cast<double>(w1[t]);
+                        }
+                        acc0 += (acc1 - acc0) * static_cast<double>(alpha);
                     }
-                    out_f32[out_written] = static_cast<float>(acc0 + (acc1 - acc0) * static_cast<double>(alpha));
+                    out_f32[out_written] = static_cast<float>(acc0);
                 } else {
                     for (size_t c = 0; c < ch; ++c) {
                         double acc0 = 0.0;

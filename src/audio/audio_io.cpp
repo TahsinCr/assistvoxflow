@@ -588,13 +588,18 @@ avf_status_t avf_audio_load_file(const char * path,
         };
         for (;;) {
             ma_uint64 frames_read = 0;
-            const ma_result res = ma_decoder_read_pcm_frames(&decoder, tmp.data(), kChunkFrames, &frames_read);
+            // Reuse owned output space when available. Scratch handles the
+            // growth boundary so an EOF probe cannot grow the output buffer.
+            const bool direct = !resample && capacity - size >= tmp.size();
+            float * decode_target = direct ? pcm.get() + size : tmp.data();
+            const ma_result res = ma_decoder_read_pcm_frames(&decoder, decode_target, kChunkFrames, &frames_read);
             if (res != MA_AT_END && (res != MA_SUCCESS || frames_read == 0)) {
                 return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Failed while decoding audio file");
             }
             if (frames_read > 0) {
                 decoded_frames += frames_read;
                 if (resample) append_resampled(tmp.data(), static_cast<size_t>(frames_read), false);
+                else if (direct) size += static_cast<size_t>(frames_read) * ch;
                 else {
                     const size_t count = static_cast<size_t>(frames_read) * ch;
                     reserve_tail(count);

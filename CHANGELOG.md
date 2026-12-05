@@ -20,6 +20,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Keep the first streaming STT deadline when a step arrives before the model's minimum audio window.
+- Drain final utterances and retain accepted transcripts during Node.js `VoiceSession.closeAsync()`.
+- Skip unused phase interpolation for mono sinc output at exact phases and decode directly into available PCM storage when sample rates match.
 - Match the Balbal ONNX frontend's mel-frame normalization and preserve headroom while rejecting invalid STT and session PCM before neural processing.
 - Report terminal session cleanup failures through the SDKs and contain exceptions at native speech and audio entry points.
 - Avoid a second full PCM allocation when transferring decoded audio to the caller.
