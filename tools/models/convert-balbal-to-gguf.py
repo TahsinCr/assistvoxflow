@@ -204,6 +204,7 @@ def convert_balbal_to_gguf(model_dir: Path, out_path: Path, ftype: str = "q8_0")
     writer.add_name(family)
     writer.add_string("balbal.family", family)
     writer.add_uint32("balbal.converter_version", 1)
+    writer.add_string("balbal.converter_sha256", _sha256(Path(__file__)))
     writer.add_string("balbal.source_precision", "int8-dequantized-mixed" if any(
         node.op_type == "MatMulInteger" for node in model.graph.node) else "floating-point")
     writer.add_string("balbal.source_sha256", json.dumps(source_hashes, sort_keys=True))
