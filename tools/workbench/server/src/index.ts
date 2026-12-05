@@ -370,11 +370,7 @@ async function modelInventory() {
 
 function resolveDownloadUrl(m: any): string | null {
   const url = String(m.url || '');
-  if (!url || url.startsWith('local-gguf://')) return null;
-  if (url.startsWith('hf-whisper://')) {
-    const repo = url.slice('hf-whisper://'.length);
-    return `https://huggingface.co/${repo}/resolve/main/${m.filename}`;
-  }
+  if (!url || url.startsWith('local-gguf://') || url.startsWith('hf-whisper://')) return null;
   return url;
 }
 
@@ -640,7 +636,7 @@ app.post('/api/models/download', limitRequests(20), (req: Request, res: Response
   }
   const url = resolveDownloadUrl(entry);
   if (!url) {
-    res.status(400).json({ detail: `Local GGUF conversion required: ${entry.url}` });
+    res.status(400).json({ detail: `Local model conversion required: ${entry.url}` });
     return;
   }
   if (downloadStates.get(filename)?.status === 'downloading') {

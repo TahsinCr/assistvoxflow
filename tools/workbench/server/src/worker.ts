@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { parentPort, Transferable, workerData } from 'node:worker_threads';
+import { parentPort, Transferable, Worker, workerData } from 'node:worker_threads';
 
 const ttsCancelView = workerData?.ttsCancelSab ? new Int32Array(workerData.ttsCancelSab) : null;
 
@@ -201,10 +201,91 @@ let activeDuplex: {
   sess: any;
   sttStreamMode: string;
   nativeAudio: boolean;
+  sttOnly: boolean;
   ttsConfig: Record<string, any>;
   markClosed: () => void;
+  ttsWorker?: Worker;
+  synthesis?: { cancel: Int32Array; done: Promise<unknown> };
 } | null = null;
 let duplexStart: { gen: number; wsId: string } | null = null;
+
+function isNativeCancellation(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'AVF_7';
+}
+
+async function closeBrowserTts(owner: NonNullable<typeof activeDuplex>): Promise<void> {
+  if (owner.synthesis) {
+    Atomics.store(owner.synthesis.cancel, 0, 1);
+    await owner.synthesis.done.catch(() => {});
+  }
+  await owner.ttsWorker?.terminate();
+}
+
+async function speakBrowser(owner: NonNullable<typeof activeDuplex>, payload: Record<string, any>) {
+  if (owner.synthesis) return { ok: false };
+  const cancel = payload.cancelToken as Int32Array;
+  if (Atomics.load(cancel, 0) !== 0) return { ok: false, cancelled: true };
+  if (!owner.ttsWorker) {
+    unloadKind('tts');
+    const worker = new Worker(new URL('./worker.js', import.meta.url), { workerData: { root: ROOT, duplexTts: true } });
+    worker.on('error', (error) => console.error('[workbench-browser-tts]', error));
+    worker.once('exit', () => {
+      if (owner.ttsWorker === worker) owner.ttsWorker = undefined;
+    });
+    owner.ttsWorker = worker;
+  }
+  const worker = owner.ttsWorker;
+  const cfg = owner.ttsConfig;
+  const done = new Promise<{ ok: boolean; cancelled: boolean }>((resolve, reject) => {
+    const onExit = () => {
+      cleanup();
+      reject(new Error('Browser TTS worker stopped'));
+    };
+    const onMessage = (msg: any) => {
+      if (msg.event === 'duplex_audio') {
+        if (activeDuplex === owner && Atomics.load(cancel, 0) === 0) {
+          sendToParent(msg, [msg.samples.buffer]);
+        }
+        return;
+      }
+      cleanup();
+      if (msg.ok) resolve(msg.result);
+      else reject(new Error(msg.error));
+    };
+    function cleanup() {
+      worker.off('message', onMessage);
+      worker.off('exit', onExit);
+    }
+    worker.on('message', onMessage);
+    worker.once('exit', onExit);
+    try {
+      worker.postMessage({
+        id: 1,
+        cmd: 'browser_tts',
+        payload: {
+          ...cfg,
+          voice: cfg.tts_voice,
+          steps: cfg.tts_steps,
+          speed: cfg.tts_speed,
+          seed: cfg.tts_seed,
+          ...payload,
+          model: payload.tts_model || cfg.tts_model || 'auto',
+          language: payload.tts_language || cfg.tts_language || 'tr',
+        },
+      });
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+  owner.synthesis = { cancel, done };
+  try {
+    const result = await done;
+    return Atomics.load(cancel, 0) !== 0 ? { ok: false, cancelled: true } : result;
+  } finally {
+    owner.synthesis = undefined;
+  }
+}
 
 async function handleCommand(cmd: string, p: any): Promise<any> {
   switch (cmd) {
@@ -868,9 +949,14 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const tInit = performance.now();
       const cfg = (p && typeof p.config === 'object' && p.config) ? { ...p, ...p.config } : p;
       if (activeDuplex?.sess) {
-        activeDuplex.markClosed();
-        activeDuplex.sess.close();
+        const previous = activeDuplex;
         activeDuplex = null;
+        previous.markClosed();
+        try {
+          previous.sess.close();
+        } finally {
+          await closeBrowserTts(previous);
+        }
       }
       const sp = await resolveModelPath('stt', String(cfg.stt_model || 'auto'));
       const vp = await resolveModelPath('vad', 'auto');
@@ -1011,6 +1097,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         sess,
         sttStreamMode: effectiveStreamMode,
         nativeAudio,
+        sttOnly,
         ttsConfig: cfg,
         markClosed: () => { sessionClosed = true; },
       };
@@ -1031,42 +1118,44 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
 
     case 'duplex_speak': {
       const owner = activeDuplex;
-      if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen) return { ok: false };
+      if (!owner || owner.wsId !== p.wsId || owner.gen !== duplexSessionGen || owner.sttOnly) return { ok: false };
+      if (!owner.nativeAudio) return await speakBrowser(owner, p);
       const cancel: Int32Array | null = p.cancelToken instanceof Int32Array ? p.cancelToken : null;
       const cancelled = () => cancel !== null && Atomics.load(cancel, 0) !== 0;
       if (cancelled()) return { ok: false, cancelled: true };
-      if (owner.nativeAudio) {
-        const text = String(p.text || '');
-        sendToParent({ event: 'duplex', wsId: owner.wsId, msg: { type: 'tts_start', text } });
-        try {
-          await owner.sess.speakAsync(text);
-        } catch (err) {
-          if (!cancelled() && !/cancelled/i.test(String(err))) throw err;
-          return { ok: false, cancelled: true };
-        }
-        return { ok: !cancelled(), cancelled: cancelled() };
+      const text = String(p.text || '');
+      sendToParent({ event: 'duplex', wsId: owner.wsId, msg: { type: 'tts_start', text } });
+      try {
+        await owner.sess.speakAsync(text);
+      } catch (err) {
+        if (!cancelled() && !isNativeCancellation(err)) throw err;
+        return { ok: false, cancelled: true };
       }
-      const request = { ...owner.ttsConfig, ...p };
-      request.model = request.tts_model || 'auto';
-      request.language = request.tts_language || request.language || 'tr';
-      if (!resident.tts || !await ttsWeightsMatch(resident.tts, request)) {
-        await loadKind('tts', request);
+      return { ok: !cancelled(), cancelled: cancelled() };
+    }
+
+    case 'browser_tts': {
+      if (!workerData?.duplexTts) throw new Error('Browser TTS requires a dedicated worker');
+      const cancel: Int32Array = p.cancelToken;
+      const cancelled = () => Atomics.load(cancel, 0) !== 0;
+      if (cancelled()) return { ok: false, cancelled: true };
+      if (!resident.tts || !await ttsWeightsMatch(resident.tts, p)) {
+        await loadKind('tts', p);
       } else {
-        applyTtsRuntimeOptions(resident.tts, request);
+        applyTtsRuntimeOptions(resident.tts, p);
       }
-      if (activeDuplex !== owner || owner.gen !== duplexSessionGen) return { ok: false };
       if (cancelled()) return { ok: false, cancelled: true };
       const ttsInst = resident.tts!.inst;
       try {
         ttsInst.synthesizeStream(String(p.text || ''), (chunk: Float32Array, sr: number, idx: number, isLast: boolean) => {
-          if (cancelled() || activeDuplex !== owner || owner.gen !== duplexSessionGen) {
+          if (cancelled()) {
             ttsInst.cancel();
             return;
           }
           sendToParent(
             {
               event: 'duplex_audio',
-              wsId: owner.wsId,
+              wsId: p.wsId,
               samples: chunk,
               sample_rate: sr,
               chunk_index: idx,
@@ -1076,14 +1165,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           );
         });
       } catch (err) {
-        if (!cancelled()) throw err;
+        if (!cancelled() && !isNativeCancellation(err)) throw err;
+        return { ok: false, cancelled: true };
       }
       return { ok: !cancelled(), cancelled: cancelled() };
     }
 
     case 'duplex_interrupt':
       if (activeDuplex && activeDuplex.wsId === p.wsId && activeDuplex.gen === duplexSessionGen) {
-        activeDuplex.sess.interrupt();
+        if (activeDuplex.synthesis) Atomics.store(activeDuplex.synthesis.cancel, 0, 1);
+        if (activeDuplex.nativeAudio) activeDuplex.sess.interrupt();
       }
       return { ok: true };
 
@@ -1098,7 +1189,11 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
           telemetry = stopped.sess.audioTelemetry();
         } finally {
           stopped.markClosed();
-          stopped.sess.close();
+          try {
+            stopped.sess.close();
+          } finally {
+            await closeBrowserTts(stopped);
+          }
         }
       }
       return {
@@ -1111,13 +1206,16 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
     case 'shutdown':
       duplexStart = null;
       if (activeDuplex) {
+        const stopped = activeDuplex;
+        activeDuplex = null;
         try {
-          activeDuplex.markClosed();
-          activeDuplex.sess?.close();
+          stopped.markClosed();
+          stopped.sess?.close();
         } catch {
           // ignore
+        } finally {
+          await closeBrowserTts(stopped);
         }
-        activeDuplex = null;
       }
       unloadAllKinds();
       return { ok: true };
@@ -1143,6 +1241,7 @@ parentPort?.on('message', (msg: { id: number; cmd: string; payload: any }) => {
     stateCommands = Promise.all([stateCommands, stopping]).then(() => {});
     return;
   }
-  if (msg.cmd === 'duplex_pcm' || msg.cmd === 'duplex_interrupt') void run();
+  const browserSpeak = msg.cmd === 'duplex_speak' && activeDuplex && !activeDuplex.nativeAudio;
+  if (msg.cmd === 'duplex_pcm' || msg.cmd === 'duplex_interrupt' || browserSpeak) void run();
   else stateCommands = stateCommands.then(run);
 });

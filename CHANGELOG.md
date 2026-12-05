@@ -9,6 +9,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Report playback frames explicitly discarded by a clear without changing the existing C telemetry structure.
 - Add `VoiceSession.closeAsync()` for awaitable Node.js session cleanup.
 
+### Changed
+
+- Run Workbench browser synthesis on a dedicated worker so capture can continue during inference.
+- Pin catalog artifacts and verify cached files again when their metadata changes. Record source hashes and source precision in converted Balbal GGUF files.
+- Reduce redundant work in the Balbal mel frontend while preserving whole-window normalization.
+
 ### Fixed
 
 - Validate Supertonic duration and step limits, check cancellation between per-step estimator graphs, and limit cache teardown to workers that used the closing model.
@@ -18,6 +24,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Propagate explicitly requested DSP initialization failures and require reset after a streaming GTCRN inference error.
 - Preserve accepted Python final transcripts with bounded async delivery and report live iterator overflow in Python and Node.js.
 - Bound browser duplex PCM in flight and report completed, cancelled, and rejected synthesis separately.
+- Preserve accepted Python transcripts and wake waiting iterators after a terminal stop failure. Serialize STT operations and close Python streams before freeing their parent model.
+- Guard Node session operations during close and return the typed cancellation status from native synthesis.
+- Replay failed streaming recognition from the retained final PCM and give the final callback the same trimmed utterance sent for recognition.
+- Preserve playback errors, use the actual device stream rate for synthesis and AEC, and downmix render taps using their channel count. Reject decoder failures and truncated RIFF audio.
+- Validate Balbal exporter weights and architecture. Pin Hugging Face Whisper inputs, support indexed safetensors shards and reject incompatible output projections.
 
 ## [1.2.0-beta] - 2026-12-03
 
