@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import threading
-from weakref import WeakSet
-from contextlib import contextmanager
+from collections import deque
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from weakref import WeakSet
 
 from ._marshal import NativeHandle, STT_STREAM_MODE_MAP, c_str, parse_backend, parse_choice, to_c_float_array
 from ._typing import BackendMode, PcmInput, StreamingSttMode
@@ -187,16 +188,12 @@ class SttStream(NativeHandle):
             raise RuntimeError("STT model is closed")
         lib = stt._lib
         self._stt = stt
-        pending: list[PartialTranscript] = []
+        pending: deque[tuple[bytes | None, bytes | None, bool]] = deque(maxlen=1)
         self._pending = pending
 
         @SESSION_PARTIAL_CB
         def on_transcript(confirmed: bytes | None, partial: bytes | None, is_final: bool, _data: int | None) -> None:
-            pending.append(PartialTranscript(
-                (confirmed or b"").decode("utf-8", errors="replace"),
-                (partial or b"").decode("utf-8", errors="replace"),
-                is_final,
-            ))
+            pending.append((confirmed, partial, is_final))
 
         self._on_transcript = on_transcript
         cfg = lib.avf_stt_stream_config_default()
@@ -231,7 +228,14 @@ class SttStream(NativeHandle):
             self._pending.clear()
             ptr, n, _keep = to_c_float_array(samples)
             check(self._lib.avf_stt_stream_push_pcm(self._handle, ptr, n))
-            return self._pending.pop() if self._pending else None
+            if not self._pending:
+                return None
+            confirmed, partial, is_final = self._pending.pop()
+            return PartialTranscript(
+                (confirmed or b"").decode("utf-8", errors="replace"),
+                (partial or b"").decode("utf-8", errors="replace"),
+                is_final,
+            )
 
     def flush(self) -> SttResult:
         """Finalize the utterance and reset the stream for another one."""

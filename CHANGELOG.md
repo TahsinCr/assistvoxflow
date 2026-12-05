@@ -17,9 +17,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Reduce redundant work in the Balbal mel frontend while preserving whole-window normalization.
 - Reuse stable Balbal log-mel frames across streaming updates while recomputing the current window's normalization.
 - Resample decoded audio in blocks and reuse the playback resampling buffer across chunks of a synthesis.
+- Skip unused stereo sinc interpolation at exact phases and retain only the latest callback result during Python streaming STT calls.
 
 ### Fixed
 
+- Preserve stream state when an STT transcript callback attempts a reentrant operation.
+- Keep the session STT queue's sample count and replay state consistent when queuing a final utterance fails.
 - Keep the first streaming STT deadline when a step arrives before the model's minimum audio window.
 - Drain final utterances and retain accepted transcripts during Node.js `VoiceSession.closeAsync()`.
 - Skip unused phase interpolation for mono sinc output at exact phases and decode directly into available PCM storage when sample rates match.

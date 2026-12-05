@@ -146,6 +146,7 @@ struct avf_stt_stream {
     int32_t align_att_tail_frames = 20; // 200 ms
     avf_stt_stream_callback_t on_transcript = nullptr;
     void * user_data = nullptr;
+    bool notifying = false;
 
     std::vector<float> audio_window;
     assistvoxflow::balbal::MelStreamCache balbal_mel_cache;
@@ -160,6 +161,16 @@ struct avf_stt_stream {
     size_t window_size() const { return audio_window.size(); }
     size_t min_partial_samples() const {
         return stt->engine == avf_stt::Engine::Balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
+    }
+
+    void notify_transcript(const char * partial, bool final) {
+        if (!on_transcript) return;
+        struct CallbackScope {
+            bool & active;
+            ~CallbackScope() { active = false; }
+        } scope{notifying};
+        notifying = true;
+        on_transcript(confirmed_text.c_str(), partial, final, user_data);
     }
 
     avf_status_t run_step(size_t wsize, bool is_final, bool notify = true) {
@@ -297,9 +308,7 @@ struct avf_stt_stream {
         }
         last_partial = assistvoxflow::text::clean_stt_text(trailing_partial);
 
-        if (notify && on_transcript) {
-            on_transcript(confirmed_text.c_str(), last_partial.c_str(), is_final, user_data);
-        }
+        if (notify) notify_transcript(last_partial.c_str(), is_final);
         return AVF_OK;
     }
     avf_status_t complete_window() {
@@ -314,7 +323,7 @@ struct avf_stt_stream {
         balbal_mel_cache.reset();
         audio_window.erase(audio_window.begin(), audio_window.begin() + static_cast<ptrdiff_t>(cut));
         samples_since_last_step = 0;
-        if (on_transcript) on_transcript(confirmed_text.c_str(), "", false, user_data);
+        notify_transcript("", false);
         return AVF_OK;
     }
 
@@ -370,11 +379,19 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     return assistvoxflow::core::exception_status();
 }
 void avf_stt_stream_free(avf_stt_stream_t * stream) {
+    if (stream && stream->notifying) {
+        assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot free an STT stream from its transcript callback");
+        return;
+    }
     delete stream;
 }
 
 void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     if (!stream) return;
+    if (stream->notifying) {
+        assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot reset an STT stream from its transcript callback");
+        return;
+    }
     stream->audio_window.clear();
     stream->balbal_mel_cache.reset();
     if (stream->audio_window.capacity() > 480000) {
@@ -399,6 +416,9 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
                                      size_t n_samples) try {
     if (!stream || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream or PCM");
+    }
+    if (stream->notifying) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot push PCM from the STT stream's transcript callback");
     }
     if (n_samples == 0) return AVF_OK;
 
@@ -436,6 +456,9 @@ avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
                                   avf_stt_result_t * out_final) try {
     if (!stream) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid stream");
     if (out_final) *out_final = {};
+    if (stream->notifying) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot flush an STT stream from its transcript callback");
+    }
     const auto status = stream->run_step(stream->window_size(), true);
     if (status != AVF_OK) {
         avf_stt_stream_reset(stream);

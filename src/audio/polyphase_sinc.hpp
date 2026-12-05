@@ -130,6 +130,18 @@ public:
                         acc0 += (acc1 - acc0) * static_cast<double>(alpha);
                     }
                     out_f32[out_written] = static_cast<float>(acc0);
+                } else if (ch == 2 && phase_ == 0) {
+                    double left = 0.0;
+                    double right = 0.0;
+                    for (int32_t t = 0; t < kTaps; ++t) {
+                        const double weight = static_cast<double>(w0[t]);
+                        left += static_cast<double>(src[2 * t]) * weight;
+                        right += static_cast<double>(src[2 * t + 1]) * weight;
+                    }
+                    if (!std::isfinite(left)) left += left * 0.0;
+                    if (!std::isfinite(right)) right += right * 0.0;
+                    out_f32[2 * out_written] = static_cast<float>(left);
+                    out_f32[2 * out_written + 1] = static_cast<float>(right);
                 } else {
                     for (size_t c = 0; c < ch; ++c) {
                         double acc0 = 0.0;

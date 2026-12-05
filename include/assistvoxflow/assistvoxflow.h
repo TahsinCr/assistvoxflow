@@ -142,6 +142,8 @@ typedef struct avf_stt_stream_config_t {
 } avf_stt_stream_config_t;
 
 AVF_API avf_stt_stream_config_t avf_stt_stream_config_default(void);
+/* Keep the model alive for the lifetime of the stream. Serialize stream calls
+ * and call push, flush, reset and free from outside its transcript callback. */
 AVF_API avf_status_t avf_stt_stream_create(avf_stt_t * stt,
                                            const avf_stt_stream_config_t * config,
                                            avf_stt_stream_t ** out_stream);

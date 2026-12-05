@@ -167,10 +167,17 @@ int main() {
 
         // A step beyond the utterance runs the final frontend without cached partials.
         strm_cfg.step_ms = static_cast<int32_t>(wav.n_samples / 16) + 100;
+        strm_cfg.user_data = &stream;
+        strm_cfg.on_transcript = [](const char *, const char *, bool final, void * data) {
+            if (!final) return;
+            auto * current = *static_cast<avf_stt_stream_t **>(data);
+            avf_stt_stream_reset(current);
+        };
         CHECK(avf_stt_stream_create(stt, &strm_cfg, &stream) == AVF_OK);
         CHECK(avf_stt_stream_push_pcm(stream, wav.samples, wav.n_samples) == AVF_OK);
         CHECK(avf_stt_stream_flush(stream, &res_adapt) == AVF_OK);
         CHECK(cached_final == res_adapt.text);
+        CHECK(std::strstr(avf_last_error(), "Cannot reset an STT stream") != nullptr);
         avf_stt_result_free(&res_adapt);
         avf_stt_stream_free(stream);
 

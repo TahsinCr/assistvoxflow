@@ -60,8 +60,10 @@ public:
             replay_ = false;
             return false;
         }
-        queued_samples_ += pcm.size();
-        work_.push_back({Kind::Final, std::move(pcm), std::exchange(replay_, false), context});
+        const size_t samples = pcm.size();
+        work_.push_back({Kind::Final, std::move(pcm), replay_, context});
+        queued_samples_ += samples;
+        replay_ = false;
         return true;
     }
 

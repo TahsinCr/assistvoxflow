@@ -104,7 +104,7 @@ int main() {
     // Arbitrary block boundaries and flush must match a complete sinc stream.
     struct Rates { int in_rate, out_rate, channels; };
     for (const auto [in_rate, out_rate, channels] : {
-             Rates{48000, 16000, 1}, {44100, 16000, 2}, {16000, 48000, 1},
+             Rates{48000, 16000, 1}, {48000, 16000, 2}, {44100, 16000, 2}, {16000, 48000, 1},
              {24000, 44100, 1}, {48000, 48000, 2}, {8000, 192000, 1}}) {
         rcfg.in_sample_rate = in_rate;
         rcfg.out_sample_rate = out_rate;
