@@ -191,7 +191,6 @@ AVF_API avf_tts_config_t avf_tts_config_default(void);
 AVF_API avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tts);
 /* The caller must wait for active synthesis, option updates and cancellation
  * calls to finish before freeing a TTS handle. Do not free it from a callback. */
-/* Wait for every operation on this handle, including an interrupted synthesis, before freeing it. */
 AVF_API void avf_tts_free(avf_tts_t * tts);
 AVF_API const char * avf_tts_active_backend(const avf_tts_t * tts);
 
@@ -203,6 +202,12 @@ AVF_API avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts,
                                                const char * text,
                                                avf_tts_pcm_callback_t callback,
                                                void * user_data);
+/* Poll on the synthesis thread at existing cancellation points. A true result
+ * requests cancellation. The poll must be brief and must not free the handle. */
+typedef bool (*avf_tts_cancel_poll_t)(void * user_data);
+AVF_API avf_status_t avf_tts_synthesize_stream_polled(avf_tts_t * tts, const char * text,
+                                                    avf_tts_pcm_callback_t callback,
+                                                    avf_tts_cancel_poll_t poll, void * user_data);
 
 AVF_API void avf_tts_cancel(avf_tts_t * tts);
 

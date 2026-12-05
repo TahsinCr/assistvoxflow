@@ -271,7 +271,7 @@ export class TTS {
   readonly activeBackend: string;
   setOptions(opts?: TtsRuntimeOptions): this;
   synthesize(text: string): AudioBuffer;
-  synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void): void;
+  synthesizeStream(text: string, onChunk: (samples: Float32Array, sampleRate: number, chunkIndex: number, isLast: boolean) => void, shouldCancel?: () => boolean): void;
   cancel(): void;
   readonly closed: boolean;
   close(): void;

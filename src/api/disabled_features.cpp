@@ -72,6 +72,10 @@ avf_status_t avf_tts_synthesize(avf_tts_t *, const char *, avf_audio_buffer_t * 
 avf_status_t avf_tts_synthesize_stream(avf_tts_t *, const char *, avf_tts_pcm_callback_t, void *) {
     return disabled("TTS");
 }
+avf_status_t avf_tts_synthesize_stream_polled(avf_tts_t *, const char *, avf_tts_pcm_callback_t,
+                                           avf_tts_cancel_poll_t, void *) {
+    return disabled("TTS");
+}
 void avf_tts_cancel(avf_tts_t *) {}
 avf_status_t avf_tts_set_options(avf_tts_t *, const avf_tts_runtime_options_t *) {
     return disabled("TTS");
@@ -112,7 +116,7 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t *, const float *, size_
 
 #ifndef AVF_HAS_TTS
 avf_status_t assistvoxflow::tts::synthesize_stream(avf_tts_t * tts, const char * text,
-        avf_tts_pcm_callback_t callback, void * data, PreparePlayback) {
+        avf_tts_pcm_callback_t callback, void * data, PreparePlayback, avf_tts_cancel_poll_t) {
     return avf_tts_synthesize_stream(tts, text, callback, data);
 }
 #endif

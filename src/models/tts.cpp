@@ -126,12 +126,19 @@ avf_status_t avf_tts_synthesize(avf_tts_t * tts,
         return assistvoxflow::core::fail(AVF_ERR_CANCELLED, cancelled.what());
     } catch (const std::exception & e) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::exception_status();
     }
 }
 
 avf_status_t avf_tts_synthesize_stream(avf_tts_t * tts, const char * text,
                                        avf_tts_pcm_callback_t callback, void * user_data) {
     return assistvoxflow::tts::synthesize_stream(tts, text, callback, user_data, nullptr);
+}
+
+avf_status_t avf_tts_synthesize_stream_polled(avf_tts_t * tts, const char * text,
+        avf_tts_pcm_callback_t callback, avf_tts_cancel_poll_t poll, void * user_data) {
+    return assistvoxflow::tts::synthesize_stream(tts, text, callback, user_data, nullptr, poll);
 }
 
 void avf_tts_cancel(avf_tts_t * tts) {
@@ -163,7 +170,7 @@ avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_
 } // extern "C"
 
 avf_status_t assistvoxflow::tts::synthesize_stream(avf_tts_t * tts, const char * text,
-        avf_tts_pcm_callback_t callback, void * user_data, PreparePlayback prepare) {
+        avf_tts_pcm_callback_t callback, void * user_data, PreparePlayback prepare, avf_tts_cancel_poll_t poll) {
     if (!tts || !tts->engine || !text || !text[0] || !callback) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid tts, text, or callback");
     }
@@ -177,18 +184,22 @@ avf_status_t assistvoxflow::tts::synthesize_stream(avf_tts_t * tts, const char *
             const auto status = prepare(user_data);
             if (status != AVF_OK) return status;
         }
+        std::function<bool()> poll_cancel;
+        if (poll) poll_cancel = [=] { return poll(user_data); };
         tts->engine->synthesize_stream(text, [&](const float * pcm,
                                                  size_t samples,
                                                  int32_t sr,
                                                  int32_t chunk_index,
                                                  bool is_last) {
             callback(pcm, samples, sr, chunk_index, is_last, user_data);
-        });
+        }, poll_cancel);
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (const Cancelled & cancelled) {
         return assistvoxflow::core::fail(AVF_ERR_CANCELLED, cancelled.what());
     } catch (const std::exception & e) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::exception_status();
     }
 }

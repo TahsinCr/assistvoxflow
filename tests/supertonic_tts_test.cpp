@@ -180,6 +180,17 @@ int main() {
         CHECK(cst == AVF_ERR_CANCELLED);
         CHECK(cctx.chunks == 1);
 
+        struct PollState { int polls = 0; int chunks = 0; } polled;
+        auto count_pcm = [](const float *, size_t, int32_t, int32_t, bool, void * data) {
+            ++static_cast<PollState *>(data)->chunks;
+        };
+        auto cancel_before_chunk = [](void * data) {
+            return ++static_cast<PollState *>(data)->polls == 6;
+        };
+        CHECK(avf_tts_synthesize_stream_polled(tts, multi_text, count_pcm, cancel_before_chunk,
+                                              &polled) == AVF_ERR_CANCELLED);
+        CHECK(polled.polls == 6 && polled.chunks == 0);
+
         ropts.stream_chunk_tokens = 80;
         ropts.stream_first_chunk_tokens = 75;
         ropts.stream_min_chunk_tokens = 30;

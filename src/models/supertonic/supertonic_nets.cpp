@@ -8801,7 +8801,7 @@ bool supertonic_vector_loop_ggml(const supertonic_model & model,
                                   std::vector<float> & final_latent_out,
                                   std::string * error,
                                   std::string * backend_used,
-                                  const std::atomic<bool> * cancel) {
+                                  const std::function<bool()> & cancel) {
     if (backend_used) *backend_used = "ggml";
 #ifdef TTS_CPP_USE_COREML
     if (try_coreml_vector(model, initial_noisy_latent, latent_len, text_emb, text_len,
@@ -8827,7 +8827,7 @@ bool supertonic_vector_loop_ggml(const supertonic_model & model,
         std::memcpy(latent.data(), initial_noisy_latent, latent.size() * sizeof(float));
         std::vector<float> next;
         for (int step = 0; step < total_steps; ++step) {
-            if (cancel && cancel->load(std::memory_order_acquire)) {
+            if (cancel && cancel()) {
                 if (error) *error = "cancelled between vector estimator steps";
                 return false;
             }

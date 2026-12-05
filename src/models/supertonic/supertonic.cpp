@@ -1693,6 +1693,14 @@ struct Engine::Impl {
     EngineOptions    opts;
     supertonic_model model;
     std::atomic<bool> cancel_flag{false};
+    const std::function<bool()> * cancellation_poll = nullptr;
+
+    bool cancelled() {
+        if (cancel_flag.load(std::memory_order_acquire)) return true;
+        if (!cancellation_poll || !(*cancellation_poll)()) return false;
+        cancel_flag.store(true, std::memory_order_release);
+        return true;
+    }
     // round 7 — voice ttl/dp host cache. Populated
     // lazily on first `synthesize()` call per voice; subsequent
     // calls hit the cache and skip the GPU→host download (2 sync
@@ -2088,7 +2096,7 @@ struct Engine::Impl {
         }
         std::vector<int64_t> text_ids(text_ids_i32.begin(), text_ids_i32.end());
 
-        if (cancel_flag.load(std::memory_order_acquire)) {
+        if (cancelled()) {
             throw assistvoxflow::tts::Cancelled();
         }
 
@@ -2147,7 +2155,7 @@ struct Engine::Impl {
             for (float & v : latent) v = rng.standard_normal();
         }
 
-        if (cancel_flag.load(std::memory_order_acquire)) {
+        if (cancelled()) {
             throw assistvoxflow::tts::Cancelled();
         }
 
@@ -2160,7 +2168,7 @@ struct Engine::Impl {
 
         std::vector<float> latent_mask((size_t) latent_len, 1.0f);
 
-        if (cancel_flag.load(std::memory_order_acquire)) {
+        if (cancelled()) {
             throw assistvoxflow::tts::Cancelled();
         }
         // Non-CPU backends run all CFM steps in one graph; CPU uses per-step
@@ -2170,13 +2178,13 @@ struct Engine::Impl {
         if (!supertonic_vector_loop_ggml(model, latent.data(), latent_len,
                                           text_emb.data(), (int) text_ids.size(),
                                           style_ttl, latent_mask.data(),
-                                          steps, final_latent, &error, &vector_backend, &cancel_flag)) {
-            if (cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+                                          steps, final_latent, &error, &vector_backend, [this] { return cancelled(); })) {
+            if (cancelled()) throw assistvoxflow::tts::Cancelled();
             throw std::runtime_error("Supertonic Engine: vector estimator failed: " + error);
         }
         latent = std::move(final_latent);
 
-        if (cancel_flag.load(std::memory_order_acquire)) {
+        if (cancelled()) {
             throw assistvoxflow::tts::Cancelled();
         }
 
@@ -2337,7 +2345,7 @@ struct Engine::Impl {
         SpeechRate speech_rate;
 
         for (;;) {
-            if (cancel_flag.load(std::memory_order_acquire)) {
+            if (cancelled()) {
                 throw assistvoxflow::tts::Cancelled();
             }
 
@@ -2514,18 +2522,24 @@ Engine::Engine(Engine &&) noexcept            = default;
 Engine & Engine::operator=(Engine &&) noexcept = default;
 
 SynthesisResult Engine::synthesize(const std::string & text,
-                                   const StreamCallback & on_chunk, bool reset) {
+                                   const StreamCallback & on_chunk, bool reset,
+                                   const std::function<bool()> & poll) {
+    struct ClearPoll {
+        const std::function<bool()> *& slot;
+        ~ClearPoll() { slot = nullptr; }
+    } clear{pimpl_->cancellation_poll};
+    pimpl_->cancellation_poll = poll ? &poll : nullptr;
     if (reset) reset_cancellation();
-    if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+    if (pimpl_->cancelled()) throw assistvoxflow::tts::Cancelled();
     if (pimpl_->opts.stream_chunk_tokens <= 0) {
         auto res = pimpl_->synthesize(text);
-        if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+        if (pimpl_->cancelled()) throw assistvoxflow::tts::Cancelled();
         if (on_chunk) on_chunk(res.pcm.data(), res.pcm.size(), res.sample_rate, 0, true);
-        if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+        if (pimpl_->cancelled()) throw assistvoxflow::tts::Cancelled();
         return res;
     }
     auto result = pimpl_->synthesize_streaming(text, on_chunk);
-    if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+    if (pimpl_->cancelled()) throw assistvoxflow::tts::Cancelled();
     return result;
 }
 
@@ -2729,8 +2743,9 @@ public:
         return { std::move(res.pcm), res.sample_rate };
     }
 
-    void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) override {
-        (void)engine_->synthesize(text, on_chunk, false);
+    void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk,
+                           const std::function<bool()> & poll) override {
+        (void)engine_->synthesize(text, on_chunk, false, poll);
     }
 
     void prepare_synthesis() override {

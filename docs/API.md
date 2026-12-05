@@ -59,6 +59,8 @@ In C, wait for pending synthesis to return before freeing its TTS handle, includ
 
 The model registry resolves local paths, cached model entries, and then configured downloads. Explicit model and quantization requests are checked against the catalog. The registry streams a full SHA-256 check before accepting a download and each time it returns a cached catalog model. Using the returned path assumes the cache and its parent directories remain writable only by trusted processes between verification and model load. An explicit file path gives the caller responsibility for verification.
 
+C clients can use `avf_tts_synthesize_stream_polled()` and Node clients can pass `shouldCancel` to `synthesizeStream()`. The callback runs on the synthesis thread before emitting PCM and between CPU estimator steps. Fused accelerator kernels can complete their current dispatch before cancellation is observed.
+
 Start a voice session before pushing capture PCM or synthesizing speech. Node.js `speakAsync()` leaves the event loop available for interruption. Its `stop()` drains pending final callbacks and rejects with `AVF_SESSION_OVERLOAD` if final events could not be queued. The async iterator reports its own backlog overflow after delivering buffered results.
 
 The `confirmed` field is the current agreed transcript and may be revised until the final event. Silero retains context across streaming frames. File transcription resets its optional VAD before screening each recording. Use a separate handle for live streaming when that stream must retain its state.

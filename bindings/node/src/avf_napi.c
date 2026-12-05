@@ -1177,9 +1177,27 @@ static napi_value js_tts_set_options(napi_env env, napi_callback_info info) {
 typedef struct {
     napi_env env;
     napi_value cb;
+    napi_value cancellation_poll;
     avf_tts_t * handle;
     bool callback_failed;
 } NodeTtsStreamCtx;
+
+static bool poll_tts_cancellation(void * user_data) {
+    NodeTtsStreamCtx * ctx = user_data;
+    napi_handle_scope scope = NULL;
+    if (napi_open_handle_scope(ctx->env, &scope) != napi_ok) {
+        ctx->callback_failed = true;
+        return true;
+    }
+    napi_value receiver, result;
+    bool cancel = false;
+    ctx->callback_failed =
+        napi_get_undefined(ctx->env, &receiver) != napi_ok ||
+        napi_call_function(ctx->env, receiver, ctx->cancellation_poll, 0, NULL, &result) != napi_ok ||
+        napi_get_value_bool(ctx->env, result, &cancel) != napi_ok;
+    napi_close_handle_scope(ctx->env, scope);
+    return ctx->callback_failed || cancel;
+}
 
 static void on_tts_stream_chunk(
     const float * samples,
@@ -1210,7 +1228,7 @@ static void on_tts_stream_chunk(
 }
 
 static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info) {
-    size_t argc = 3; napi_value argv[3];
+    size_t argc = 4; napi_value argv[4];
     napi_valuetype callback_type;
     if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 3 ||
         napi_typeof(env, argv[2], &callback_type) != napi_ok || callback_type != napi_function) {
@@ -1221,16 +1239,26 @@ static napi_value js_tts_synthesize_stream(napi_env env, napi_callback_info info
     if (!w) return NULL;
     if (w->busy) { napi_throw_error(env, NULL, "TTS synthesis is already running"); return NULL; }
     avf_tts_t * h = (avf_tts_t *)w->h;
+    napi_value poll = NULL;
+    if (argc > 3) {
+        if (napi_typeof(env, argv[3], &callback_type) != napi_ok ||
+            (callback_type != napi_function && callback_type != napi_undefined)) {
+            napi_throw_type_error(env, NULL, "Expected a boolean cancellation callback");
+            return NULL;
+        }
+        if (callback_type == napi_function) poll = argv[3];
+    }
     char * text = dup_js_str(env, argv[1]);
-    NodeTtsStreamCtx sctx = { env, argv[2], h, false };
+    NodeTtsStreamCtx sctx = { env, argv[2], poll, h, false };
     w->busy = true;
-    avf_status_t st = avf_tts_synthesize_stream(h, text ? text : "", on_tts_stream_chunk, &sctx);
+    avf_status_t st = avf_tts_synthesize_stream_polled(h, text ? text : "", on_tts_stream_chunk,
+                                                     poll ? poll_tts_cancellation : NULL, &sctx);
     w->busy = false;
     free(text);
     if (sctx.callback_failed) {
         bool pending = false;
         napi_is_exception_pending(env, &pending);
-        if (!pending) napi_throw_error(env, NULL, "Could not deliver TTS chunk");
+        if (!pending) napi_throw_error(env, NULL, "TTS stream callback failed");
         return NULL;
     }
     check_avf(env, st);

@@ -1164,7 +1164,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
             },
             chunk.buffer instanceof ArrayBuffer ? [chunk.buffer] : undefined,
           );
-        });
+        }, cancelled);
       } catch (err) {
         if (!cancelled() && !isNativeCancellation(err)) throw err;
         return { ok: false, cancelled: true };

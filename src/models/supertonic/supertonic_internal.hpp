@@ -458,7 +458,8 @@ public:
     // With a callback, deliver PCM in order without retaining the full audio.
     // When chunking is disabled the callback receives a single chunk.
     SynthesisResult synthesize(const std::string & text,
-                               const StreamCallback & on_chunk = {}, bool reset_cancellation = true);
+                               const StreamCallback & on_chunk = {}, bool reset_cancellation = true,
+                               const std::function<bool()> & poll = {});
 
     // Best-effort cancel of an in-flight synthesize() call on another
     // thread. The flag is checked at synthesis stage and chunk boundaries.
@@ -2900,7 +2901,7 @@ bool supertonic_vector_loop_ggml(const supertonic_model & model,
                                   std::vector<float> & final_latent_out,
                                   std::string * error = nullptr,
                                   std::string * backend_used = nullptr,
-                                  const std::atomic<bool> * cancel = nullptr);
+                                  const std::function<bool()> & cancel = {});
 
 bool supertonic_vector_trace_proj_ggml(const supertonic_model & model,
                                        const float * noisy_latent,

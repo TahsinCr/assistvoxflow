@@ -35,7 +35,8 @@ class TtsEngine {
 public:
     virtual ~TtsEngine() = default;
     virtual TtsSynthesis synthesize(const std::string & text) = 0;
-    virtual void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) = 0;
+    virtual void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk,
+                                   const std::function<bool()> & poll) = 0;
     virtual void set_options(const avf_tts_runtime_options_t & opts) = 0;
     virtual void prepare_synthesis() = 0;
     virtual void cancel() = 0;
@@ -45,7 +46,7 @@ public:
 // Runs prepare after the handle is acquired and cancellation is reset.
 using PreparePlayback = avf_status_t (*)(void *);
 avf_status_t synthesize_stream(avf_tts_t *, const char *, avf_tts_pcm_callback_t,
-                               void *, PreparePlayback);
+                               void *, PreparePlayback, avf_tts_cancel_poll_t poll = nullptr);
 
 /** Instantiate the Supertonic 3 GGUF TTS engine. */
 std::unique_ptr<TtsEngine> create_supertonic_engine(

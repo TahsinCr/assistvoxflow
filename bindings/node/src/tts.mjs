@@ -63,11 +63,11 @@ export class TTS extends NativeHandle {
     return native.ttsSynthesize(this._h, text);
   }
 
-  synthesizeStream(text, onChunk) {
+  synthesizeStream(text, onChunk, shouldCancel) {
     if (this._synthesizingStream) throw new Error('TTS synthesis is already active');
     this._synthesizingStream = true;
     try {
-      return native.ttsSynthesizeStream(this._h, text, onChunk);
+      return native.ttsSynthesizeStream(this._h, text, onChunk, shouldCancel);
     } finally {
       this._synthesizingStream = false;
     }

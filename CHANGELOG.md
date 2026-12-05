@@ -26,6 +26,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Reject non-finite PCM at STT and session injection boundaries.
 - Process oversized duplex sinc capture bursts in blocks using fixed scratch space.
 - Reject MP3 files that end early when their headers provide a frame count.
+- Poll Workbench browser cancellation at native synthesis checkpoints, including between CPU estimator steps.
 - Validate Supertonic duration and step limits, check cancellation between per-step estimator graphs, and limit cache teardown to workers that used the closing model.
 - Validate additional Balbal tensor types and finite runtime options, and select devices supported by Balbal.
 - Report the initialized Whisper and Supertonic backends.
