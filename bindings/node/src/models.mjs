@@ -42,13 +42,15 @@ async function verifySha256(filename, expected) {
   try {
     const before = fingerprint(await handle.stat({ bigint: true }));
     const hash = createHash('sha256');
-    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    for await (const chunk of handle.createReadStream({ autoClose: false, highWaterMark: 1024 * 1024 })) {
+      hash.update(chunk);
+    }
     const after = await fileStats(filename);
     if (!after || before !== fingerprint(after) ||
         before !== fingerprint(await handle.stat({ bigint: true }))) {
       throw new Error(`Model changed during verification: ${filename}`);
     }
-    return { fingerprint: before, expected, matches: hash.digest('hex') === expected };
+    return hash.digest('hex') === expected;
   } finally {
     await handle.close();
   }
@@ -62,7 +64,6 @@ export class ModelRegistry {
       (existsSync(localDataModels) ? localDataModels : path.join(os.homedir(), '.cache', 'assistvoxflow'));
     this.cacheDir = cacheDir ?? defaultDir;
     this._catalog = [...DEFAULT_CATALOG];
-    this._verified = new Map();
   }
 
   register(spec) {
@@ -118,15 +119,8 @@ export class ModelRegistry {
     const expected = spec.sha256?.toLowerCase();
     let invalid = null;
     for (const cached of [path.join(this.cacheDir, spec.filename), dest]) {
-      const stats = await fileStats(cached);
-      if (!stats) continue;
-      if (!expected) return cached;
-      let entry = this._verified.get(cached);
-      if (!entry || entry.fingerprint !== fingerprint(stats) || entry.expected !== expected) {
-        entry = await verifySha256(cached, expected);
-        this._verified.set(cached, entry);
-      }
-      if (entry.matches) return cached;
+      if (!await fileStats(cached)) continue;
+      if (!expected || await verifySha256(cached, expected)) return cached;
       invalid = cached;
     }
     if (!download) {

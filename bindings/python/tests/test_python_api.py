@@ -21,6 +21,8 @@ _SPEC.loader.exec_module(avf)
 
 
 def verify_cached_models() -> None:
+    from unittest.mock import patch
+
     with TemporaryDirectory() as directory:
         registry = avf.ModelRegistry(directory)
         filename = "integrity.bin"
@@ -31,15 +33,17 @@ def verify_cached_models() -> None:
         ))
         target = Path(directory) / filename
         target.write_bytes(payload)
-        for _ in range(2):
-            assert registry.resolve("stt", "integrity", "f32", download=False) == target
-        target.write_bytes(b"other")
-        try:
-            registry.resolve("stt", "integrity", "f32", download=False)
-        except RuntimeError as error:
-            assert "SHA-256 mismatch" in str(error)
-        else:
-            raise AssertionError("Modified model passed cache verification")
+        # Make same-size rewrites invisible to filesystem metadata on every OS.
+        with patch("assistvoxflow.models._fingerprint", return_value=(0, 0, 5, 0, 0)):
+            for _ in range(2):
+                assert registry.resolve("stt", "integrity", "f32", download=False) == target
+            target.write_bytes(b"other")
+            try:
+                registry.resolve("stt", "integrity", "f32", download=False)
+            except RuntimeError as error:
+                assert "SHA-256 mismatch" in str(error)
+            else:
+                raise AssertionError("Modified model passed cache verification")
         assert registry.resolve("stt", target, download=False) == target
 
 

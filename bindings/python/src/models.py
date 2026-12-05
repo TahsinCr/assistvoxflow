@@ -65,16 +65,17 @@ def _fingerprint(stat: os.stat_result) -> tuple[int, int, int, int, int]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _matches_sha256(path: Path, expected: str) -> tuple[tuple[int, int, int, int, int], bool]:
+def _matches_sha256(path: Path, expected: str) -> bool:
     digest = hashlib.sha256()
+    block = memoryview(bytearray(1024 * 1024))
     with path.open("rb") as model:
         before = _fingerprint(os.fstat(model.fileno()))
-        for chunk in iter(lambda: model.read(1024 * 1024), b""):
-            digest.update(chunk)
+        while count := model.readinto(block):
+            digest.update(block[:count])
         after = _fingerprint(os.fstat(model.fileno()))
     if before != after or after != _fingerprint(path.stat()):
         raise RuntimeError(f"Model changed during verification: {path}")
-    return after, digest.hexdigest() == expected
+    return digest.hexdigest() == expected
 
 
 class ModelRegistry:
@@ -90,7 +91,6 @@ class ModelRegistry:
             default_dir = Path.home() / ".cache" / "assistvoxflow"
         self.cache_dir: Path = Path(cache_dir) if cache_dir is not None else default_dir
         self._catalog: list[ModelSpec] = list(DEFAULT_CATALOG)
-        self._verified: dict[Path, tuple[tuple[int, int, int, int, int], str, bool]] = {}
 
     def register(self, spec: ModelSpec) -> None:
         """Add a model variant to this registry."""
@@ -165,15 +165,7 @@ class ModelRegistry:
         for cached in (self.cache_dir / spec.filename, dest):
             if not cached.is_file():
                 continue
-            if expected is None:
-                return cached
-            fingerprint = _fingerprint(cached.stat())
-            entry = self._verified.get(cached)
-            if entry is None or entry[:2] != (fingerprint, expected):
-                fingerprint, matches = _matches_sha256(cached, expected)
-                entry = (fingerprint, expected, matches)
-                self._verified[cached] = entry
-            if entry[2]:
+            if expected is None or _matches_sha256(cached, expected):
                 return cached
             invalid = cached
         if not download:
@@ -189,7 +181,7 @@ class ModelRegistry:
             with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".tmp", delete=False) as out:
                 tmp = Path(out.name)
             urllib.request.urlretrieve(spec.url, tmp)
-            if expected is not None and not _matches_sha256(tmp, expected)[1]:
+            if expected is not None and not _matches_sha256(tmp, expected):
                 raise RuntimeError(f"SHA-256 mismatch for downloaded model {spec.filename}")
             tmp.replace(dest)
         finally:
