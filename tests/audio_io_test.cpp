@@ -158,6 +158,26 @@ int main() {
     AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_OK);
     AVF_CHECK(loaded.n_samples == out_written);
     avf_audio_buffer_free(&loaded);
+    save_buf.samples = in_48k.data();
+    save_buf.n_samples = in_48k.size();
+    save_buf.sample_rate = 48000;
+    save_buf.duration_s = 1.0f;
+    AVF_CHECK(avf_audio_save_wav(tmp_wav, &save_buf) == AVF_OK);
+    AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_OK);
+    rcfg.in_sample_rate = 48000;
+    rcfg.out_sample_rate = 16000;
+    rcfg.in_channels = rcfg.out_channels = 1;
+    AVF_CHECK(avf_resampler_create(&rcfg, &resampler) == AVF_OK);
+    size_t expected = 0;
+    size_t tail = 0;
+    AVF_CHECK(avf_resampler_process(resampler, in_48k.data(), in_48k.size(),
+                                    out_16k.data(), out_16k.size(), &expected) == AVF_OK);
+    AVF_CHECK(avf_resampler_flush(resampler, out_16k.data() + expected,
+                                  out_16k.size() - expected, &tail) == AVF_OK);
+    avf_resampler_free(resampler);
+    AVF_CHECK(loaded.n_samples == expected + tail);
+    AVF_CHECK(std::equal(loaded.samples, loaded.samples + loaded.n_samples, out_16k.begin()));
+    avf_audio_buffer_free(&loaded);
     std::filesystem::resize_file(tmp_wav, std::filesystem::file_size(tmp_wav) - 16);
     AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_ERR_LOAD_FAILED);
     AVF_CHECK(loaded.samples == nullptr && loaded.n_samples == 0);

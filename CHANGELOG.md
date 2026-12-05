@@ -14,9 +14,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Run Workbench browser synthesis on a dedicated worker so capture can continue during inference.
 - Pin catalog artifacts and verify cached files again when their metadata changes. Record source hashes and source precision in converted Balbal GGUF files.
 - Reduce redundant work in the Balbal mel frontend while preserving whole-window normalization.
+- Reuse stable Balbal log-mel frames across streaming updates while recomputing the current window's normalization.
+- Resample decoded audio in blocks and reuse the playback resampling buffer across chunks of a synthesis.
 
 ### Fixed
 
+- Reject non-finite streaming STT PCM before it enters the recognition window.
 - Validate Supertonic duration and step limits, check cancellation between per-step estimator graphs, and limit cache teardown to workers that used the closing model.
 - Validate additional Balbal tensor types and finite runtime options, and select devices supported by Balbal.
 - Report the initialized Whisper and Supertonic backends.

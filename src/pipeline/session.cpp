@@ -771,6 +771,7 @@ struct SessionPlayback {
     avf_session * session;
     avf_status_t status = AVF_OK;
     std::string detail;
+    std::vector<float> resampled_pcm;
 
     void fail(avf_status_t error) {
         status = error;
@@ -796,8 +797,6 @@ static void avf_session_tts_chunk_cb(const float * samples,
 
     const float * pb_samples = samples;
     size_t pb_frames = n_samples;
-    std::vector<float> resampled_pb;
-
     const int32_t target_sr = s->audio_stream ? s->playback_sample_rate : sample_rate;
 
     if (s->audio_stream && sample_rate != target_sr) {
@@ -821,7 +820,8 @@ static void avf_session_tts_chunk_cb(const float * samples,
         }
         if (s->tts_resampler && s->tts_resampler_in_sr == sample_rate) {
             const size_t cap = (n_samples * static_cast<size_t>(target_sr)) / static_cast<size_t>(sample_rate) + 256;
-            resampled_pb.resize(cap);
+            auto & resampled_pb = playback.resampled_pcm;
+            if (resampled_pb.size() < cap) resampled_pb.resize(cap);
             size_t written = 0;
             if (n_samples > 0) {
                 const auto status = avf_resampler_process(s->tts_resampler, samples, n_samples,
