@@ -187,6 +187,20 @@ async function main() {
 
   const balbal = path.join(ROOT, 'data/models/balbal-v2-manas-q8_0.gguf');
   if (existsSync(balbal)) {
+    const accepted = [];
+    const drained = await VoiceSession.create({
+      sttModel: balbal, ttsModel: null, vadModel: null, backend: 'cpu',
+      sttThreads: 2, audioIo: false, aec3: false, agc2: false,
+      onUtterance: result => accepted.push(result),
+    });
+    drained.start();
+    drained.pushCapturePcm(new Float32Array(3200));
+    await drained.closeAsync();
+    assert.equal(accepted.length, 1);
+    const results = drained.listen();
+    assert.deepEqual(await results.next(), { value: accepted[0], done: false });
+    assert.equal((await results.next()).done, true);
+
     let delivered = 0;
     const saturated = await VoiceSession.create({
       sttModel: balbal, ttsModel: null, vadModel: null, backend: 'cpu',

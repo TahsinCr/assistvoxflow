@@ -123,6 +123,22 @@ int main() {
         avf_stt_result_free(&invalid_result);
         avf_stt_stream_free(fault_stream);
 
+        auto onset_cfg = avf_stt_stream_config_default();
+        onset_cfg.step_ms = 200;
+        int partials = 0;
+        onset_cfg.user_data = &partials;
+        onset_cfg.on_transcript = [](const char *, const char *, bool final, void * data) {
+            if (!final) ++*static_cast<int *>(data);
+        };
+        avf_stt_stream_t * onset_stream = nullptr;
+        CHECK(avf_stt_stream_create(stt, &onset_cfg, &onset_stream) == AVF_OK);
+        CHECK(avf_stt_stream_push_pcm(onset_stream, wav.samples, 1600) == AVF_OK);
+        CHECK(avf_stt_stream_push_pcm(onset_stream, wav.samples + 1600, 1600) == AVF_OK);
+        CHECK(partials == 0);
+        CHECK(avf_stt_stream_push_pcm(onset_stream, wav.samples + 3200, 1600) == AVF_OK);
+        CHECK(partials == 1);
+        avf_stt_stream_free(onset_stream);
+
         avf_stt_runtime_options_t ropts = avf_stt_runtime_options_default();
         ropts.balbal_itn = 1;
         ropts.balbal_low_memory_idle = 1;

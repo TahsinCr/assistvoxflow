@@ -929,7 +929,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         }
         const sil = new Float32Array(160);
         for (let i = 0; i < 40; i++) sess.pushCapturePcm(sil);
-        sess.close();
+        await sess.closeAsync();
         rows.push({
           strategy: strat,
           blip_triggered_interrupt: false,
@@ -953,7 +953,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         activeDuplex = null;
         previous.markClosed();
         try {
-          previous.sess.close();
+          await previous.sess.closeAsync();
         } finally {
           await closeBrowserTts(previous);
         }
@@ -1088,7 +1088,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         sess.start();
       } catch (error) {
         sessionClosed = true;
-        sess.close();
+        await sess.closeAsync();
         throw error;
       }
       activeDuplex = {
@@ -1191,7 +1191,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         } finally {
           stopped.markClosed();
           try {
-            stopped.sess.close();
+            await stopped.sess.closeAsync();
           } finally {
             await closeBrowserTts(stopped);
           }
@@ -1211,7 +1211,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         activeDuplex = null;
         try {
           stopped.markClosed();
-          stopped.sess?.close();
+          await stopped.sess?.closeAsync();
         } catch {
           // ignore
         } finally {

@@ -24,6 +24,7 @@ export class VoiceSession extends NativeHandle {
     this._asyncWaiters = [];
     this._iteratorError = null;
     this._stopped = false;
+    this._started = false;
     this._stopPromise = null;
     this._speakPromise = null;
     this._closePromise = null;
@@ -43,9 +44,8 @@ export class VoiceSession extends NativeHandle {
     }
   }
 
-  _finishIterators(discard) {
+  _finishIterators() {
     this._stopped = true;
-    if (discard) this._asyncItems.length = 0;
     while (this._asyncWaiters.length > 0) {
       const resolve = this._asyncWaiters.shift();
       resolve({ value: undefined, done: true, error: this._iteratorError });
@@ -168,6 +168,7 @@ export class VoiceSession extends NativeHandle {
     this._requireOpen();
     if (this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
     native.sessionStart(this._h);
+    this._started = true;
     if (this._stopped) {
       this._asyncItems.length = 0;
       this._iteratorError = null;
@@ -178,9 +179,9 @@ export class VoiceSession extends NativeHandle {
     if (this._closePromise) return this._closePromise;
     if (this.closed || this._stopped) return Promise.resolve();
     this._stopPromise ??= Promise.resolve(native.sessionStop(this._h))
-      .then(() => this._finishIterators(false), (error) => {
+      .then(() => this._finishIterators(), (error) => {
         this._iteratorError ??= error;
-        this._finishIterators(false);
+        this._finishIterators();
         throw error;
       })
       .finally(() => { this._stopPromise = null; });
@@ -199,13 +200,14 @@ export class VoiceSession extends NativeHandle {
         this._iteratorError ??= error;
         throw error;
       } finally {
-        this._finishIterators(true);
+        this._finishIterators();
       }
     };
-    const stop = this._stopPromise;
+    if (this._speakPromise) this.interrupt();
+    const stop = this._stopPromise ??
+      (this._started && !this._stopped && !this.closed ? this.stop() : null);
     const pending = [stop, this._speakPromise].filter(Boolean);
     if (pending.length > 0) {
-      if (this._speakPromise) this.interrupt();
       this._closePromise = Promise.allSettled(pending).then(results => {
         close();
         if (stop && results[0].status === 'rejected') throw results[0].reason;

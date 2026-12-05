@@ -158,12 +158,14 @@ struct avf_stt_stream {
     std::string result_language;
 
     size_t window_size() const { return audio_window.size(); }
+    size_t min_partial_samples() const {
+        return stt->engine == avf_stt::Engine::Balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
+    }
 
     avf_status_t run_step(size_t wsize, bool is_final, bool notify = true) {
         if (!stt || (!stt->ctx && !stt->balbal) || wsize == 0) return AVF_OK;
         const bool is_balbal = stt->engine == avf_stt::Engine::Balbal;
-        const size_t min_partial_samples = is_balbal ? 4800u : 12800u; // 0.3s Balbal / 0.8s Whisper
-        if (!is_final && wsize < min_partial_samples) return AVF_OK;
+        if (!is_final && wsize < min_partial_samples()) return AVF_OK;
 
         const bool is_cpu = stt->active_backend.empty() ||
                             stt->active_backend.rfind("cpu", 0) == 0 ||
@@ -421,7 +423,7 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
 
     const size_t step_samples = static_cast<size_t>(stream->step_ms) * 16;
     if (stream->samples_since_last_step >= step_samples &&
-        stream->window_size() >= 1600) {
+        stream->window_size() >= stream->min_partial_samples()) {
         stream->samples_since_last_step = 0;
         return stream->run_step(stream->window_size(), false);
     }
