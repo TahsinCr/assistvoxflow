@@ -133,6 +133,10 @@ make workbench
 
 Run `make test`, `make test-python`, and `make test-node` for the local suites. Run `make e2e` for real-model Python, Node, and CLI checks after the quick model set is available. Some native engine tests use optional local model and audio fixtures.
 
+With the Workbench server built, set `ASSISTVOXFLOW_NODE_ADDON` to the local addon and run
+`node --test tools/workbench/server/test/duplex-lifecycle.test.mjs` to exercise browser
+duplex reconnects with the Balbal Manas Q8_0, Supertonic Q8_0, and Silero models in `data/models`.
+
 ### Local model conversion
 
 The Turkish fine-tuned Whisper catalog entries are generated locally from a pinned safetensors checkpoint. Install NumPy, Safetensors and Hugging Face Hub in a separate Python environment and run:
@@ -144,4 +148,4 @@ python tools/models/convert_hf_whisper.py \
   --ftype q8_0 --out data/models/ggml-whisper-small-tr-q8_0.bin
 ```
 
-Compare the generated file with the catalog's SHA-256, or pass an explicit local path for custom conversions. The Balbal converter records hashes for its ONNX graph, external weight files and tokenizer. A Balbal GGUF with F32 storage can contain values dequantized from INT8. Inspect `balbal.source_precision` when comparing quantizations.
+Compare the generated file with the catalog's SHA-256, or pass an explicit local path for custom conversions. The Balbal converter records hashes for its ONNX graph, external weight files, tokenizer and converter source. A Balbal GGUF with F32 storage can contain values dequantized from INT8. Inspect `balbal.source_precision` when comparing quantizations.
