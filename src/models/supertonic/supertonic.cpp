@@ -4,6 +4,7 @@
 #include "models/supertonic/chunk_audio_master.hpp"
 #include "models/supertonic/supertonic_internal.hpp"
 #include "models/text_normalizer.hpp"
+#include "models/tts_internal.hpp"
 
 // === Source: voice_controls.cpp (minimal Supertonic subset) ===
 #include <algorithm>
@@ -2088,7 +2089,7 @@ struct Engine::Impl {
         std::vector<int64_t> text_ids(text_ids_i32.begin(), text_ids_i32.end());
 
         if (cancel_flag.load(std::memory_order_acquire)) {
-            throw std::runtime_error("Supertonic Engine: cancelled before duration");
+            throw assistvoxflow::tts::Cancelled();
         }
 
         float duration_raw = 0.0f;
@@ -2147,7 +2148,7 @@ struct Engine::Impl {
         }
 
         if (cancel_flag.load(std::memory_order_acquire)) {
-            throw std::runtime_error("Supertonic Engine: cancelled before text encoder");
+            throw assistvoxflow::tts::Cancelled();
         }
 
         std::vector<float> text_emb;
@@ -2160,7 +2161,7 @@ struct Engine::Impl {
         std::vector<float> latent_mask((size_t) latent_len, 1.0f);
 
         if (cancel_flag.load(std::memory_order_acquire)) {
-            throw std::runtime_error("Supertonic Engine: cancelled before vector estimator");
+            throw assistvoxflow::tts::Cancelled();
         }
         // Non-CPU backends run all CFM steps in one graph; CPU uses per-step
         // graphs and checks for cancellation between steps.
@@ -2170,12 +2171,13 @@ struct Engine::Impl {
                                           text_emb.data(), (int) text_ids.size(),
                                           style_ttl, latent_mask.data(),
                                           steps, final_latent, &error, &vector_backend, &cancel_flag)) {
+            if (cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
             throw std::runtime_error("Supertonic Engine: vector estimator failed: " + error);
         }
         latent = std::move(final_latent);
 
         if (cancel_flag.load(std::memory_order_acquire)) {
-            throw std::runtime_error("Supertonic Engine: cancelled before vocoder");
+            throw assistvoxflow::tts::Cancelled();
         }
 
         std::vector<float> wav_full;
@@ -2336,8 +2338,7 @@ struct Engine::Impl {
 
         for (;;) {
             if (cancel_flag.load(std::memory_order_acquire)) {
-                throw std::runtime_error(
-                    "Supertonic Engine: cancelled during streaming chunk " + std::to_string(k));
+                throw assistvoxflow::tts::Cancelled();
             }
 
             std::string chunk_text;
@@ -2513,14 +2514,23 @@ Engine::Engine(Engine &&) noexcept            = default;
 Engine & Engine::operator=(Engine &&) noexcept = default;
 
 SynthesisResult Engine::synthesize(const std::string & text,
-                                   const StreamCallback & on_chunk) {
-    pimpl_->cancel_flag.store(false, std::memory_order_release);
+                                   const StreamCallback & on_chunk, bool reset) {
+    if (reset) reset_cancellation();
+    if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
     if (pimpl_->opts.stream_chunk_tokens <= 0) {
         auto res = pimpl_->synthesize(text);
+        if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
         if (on_chunk) on_chunk(res.pcm.data(), res.pcm.size(), res.sample_rate, 0, true);
+        if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
         return res;
     }
-    return pimpl_->synthesize_streaming(text, on_chunk);
+    auto result = pimpl_->synthesize_streaming(text, on_chunk);
+    if (pimpl_->cancel_flag.load(std::memory_order_acquire)) throw assistvoxflow::tts::Cancelled();
+    return result;
+}
+
+void Engine::reset_cancellation() {
+    pimpl_->cancel_flag.store(false, std::memory_order_release);
 }
 
 void Engine::cancel() {
@@ -2652,7 +2662,6 @@ SynthesisResult synthesize(const EngineOptions & opts, const std::string & text)
 // AssistVoxFlow TtsEngine Adapter
 // ============================================================================
 
-#include "models/tts_internal.hpp"
 #include "backend/device_policy.hpp"
 
 namespace assistvoxflow::tts {
@@ -2716,12 +2725,16 @@ public:
     }
 
     TtsSynthesis synthesize(const std::string & text) override {
-        auto res = engine_->synthesize(text);
+        auto res = engine_->synthesize(text, {}, false);
         return { std::move(res.pcm), res.sample_rate };
     }
 
     void synthesize_stream(const std::string & text, const TtsChunkFn & on_chunk) override {
-        (void)engine_->synthesize(text, on_chunk);
+        (void)engine_->synthesize(text, on_chunk, false);
+    }
+
+    void prepare_synthesis() override {
+        engine_->reset_cancellation();
     }
 
     void set_options(const avf_tts_runtime_options_t & opts) override {

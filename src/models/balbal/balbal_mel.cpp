@@ -77,7 +77,8 @@ void compute_balbal_mel(
     constexpr int32_t n_fft_bins = kFrontendBins;
     const int32_t n_mels = b.hp.n_mels; // 80
     // Store in [n_mels, out_frames] (ne[0]=n_mels, ne[1]=out_frames) matching PyTorch [B, 1, T, 80]
-    out_mel.assign(static_cast<size_t>(n_mels * out_frames), 0.0f);
+    out_mel.resize(static_cast<size_t>(n_mels * out_frames));
+    std::vector<double> means(n_mels), variances(n_mels);
 
     std::array<float, n_fft_bins> pow_spec;
     const float log_guard = std::ldexp(1.0f, -24);
@@ -147,16 +148,13 @@ void compute_balbal_mel(
             for (int32_t k = band.begin; k < band.end; ++k) {
                 s += pow_spec[k] * fb_row[k];
             }
-            out_mel[static_cast<size_t>(t) * n_mels + m] = std::log(s + log_guard);
+            const float mel = std::log(s + log_guard);
+            out_mel[static_cast<size_t>(t) * n_mels + m] = mel;
+            means[m] += mel;
         }
     }
 
-    // Accumulate per-band statistics in frame order over contiguous mel rows.
-    std::vector<double> means(n_mels), variances(n_mels);
-    for (int64_t t = 0; t < out_frames; ++t) {
-        const float * row = out_mel.data() + t * n_mels;
-        for (int32_t m = 0; m < n_mels; ++m) means[m] += row[m];
-    }
+    // Keep the exporter’s whole-window statistics, including its final reference frame.
     for (double & mean : means) mean /= static_cast<double>(out_frames);
     for (int64_t t = 0; t < out_frames; ++t) {
         const float * row = out_mel.data() + t * n_mels;
@@ -171,13 +169,13 @@ void compute_balbal_mel(
         inv_std[m] = 1.0f / std::sqrt(static_cast<float>(
             variances[m] / std::max<int64_t>(1, out_frames - 1)) + 1e-5f);
     }
+    if (out_frames > 1) {
+        --out_frames;
+        out_mel.resize(static_cast<size_t>(out_frames * n_mels));
+    }
     for (int64_t t = 0; t < out_frames; ++t) {
         float * row = out_mel.data() + t * n_mels;
         for (int32_t m = 0; m < n_mels; ++m) row[m] = (row[m] - mean_f32[m]) * inv_std[m];
-    }
-    if (out_frames > 1) {
-        out_frames -= 1;
-        out_mel.resize(static_cast<size_t>(out_frames * n_mels));
     }
 }
 

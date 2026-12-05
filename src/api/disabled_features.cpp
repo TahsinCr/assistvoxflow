@@ -1,3 +1,4 @@
+#include "models/tts_internal.hpp"
 #include "assistvoxflow/assistvoxflow.h"
 #include "core/error.hpp"
 
@@ -108,3 +109,10 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t *, const float *, size_
 #endif
 
 } // extern "C"
+
+#ifndef AVF_HAS_TTS
+avf_status_t assistvoxflow::tts::synthesize_stream(avf_tts_t * tts, const char * text,
+        avf_tts_pcm_callback_t callback, void * data, PreparePlayback) {
+    return avf_tts_synthesize_stream(tts, text, callback, data);
+}
+#endif

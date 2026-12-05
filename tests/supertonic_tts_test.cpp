@@ -177,7 +177,7 @@ int main() {
         cctx.handle = tts;
         cctx.cancel_on_first = true;
         const avf_status_t cst = avf_tts_synthesize_stream(tts, multi_text, cb, &cctx);
-        CHECK(cst == AVF_ERR_RUNTIME || cst == AVF_OK);
+        CHECK(cst == AVF_ERR_CANCELLED);
         CHECK(cctx.chunks == 1);
 
         ropts.stream_chunk_tokens = 80;

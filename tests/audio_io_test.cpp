@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -157,6 +158,9 @@ int main() {
     AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_OK);
     AVF_CHECK(loaded.n_samples == out_written);
     avf_audio_buffer_free(&loaded);
+    std::filesystem::resize_file(tmp_wav, std::filesystem::file_size(tmp_wav) - 16);
+    AVF_CHECK(avf_audio_load_file(tmp_wav, 16000, 1, &loaded) == AVF_ERR_LOAD_FAILED);
+    AVF_CHECK(loaded.samples == nullptr && loaded.n_samples == 0);
     std::remove(tmp_wav);
 
     avf_audio_stream_config_t oversized = avf_audio_stream_config_default();

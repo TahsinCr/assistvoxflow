@@ -458,13 +458,14 @@ public:
     // With a callback, deliver PCM in order without retaining the full audio.
     // When chunking is disabled the callback receives a single chunk.
     SynthesisResult synthesize(const std::string & text,
-                               const StreamCallback & on_chunk = {});
+                               const StreamCallback & on_chunk = {}, bool reset_cancellation = true);
 
     // Best-effort cancel of an in-flight synthesize() call on another
     // thread. The flag is checked at synthesis stage and chunk boundaries.
     // An active vector-estimator loop can run to completion before the next
     // check; cancellation is not checked between its individual steps.
     // A subsequent synthesize() starts a new request with cancellation cleared.
+    void reset_cancellation();
     void cancel();
 
     // Mutate runtime synthesis & streaming options without reloading weights.

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -40,6 +41,29 @@ extern "C" avf_audio_stream_config_t avf_audio_stream_config_default(void) {
 #include "miniaudio.h"
 
 namespace {
+
+bool wav_data_is_complete(ma_decoder & decoder) {
+    auto & wav = static_cast<ma_wav *>(decoder.pBackend)->dr;
+    if (wav.container != ma_dr_wav_container_riff && wav.container != ma_dr_wav_container_rifx) {
+        return true;
+    }
+
+    // Miniaudio clamps the data size to EOF. Read the original RIFF data
+    // size from the same file and restore the decoder's initial position.
+    ma_uint8 size[4];
+    if (wav.dataChunkDataPos < sizeof(size) ||
+        !ma_dr_wav__seek_from_start(wav.onSeek, wav.dataChunkDataPos - sizeof(size), wav.pUserData)) {
+        return false;
+    }
+    const auto read = wav.onRead(wav.pUserData, size, sizeof(size));
+    if (!ma_dr_wav__seek_from_start(wav.onSeek, wav.dataChunkDataPos, wav.pUserData) ||
+        read != sizeof(size)) {
+        return false;
+    }
+    if (wav.container == ma_dr_wav_container_rifx) std::reverse(std::begin(size), std::end(size));
+    const auto declared = ma_dr_wav_bytes_to_u32(size);
+    return declared == std::numeric_limits<ma_uint32>::max() || declared <= wav.dataChunkDataSize;
+}
 
 int64_t playback_clock_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -500,53 +524,73 @@ avf_status_t avf_audio_load_file(const char * path,
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Failed to open audio file");
     }
 
-    const ma_uint32 ch = decoder.outputChannels;
-    ma_uint32 sr = decoder.outputSampleRate;
-
-    std::vector<float> pcm;
-    constexpr ma_uint64 kChunkFrames = 4096;
-    std::vector<float> tmp(static_cast<size_t>(kChunkFrames) * ch);
-    for (;;) {
-        ma_uint64 frames_read = 0;
-        const ma_result res = ma_decoder_read_pcm_frames(&decoder, tmp.data(), kChunkFrames, &frames_read);
-        if (frames_read > 0) {
-            pcm.insert(pcm.end(), tmp.data(), tmp.data() + static_cast<size_t>(frames_read) * ch);
-        }
-        if (res != MA_SUCCESS || frames_read < kChunkFrames) break;
+    const auto uninit = [](ma_decoder * value) { ma_decoder_uninit(value); };
+    const std::unique_ptr<ma_decoder, decltype(uninit)> decoder_guard(&decoder, uninit);
+    if (decoder.pBackendVTable == &g_ma_decoding_backend_vtable_wav && !wav_data_is_complete(decoder)) {
+        return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "WAV ended before its declared data size");
     }
-    ma_decoder_uninit(&decoder);
+    try {
+        const ma_uint32 ch = decoder.outputChannels;
+        ma_uint32 sr = decoder.outputSampleRate;
+        ma_uint64 declared_frames = 0;
+        // These formats expose a frame count from their headers without decoding.
+        if (decoder.pBackendVTable == &g_ma_decoding_backend_vtable_wav ||
+            decoder.pBackendVTable == &g_ma_decoding_backend_vtable_flac) {
+            ma_decoder_get_length_in_pcm_frames(&decoder, &declared_frames);
+        }
 
-    if (pcm.empty()) {
+        std::vector<float> pcm;
+        constexpr ma_uint64 kChunkFrames = 4096;
+        std::vector<float> tmp(static_cast<size_t>(kChunkFrames) * ch);
+        for (;;) {
+            ma_uint64 frames_read = 0;
+            const ma_result res = ma_decoder_read_pcm_frames(&decoder, tmp.data(), kChunkFrames, &frames_read);
+            if (frames_read > 0) {
+                pcm.insert(pcm.end(), tmp.data(), tmp.data() + static_cast<size_t>(frames_read) * ch);
+            }
+            if (res == MA_AT_END) break;
+            if (res != MA_SUCCESS || frames_read == 0) {
+                return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Failed while decoding audio file");
+            }
+        }
+
+        if (ch > 0 && pcm.size() / ch < declared_frames) {
+            return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, "Audio ended before its declared frame count");
+        }
+        if (pcm.empty()) {
+            return AVF_OK;
+        }
+
+        if (target_sample_rate > 0 && static_cast<int32_t>(sr) != target_sample_rate && sr > 0 && ch > 0) {
+            assistvoxflow::audio::PolyphaseSincResampler sinc;
+            if (sinc.init(static_cast<int32_t>(sr), target_sample_rate, static_cast<int32_t>(ch))) {
+                const size_t in_frames = pcm.size() / ch;
+                const size_t out_cap = (in_frames * static_cast<size_t>(target_sample_rate)) / sr + 64;
+                std::vector<float> resampled(out_cap * ch);
+                const size_t out_frames = sinc.process(pcm.data(), in_frames, resampled.data(), out_cap, true);
+                resampled.resize(out_frames * ch);
+                pcm = std::move(resampled);
+                sr = static_cast<ma_uint32>(target_sample_rate);
+            }
+        }
+
+        auto * buf = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
+        if (!buf) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating audio buffer");
+        }
+        std::memcpy(buf, pcm.data(), pcm.size() * sizeof(float));
+
+        out_audio->samples = buf;
+        out_audio->n_samples = pcm.size();
+        out_audio->sample_rate = static_cast<int32_t>(sr);
+        out_audio->channels = static_cast<int32_t>(ch);
+        out_audio->duration_s = (sr > 0 && ch > 0)
+                                    ? static_cast<float>(pcm.size() / ch) / static_cast<float>(sr)
+                                    : 0.0f;
         return AVF_OK;
+    } catch (const std::exception & error) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
     }
-
-    if (target_sample_rate > 0 && static_cast<int32_t>(sr) != target_sample_rate && sr > 0 && ch > 0) {
-        assistvoxflow::audio::PolyphaseSincResampler sinc;
-        if (sinc.init(static_cast<int32_t>(sr), target_sample_rate, static_cast<int32_t>(ch))) {
-            const size_t in_frames = pcm.size() / ch;
-            const size_t out_cap = (in_frames * static_cast<size_t>(target_sample_rate)) / sr + 64;
-            std::vector<float> resampled(out_cap * ch);
-            const size_t out_frames = sinc.process(pcm.data(), in_frames, resampled.data(), out_cap, true);
-            resampled.resize(out_frames * ch);
-            pcm = std::move(resampled);
-            sr = static_cast<ma_uint32>(target_sample_rate);
-        }
-    }
-
-    auto * buf = static_cast<float *>(std::malloc(pcm.size() * sizeof(float)));
-    if (!buf) {
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating audio buffer");
-    }
-    std::memcpy(buf, pcm.data(), pcm.size() * sizeof(float));
-
-    out_audio->samples = buf;
-    out_audio->n_samples = pcm.size();
-    out_audio->sample_rate = static_cast<int32_t>(sr);
-    out_audio->channels = static_cast<int32_t>(ch);
-    out_audio->duration_s = (sr > 0 && ch > 0)
-                                ? static_cast<float>(pcm.size()) / static_cast<float>(sr * ch)
-                                : 0.0f;
-    return AVF_OK;
 }
 
 avf_status_t avf_audio_save_wav(const char * path,
