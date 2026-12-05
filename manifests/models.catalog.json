@@ -6,10 +6,10 @@
       "name": "tiny",
       "quant": "q5_1",
       "filename": "ggml-tiny-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin",
       "min_vram_mb": 128,
       "min_ram_mb": 256,
-      "sha256": null,
+      "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7",
       "download_size_mb": 30.7
     },
     {
@@ -17,10 +17,10 @@
       "name": "tiny",
       "quant": "q8_0",
       "filename": "ggml-tiny-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q8_0.bin",
       "min_vram_mb": 192,
       "min_ram_mb": 384,
-      "sha256": null,
+      "sha256": "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca",
       "download_size_mb": 41.5
     },
     {
@@ -28,10 +28,10 @@
       "name": "tiny",
       "quant": "f16",
       "filename": "ggml-tiny.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
       "min_vram_mb": 256,
       "min_ram_mb": 512,
-      "sha256": null,
+      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
       "download_size_mb": 74.1
     },
     {
@@ -39,10 +39,10 @@
       "name": "tiny.en",
       "quant": "q5_1",
       "filename": "ggml-tiny.en-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en-q5_1.bin",
       "min_vram_mb": 128,
       "min_ram_mb": 256,
-      "sha256": null,
+      "sha256": "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b",
       "download_size_mb": 30.7
     },
     {
@@ -50,10 +50,10 @@
       "name": "tiny.en",
       "quant": "q8_0",
       "filename": "ggml-tiny.en-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en-q8_0.bin",
       "min_vram_mb": 192,
       "min_ram_mb": 384,
-      "sha256": null,
+      "sha256": "5bc2b3860aa151a4c6e7bb095e1fcce7cf12c7b020ca08dcec0c6d018bb7dd94",
       "download_size_mb": 41.5
     },
     {
@@ -61,10 +61,10 @@
       "name": "tiny.en",
       "quant": "f16",
       "filename": "ggml-tiny.en.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin",
       "min_vram_mb": 256,
       "min_ram_mb": 512,
-      "sha256": null,
+      "sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
       "download_size_mb": 74.1
     },
     {
@@ -72,10 +72,10 @@
       "name": "base",
       "quant": "q5_1",
       "filename": "ggml-base-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
       "min_vram_mb": 256,
       "min_ram_mb": 512,
-      "sha256": null,
+      "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
       "download_size_mb": 56.9
     },
     {
@@ -83,10 +83,10 @@
       "name": "base",
       "quant": "q8_0",
       "filename": "ggml-base-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q8_0.bin",
       "min_vram_mb": 384,
       "min_ram_mb": 768,
-      "sha256": null,
+      "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
       "download_size_mb": 78.0
     },
     {
@@ -94,10 +94,10 @@
       "name": "base",
       "quant": "f16",
       "filename": "ggml-base.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
-      "sha256": null,
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
       "download_size_mb": 141.1
     },
     {
@@ -105,10 +105,10 @@
       "name": "base.en",
       "quant": "q5_1",
       "filename": "ggml-base.en-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q5_1.bin",
       "min_vram_mb": 256,
       "min_ram_mb": 512,
-      "sha256": null,
+      "sha256": "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
       "download_size_mb": 57.0
     },
     {
@@ -116,10 +116,10 @@
       "name": "base.en",
       "quant": "q8_0",
       "filename": "ggml-base.en-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en-q8_0.bin",
       "min_vram_mb": 384,
       "min_ram_mb": 768,
-      "sha256": null,
+      "sha256": "a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e",
       "download_size_mb": 78.0
     },
     {
@@ -127,10 +127,10 @@
       "name": "base.en",
       "quant": "f16",
       "filename": "ggml-base.en.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
-      "sha256": null,
+      "sha256": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
       "download_size_mb": 141.1
     },
     {
@@ -138,10 +138,10 @@
       "name": "small",
       "quant": "q5_1",
       "filename": "ggml-small-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
-      "sha256": null,
+      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
       "download_size_mb": 181.3
     },
     {
@@ -149,10 +149,10 @@
       "name": "small",
       "quant": "q8_0",
       "filename": "ggml-small-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin",
       "min_vram_mb": 768,
       "min_ram_mb": 1536,
-      "sha256": null,
+      "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
       "download_size_mb": 252.2
     },
     {
@@ -160,10 +160,10 @@
       "name": "small",
       "quant": "f16",
       "filename": "ggml-small.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
       "min_vram_mb": 1024,
       "min_ram_mb": 2048,
-      "sha256": null,
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
       "download_size_mb": 465.0
     },
     {
@@ -171,10 +171,10 @@
       "name": "small.en",
       "quant": "q5_1",
       "filename": "ggml-small.en-q5_1.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
-      "sha256": null,
+      "sha256": "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
       "download_size_mb": 181.3
     },
     {
@@ -182,10 +182,10 @@
       "name": "small.en",
       "quant": "q8_0",
       "filename": "ggml-small.en-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q8_0.bin",
       "min_vram_mb": 768,
       "min_ram_mb": 1536,
-      "sha256": null,
+      "sha256": "67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067",
       "download_size_mb": 252.2
     },
     {
@@ -193,10 +193,10 @@
       "name": "small.en",
       "quant": "f16",
       "filename": "ggml-small.en.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en.bin",
       "min_vram_mb": 1024,
       "min_ram_mb": 2048,
-      "sha256": null,
+      "sha256": "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
       "download_size_mb": 465.0
     },
     {
@@ -204,10 +204,10 @@
       "name": "medium",
       "quant": "q5_0",
       "filename": "ggml-medium-q5_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin",
       "min_vram_mb": 1536,
       "min_ram_mb": 3072,
-      "sha256": null,
+      "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
       "download_size_mb": 514.2
     },
     {
@@ -215,10 +215,10 @@
       "name": "medium",
       "quant": "q8_0",
       "filename": "ggml-medium-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q8_0.bin",
       "min_vram_mb": 2048,
       "min_ram_mb": 4096,
-      "sha256": null,
+      "sha256": "42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502",
       "download_size_mb": 785.2
     },
     {
@@ -226,10 +226,10 @@
       "name": "medium",
       "quant": "f16",
       "filename": "ggml-medium.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.bin",
       "min_vram_mb": 2560,
       "min_ram_mb": 5120,
-      "sha256": null,
+      "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
       "download_size_mb": 1462.7
     },
     {
@@ -237,10 +237,10 @@
       "name": "medium.en",
       "quant": "q5_0",
       "filename": "ggml-medium.en-q5_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.en-q5_0.bin",
       "min_vram_mb": 1536,
       "min_ram_mb": 3072,
-      "sha256": null,
+      "sha256": "76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0",
       "download_size_mb": 514.2
     },
     {
@@ -248,10 +248,10 @@
       "name": "medium.en",
       "quant": "q8_0",
       "filename": "ggml-medium.en-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.en-q8_0.bin",
       "min_vram_mb": 2048,
       "min_ram_mb": 4096,
-      "sha256": null,
+      "sha256": "43fa2cd084de5a04399a896a9a7a786064e221365c01700cea4666005218f11c",
       "download_size_mb": 785.2
     },
     {
@@ -259,10 +259,10 @@
       "name": "medium.en",
       "quant": "f16",
       "filename": "ggml-medium.en.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.en.bin",
       "min_vram_mb": 2560,
       "min_ram_mb": 5120,
-      "sha256": null,
+      "sha256": "cc37e93478338ec7700281a7ac30a10128929eb8f427dda2e865faa8f6da4356",
       "download_size_mb": 1462.7
     },
     {
@@ -270,10 +270,10 @@
       "name": "large-v3",
       "quant": "q5_0",
       "filename": "ggml-large-v3-q5_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-q5_0.bin",
       "min_vram_mb": 2560,
       "min_ram_mb": 4096,
-      "sha256": null,
+      "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
       "download_size_mb": 1031.1
     },
     {
@@ -281,10 +281,10 @@
       "name": "large-v3",
       "quant": "f16",
       "filename": "ggml-large-v3.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin",
       "min_vram_mb": 4096,
       "min_ram_mb": 6144,
-      "sha256": null,
+      "sha256": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
       "download_size_mb": 2951.7
     },
     {
@@ -292,10 +292,10 @@
       "name": "large-v3-turbo",
       "quant": "q5_0",
       "filename": "ggml-large-v3-turbo-q5_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
       "min_vram_mb": 2048,
       "min_ram_mb": 4096,
-      "sha256": null,
+      "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
       "download_size_mb": 547.4
     },
     {
@@ -303,10 +303,10 @@
       "name": "large-v3-turbo",
       "quant": "q8_0",
       "filename": "ggml-large-v3-turbo-q8_0.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin",
       "min_vram_mb": 2560,
       "min_ram_mb": 4096,
-      "sha256": null,
+      "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
       "download_size_mb": 833.7
     },
     {
@@ -314,10 +314,10 @@
       "name": "large-v3-turbo",
       "quant": "f16",
       "filename": "ggml-large-v3-turbo.bin",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
       "min_vram_mb": 4096,
       "min_ram_mb": 6144,
-      "sha256": null,
+      "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
       "download_size_mb": 1549.3
     },
     {
@@ -325,7 +325,7 @@
       "name": "balbal-v2-manas",
       "quant": "q8_0",
       "filename": "balbal-v2-manas-q8_0.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-q8_0.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-manas-q8_0.gguf",
       "min_vram_mb": 512,
       "min_ram_mb": 768,
       "sha256": "e40d2f767949cca92646cf72452f6cdab8c4d8d2f23e783c586169a6e928ce92",
@@ -336,7 +336,7 @@
       "name": "balbal-v2-manas",
       "quant": "f16",
       "filename": "balbal-v2-manas-f16.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-f16.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-manas-f16.gguf",
       "min_vram_mb": 768,
       "min_ram_mb": 1024,
       "sha256": "f278e5e722dce3a74a5d498646460be5a875190254bf6e1202690bc511d31372",
@@ -347,7 +347,7 @@
       "name": "balbal-v2-manas",
       "quant": "f32",
       "filename": "balbal-v2-manas-f32.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-manas-f32.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-manas-f32.gguf",
       "min_vram_mb": 1536,
       "min_ram_mb": 2048,
       "sha256": "98f0b980b87f83a8f161b75114dd4567938169c321ffe41499364144dbbf0196",
@@ -358,7 +358,7 @@
       "name": "balbal-v2",
       "quant": "q8_0",
       "filename": "balbal-v2-q8_0.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-q8_0.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-q8_0.gguf",
       "min_vram_mb": 128,
       "min_ram_mb": 256,
       "sha256": "42958fd25f23bed954ce7d6b3195430de2f1bf27e6b880a8dbcbbfbaa4481e1e",
@@ -369,7 +369,7 @@
       "name": "balbal-v2",
       "quant": "f16",
       "filename": "balbal-v2-f16.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-f16.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-f16.gguf",
       "min_vram_mb": 128,
       "min_ram_mb": 256,
       "sha256": "d504d5ef83371ee94ec62ecd42c1033dff74bb7686ffae14bec3627ca287ef3b",
@@ -380,7 +380,7 @@
       "name": "balbal-v2",
       "quant": "f32",
       "filename": "balbal-v2-f32.gguf",
-      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/main/balbal-v2-f32.gguf",
+      "url": "https://huggingface.co/TahsinCr/balbal-gguf/resolve/10cd73419f3843366f2c934aeb77d9303303d4f8/balbal-v2-f32.gguf",
       "min_vram_mb": 256,
       "min_ram_mb": 512,
       "sha256": "f8c72b909fe4bbd5eb85802be9fb6341118a00e00bab3d9a4700481776915468",
@@ -391,10 +391,10 @@
       "name": "whisper-small-tr",
       "quant": "q8_0",
       "filename": "ggml-whisper-small-tr-q8_0.bin",
-      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr@430efac85db349615981897f13338ccd464ae732",
       "min_vram_mb": 512,
       "min_ram_mb": 768,
-      "sha256": null,
+      "sha256": "7d632dcbac18569b2eb911589e837746423c34c599dcfa0d3a15c98df36a4cbe",
       "download_size_mb": 256.0
     },
     {
@@ -402,10 +402,10 @@
       "name": "whisper-small-tr",
       "quant": "f16",
       "filename": "ggml-whisper-small-tr-f16.bin",
-      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr@430efac85db349615981897f13338ccd464ae732",
       "min_vram_mb": 768,
       "min_ram_mb": 1024,
-      "sha256": null,
+      "sha256": "6a78dbf1c5e94b8def4390763b131271a759750900c7c21add50acc857cac963",
       "download_size_mb": 464.0
     },
     {
@@ -413,10 +413,10 @@
       "name": "whisper-small-tr",
       "quant": "f32",
       "filename": "ggml-whisper-small-tr.bin",
-      "url": "hf-whisper://emredeveloper/whisper-small-tr",
+      "url": "hf-whisper://emredeveloper/whisper-small-tr@430efac85db349615981897f13338ccd464ae732",
       "min_vram_mb": 1280,
       "min_ram_mb": 1536,
-      "sha256": null,
+      "sha256": "8ca325a302e588d4a1d50e1bee88aedb4a71b174e371f30540663c1eda9c4429",
       "download_size_mb": 924.0
     },
     {
@@ -424,10 +424,10 @@
       "name": "silero-v6.2.0",
       "quant": "f32",
       "filename": "ggml-silero-v6.2.0.bin",
-      "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
+      "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin",
       "min_vram_mb": 0,
       "min_ram_mb": 128,
-      "sha256": null,
+      "sha256": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
       "download_size_mb": 0.8
     },
     {
@@ -435,7 +435,7 @@
       "name": "supertonic-3",
       "quant": "q8_0",
       "filename": "supertonic-3-q8_0.gguf",
-      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-q8_0.gguf",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/bcc0debb705ee0cbec369feb1d86c24fa5b0a607/supertonic-3-q8_0.gguf",
       "min_vram_mb": 512,
       "min_ram_mb": 1024,
       "sha256": "e0ca1e477a37501f439ca2aabd4104af84dbb5dc59c73ebe83f16bfced3be4a9",
@@ -446,7 +446,7 @@
       "name": "supertonic-3",
       "quant": "f16",
       "filename": "supertonic-3-f16.gguf",
-      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-f16.gguf",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/bcc0debb705ee0cbec369feb1d86c24fa5b0a607/supertonic-3-f16.gguf",
       "min_vram_mb": 1024,
       "min_ram_mb": 2048,
       "sha256": "7b2cfab99e8e0223cfd6b9b511def030a36260332da19ab83a84755628a065f1",
@@ -457,7 +457,7 @@
       "name": "supertonic-3",
       "quant": "f32",
       "filename": "supertonic-3-f32.gguf",
-      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/main/supertonic-3-f32.gguf",
+      "url": "https://huggingface.co/TahsinCr/supertonic-3-gguf/resolve/bcc0debb705ee0cbec369feb1d86c24fa5b0a607/supertonic-3-f32.gguf",
       "min_vram_mb": 1536,
       "min_ram_mb": 2048,
       "sha256": "c08233d224c158e1a1ef306bef9f07f1345edd7b4587807736d8cd4b9f95ad13",
@@ -468,10 +468,10 @@
       "name": "gtcrn-streaming",
       "quant": "f32",
       "filename": "gtcrn_streaming.safetensors",
-      "url": "https://github.com/0xShug0/audio.cpp/raw/main/assets/framework/audio_utilities/gtcrn/gtcrn_streaming.safetensors",
+      "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/6f2aa494b0a129401d0b853b51b318d697c8e9b3/assets/framework/audio_utilities/gtcrn/gtcrn_streaming.safetensors",
       "min_vram_mb": 0,
       "min_ram_mb": 128,
-      "sha256": null,
+      "sha256": "65cca0a3b4c58fb73b220d3408cda9cf0a40c243ae1622b3aff8708f17c38e53",
       "download_size_mb": 0.23
     },
     {
@@ -479,10 +479,10 @@
       "name": "gtcrn-dns3",
       "quant": "f32",
       "filename": "gtcrn_dns3.safetensors",
-      "url": "https://github.com/0xShug0/audio.cpp/raw/main/assets/framework/audio_utilities/gtcrn/gtcrn_dns3.safetensors",
+      "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/6f2aa494b0a129401d0b853b51b318d697c8e9b3/assets/framework/audio_utilities/gtcrn/gtcrn_dns3.safetensors",
       "min_vram_mb": 0,
       "min_ram_mb": 128,
-      "sha256": null,
+      "sha256": "b42c37ba6be02ea3ebd339dabc0a182af892006f8947c1a7c72cc7ea26405db5",
       "download_size_mb": 0.23
     },
     {
@@ -490,10 +490,10 @@
       "name": "gtcrn-vctk",
       "quant": "f32",
       "filename": "gtcrn_vctk.safetensors",
-      "url": "https://github.com/0xShug0/audio.cpp/raw/main/assets/framework/audio_utilities/gtcrn/gtcrn_vctk.safetensors",
+      "url": "https://raw.githubusercontent.com/0xShug0/audio.cpp/6f2aa494b0a129401d0b853b51b318d697c8e9b3/assets/framework/audio_utilities/gtcrn/gtcrn_vctk.safetensors",
       "min_vram_mb": 0,
       "min_ram_mb": 128,
-      "sha256": null,
+      "sha256": "449def35c7f8bff390c22ffc3ea90ad9e18b22e2758b6425ff4aee13d3997ff2",
       "download_size_mb": 0.23
     }
   ]

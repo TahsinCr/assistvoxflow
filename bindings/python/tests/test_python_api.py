@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import importlib.util
 import math
 import os
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,7 +20,47 @@ sys.modules["assistvoxflow"] = avf
 _SPEC.loader.exec_module(avf)
 
 
+def verify_cached_models() -> None:
+    with TemporaryDirectory() as directory:
+        registry = avf.ModelRegistry(directory)
+        filename = "integrity.bin"
+        payload = b"valid"
+        registry.register(avf.ModelSpec(
+            kind="stt", name="integrity", quant="f32", filename=filename, url="",
+            sha256=hashlib.sha256(payload).hexdigest(),
+        ))
+        target = Path(directory) / filename
+        target.write_bytes(payload)
+        for _ in range(2):
+            assert registry.resolve("stt", "integrity", "f32", download=False) == target
+        target.write_bytes(b"other")
+        try:
+            registry.resolve("stt", "integrity", "f32", download=False)
+        except RuntimeError as error:
+            assert "SHA-256 mismatch" in str(error)
+        else:
+            raise AssertionError("Modified model passed cache verification")
+        assert registry.resolve("stt", target, download=False) == target
+
+
+async def verify_terminal_stop_error() -> None:
+    from assistvoxflow.session import _FinalTranscripts
+
+    queue = _FinalTranscripts(asyncio.get_running_loop())
+    waiter = asyncio.create_task(queue.take_async())
+    await asyncio.sleep(0)
+    await asyncio.to_thread(queue.finish, (4, "Capture drain failed"))
+    try:
+        await asyncio.wait_for(waiter, timeout=2)
+    except avf.AssistVoxFlowError as error:
+        assert error.status == 4 and str(error) == "Capture drain failed"
+    else:
+        raise AssertionError("Pending iterator did not receive the stop error")
+
+
 def main() -> None:
+    verify_cached_models()
+    asyncio.run(verify_terminal_stop_error())
     caps = avf.capabilities()
     assert caps.stt_enabled and caps.tts_enabled and caps.vad_enabled
     assert caps.gtcrn_enabled and caps.aec3_enabled and caps.agc2_enabled

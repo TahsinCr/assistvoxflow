@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rename, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -23,6 +23,37 @@ export const DEFAULT_CATALOG = Object.freeze(catalog.models.map((entry) => {
   });
 }));
 
+function fingerprint(stats) {
+  return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join('/');
+}
+
+async function fileStats(filename) {
+  try {
+    const stats = await stat(filename, { bigint: true });
+    return stats.isFile() ? stats : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function verifySha256(filename, expected) {
+  const handle = await open(filename);
+  try {
+    const before = fingerprint(await handle.stat({ bigint: true }));
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    const after = await fileStats(filename);
+    if (!after || before !== fingerprint(after) ||
+        before !== fingerprint(await handle.stat({ bigint: true }))) {
+      throw new Error(`Model changed during verification: ${filename}`);
+    }
+    return { fingerprint: before, expected, matches: hash.digest('hex') === expected };
+  } finally {
+    await handle.close();
+  }
+}
+
 export class ModelRegistry {
   constructor(cacheDir = null) {
     this._native = native;
@@ -31,6 +62,7 @@ export class ModelRegistry {
       (existsSync(localDataModels) ? localDataModels : path.join(os.homedir(), '.cache', 'assistvoxflow'));
     this.cacheDir = cacheDir ?? defaultDir;
     this._catalog = [...DEFAULT_CATALOG];
+    this._verified = new Map();
   }
 
   register(spec) {
@@ -82,12 +114,27 @@ export class ModelRegistry {
       return modelOrPath;
     }
     const spec = this.recommend(kind, modelOrPath, quant);
-    const flat = path.join(this.cacheDir, spec.filename);
-    if (existsSync(flat)) return flat;
     const dest = path.join(this.cacheDir, spec.kind, spec.filename);
-    if (existsSync(dest)) return dest;
+    const expected = spec.sha256?.toLowerCase();
+    let invalid = null;
+    for (const cached of [path.join(this.cacheDir, spec.filename), dest]) {
+      const stats = await fileStats(cached);
+      if (!stats) continue;
+      if (!expected) return cached;
+      let entry = this._verified.get(cached);
+      if (!entry || entry.fingerprint !== fingerprint(stats) || entry.expected !== expected) {
+        entry = await verifySha256(cached, expected);
+        this._verified.set(cached, entry);
+      }
+      if (entry.matches) return cached;
+      invalid = cached;
+    }
     if (!download) {
+      if (invalid) throw new Error(`SHA-256 mismatch for cached model ${invalid}`);
       throw new Error(`Model ${spec.filename} not found at ${dest} and download=false`);
+    }
+    if (spec.url.startsWith('hf-whisper://')) {
+      throw new Error(`Convert ${spec.url.slice('hf-whisper://'.length)} locally for ${spec.filename}`);
     }
 
     const dir = path.dirname(dest);
@@ -100,7 +147,7 @@ export class ModelRegistry {
         await res.body?.cancel();
         throw new Error(`Failed to download ${spec.url}: HTTP ${res.status}`);
       }
-      const hash = spec.sha256 ? createHash('sha256') : null;
+      const hash = expected ? createHash('sha256') : null;
       const verify = new Transform({
         transform(chunk, _encoding, callback) {
           hash?.update(chunk);
@@ -110,7 +157,7 @@ export class ModelRegistry {
       await pipeline(Readable.fromWeb(res.body), verify, createWriteStream(tmp));
       if (hash) {
         const digest = hash.digest('hex');
-        if (digest !== spec.sha256.toLowerCase()) {
+        if (digest !== expected) {
           throw new Error(`SHA-256 mismatch for ${spec.filename}: ${digest}`);
         }
       }

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHook } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +24,30 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
 
+async function verifyCachedModels() {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'assistvoxflow-integrity-'));
+  try {
+    const registry = new ModelRegistry(directory);
+    const filename = 'integrity.bin';
+    const payload = 'valid';
+    registry.register({
+      kind: 'stt', name: 'integrity', quant: 'f32', filename, url: '',
+      sha256: createHash('sha256').update(payload).digest('hex'),
+    });
+    const target = path.join(directory, filename);
+    await writeFile(target, payload);
+    assert.equal(await registry.resolve('stt', 'integrity', 'f32', false), target);
+    assert.equal(await registry.resolve('stt', 'integrity', 'f32', false), target);
+    await writeFile(target, 'other');
+    await assert.rejects(registry.resolve('stt', 'integrity', 'f32', false), /SHA-256 mismatch/);
+    assert.equal(await registry.resolve('stt', target, 'auto', false), target);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function main() {
+  await verifyCachedModels();
   const caps = capabilities();
   assert.equal(caps.sttEnabled, true);
   assert.equal(caps.ttsEnabled, true);
@@ -147,7 +173,14 @@ async function main() {
     hook.disable();
   }
   assert.ok(asyncStop, 'session stop must use native async work');
-  session.close();
+  session.start();
+  const stopping = session.stop();
+  const closing = session.closeAsync();
+  assert.throws(() => session.start(), /closing or closed/);
+  assert.throws(() => session.pushCapturePcm(new Float32Array(160)), /closing or closed/);
+  assert.throws(() => session.speak('test'), /closing or closed/);
+  await assert.rejects(session.speakAsync('test'), /closing or closed/);
+  await Promise.all([stopping, closing]);
   console.log('Node VoiceSession VAD events:', events);
   assert.ok(events.includes(true) && events.includes(false));
   assert.deepEqual(errors, []);

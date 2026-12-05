@@ -165,7 +165,8 @@ export class VoiceSession extends NativeHandle {
   }
 
   start() {
-    if (this._closePromise || this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
+    this._requireOpen();
+    if (this._stopPromise || this._speakPromise) throw new Error('Wait for session work to complete before starting');
     native.sessionStart(this._h);
     if (this._stopped) {
       this._asyncItems.length = 0;
@@ -204,15 +205,25 @@ export class VoiceSession extends NativeHandle {
     }
     return this._closePromise;
   }
-  pushCapturePcm(samples16k) { native.sessionPushPcm(this._h, samples16k); }
-  speak(text) { native.sessionSpeak(this._h, text); }
+  _requireOpen() {
+    if (this.closed || this._closePromise) throw new Error('Session is closing or closed');
+  }
+  pushCapturePcm(samples16k) {
+    this._requireOpen();
+    native.sessionPushPcm(this._h, samples16k);
+  }
+  speak(text) {
+    this._requireOpen();
+    native.sessionSpeak(this._h, text);
+  }
   async speakAsync(text) {
-    if (this._closePromise || this._speakPromise || this._stopPromise) throw new Error('Session operation is already pending');
+    this._requireOpen();
+    if (this._speakPromise || this._stopPromise) throw new Error('Session operation is already pending');
     this._speakPromise = native.sessionSpeakAsync(this._h, text)
       .finally(() => { this._speakPromise = null; });
     return this._speakPromise;
   }
-  interrupt() { native.sessionInterrupt(this._h); }
+  interrupt() { if (!this.closed) native.sessionInterrupt(this._h); }
   audioTelemetry() { return this.closed ? null : (native.sessionAudioTelemetry?.(this._h) ?? null); }
 
   async *listen() {

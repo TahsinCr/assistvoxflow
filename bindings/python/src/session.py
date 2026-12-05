@@ -21,6 +21,7 @@ from ._marshal import (
 )
 from ._typing import BackendMode, BargeInStrategy, DenoiseMode, PcmInput, SttStreamMode
 from ._native import (
+    AssistVoxFlowError,
     AvfAudioStreamTelemetry,
     SESSION_ERROR_CB,
     SESSION_PARTIAL_CB,
@@ -43,6 +44,7 @@ class _FinalTranscripts:
         self._condition = threading.Condition()
         self._closed = False
         self._overflow = False
+        self._stop_error: tuple[int, str] | None = None
         self._loop = loop
         self._event = asyncio.Event()
         self._wake_pending = False
@@ -73,9 +75,10 @@ class _FinalTranscripts:
                 self._items.append(item)
             self._notify()
 
-    def finish(self) -> None:
+    def finish(self, error: tuple[int, str] | None = None) -> None:
         with self._condition:
             if not self._closed:
+                self._stop_error = error
                 self._closed = True
                 self._notify()
 
@@ -87,6 +90,8 @@ class _FinalTranscripts:
             return self._items.popleft()
         if self._overflow:
             raise OverflowError("Session iterator cannot keep up with final transcripts")
+        if self._stop_error is not None:
+            raise AssistVoxFlowError(*self._stop_error)
         return None
 
     def take(self) -> SttResult | None:
@@ -316,15 +321,21 @@ class VoiceSession(NativeHandle):
             raise
 
     def stop(self) -> None:
-        if not self.closed:
+        if self.closed:
+            return
+        error: tuple[int, str] | None = None
+        try:
             check(self._lib.avf_session_stop(self._handle))
-            with self._async_lock:
-                if self._stopped:
-                    return
-                self._stopped = True
-                self._utterances.finish()
-                for subscriber in self._async_queues:
-                    subscriber.finish()
+        except AssistVoxFlowError as failure:
+            error = (failure.status, str(failure))
+            raise
+        finally:
+            if error is None or not self.is_running:
+                with self._async_lock:
+                    self._stopped = True
+                    self._utterances.finish(error)
+                    for subscriber in self._async_queues:
+                        subscriber.finish(error)
 
     @property
     def is_running(self) -> bool:

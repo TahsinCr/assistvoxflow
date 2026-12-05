@@ -132,3 +132,16 @@ make workbench
 ```
 
 Run `make test`, `make test-python`, and `make test-node` for the local suites. Run `make e2e` for real-model Python, Node, and CLI checks after the quick model set is available. Some native engine tests use optional local model and audio fixtures.
+
+### Local model conversion
+
+The Turkish fine-tuned Whisper catalog entries are generated locally from a pinned safetensors checkpoint. Install NumPy, Safetensors and Hugging Face Hub in a separate Python environment and run:
+
+```sh
+python tools/models/convert_hf_whisper.py \
+  --repo-id emredeveloper/whisper-small-tr \
+  --revision 430efac85db349615981897f13338ccd464ae732 \
+  --ftype q8_0 --out data/models/ggml-whisper-small-tr-q8_0.bin
+```
+
+Compare the generated file with the catalog's SHA-256, or pass an explicit local path for custom conversions. The Balbal converter records hashes for its ONNX graph, external weight files and tokenizer. A Balbal GGUF with F32 storage can contain values dequantized from INT8. Inspect `balbal.source_precision` when comparing quantizations.

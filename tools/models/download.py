@@ -52,6 +52,9 @@ def download_file(url: str, dest: Path, expected_sha256: str | None) -> None:
             print(f"[SKIP] {dest.name} ({mb:.2f} MB, sha256={digest[:12]}...)", flush=True)
             return
 
+    if url.startswith("hf-whisper://"):
+        raise RuntimeError(f"Convert {url.removeprefix('hf-whisper://')} locally for {dest.name}")
+
     req = urllib.request.Request(url, headers={"User-Agent": "AssistVoxFlow-Downloader/0.1"})
     print(f"[GET ] {dest.name} <- {url}", flush=True)
     tmp = None

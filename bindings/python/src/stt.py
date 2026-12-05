@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import threading
+from weakref import WeakSet
+from contextlib import contextmanager
+from collections.abc import Iterator
 from pathlib import Path
 
 from ._marshal import NativeHandle, STT_STREAM_MODE_MAP, c_str, parse_backend, parse_choice, to_c_float_array
@@ -50,6 +54,8 @@ class STT(NativeHandle):
         balbal: BalbalOptions | None = None,
         registry: ModelRegistry = DEFAULT_REGISTRY,
     ) -> None:
+        self._lock = threading.RLock()
+        self._streams: WeakSet[SttStream] = WeakSet()
         lib = get_lib()
         p = Path(model)
         path = p if p.is_file() else registry.resolve("stt", model, quant=quant)
@@ -65,14 +71,29 @@ class STT(NativeHandle):
         check(lib.avf_stt_create(ctypes.byref(cfg), ctypes.byref(handle)))
         super().__init__(lib, handle)
 
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        with self._lock:
+            if self.closed:
+                raise RuntimeError("STT model is closed")
+            yield
+
+    def close(self) -> None:
+        with self._lock:
+            for stream in list(self._streams):
+                stream.close()
+            super().close()
+
     @property
     def active_backend(self) -> str:
-        val = self._lib.avf_stt_active_backend(self._handle)
+        with self._operation():
+            val = self._lib.avf_stt_active_backend(self._handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
     @property
     def engine_name(self) -> str:
-        val = self._lib.avf_stt_engine_name(self._handle)
+        with self._operation():
+            val = self._lib.avf_stt_engine_name(self._handle)
         return val.decode("utf-8", errors="replace") if val else ""
 
     def set_options(
@@ -107,7 +128,8 @@ class STT(NativeHandle):
                 opts.balbal_itn = int(balbal.itn)
             if balbal.low_memory_idle is not None:
                 opts.balbal_low_memory_idle = int(balbal.low_memory_idle)
-        check(self._lib.avf_stt_set_options(self._handle, ctypes.byref(opts)))
+        with self._operation():
+            check(self._lib.avf_stt_set_options(self._handle, ctypes.byref(opts)))
         return self
 
     def stream(
@@ -132,14 +154,15 @@ class STT(NativeHandle):
         vad: VAD | None = None,
     ) -> SttResult:
         res = AvfSttResult()
-        if isinstance(audio, (str, Path)):
-            d_ptr = denoiser._handle if denoiser else None
-            v_ptr = vad._handle if vad else None
-            check(self._lib.avf_stt_transcribe_file(
-                self._handle, str(audio).encode("utf-8"), d_ptr, v_ptr, ctypes.byref(res)))
-        else:
-            ptr, n, _keep = to_c_float_array(audio)
-            check(self._lib.avf_stt_transcribe_pcm(self._handle, ptr, n, ctypes.byref(res)))
+        with self._operation():
+            if isinstance(audio, (str, Path)):
+                d_ptr = denoiser._handle if denoiser else None
+                v_ptr = vad._handle if vad else None
+                check(self._lib.avf_stt_transcribe_file(
+                    self._handle, str(audio).encode("utf-8"), d_ptr, v_ptr, ctypes.byref(res)))
+            else:
+                ptr, n, _keep = to_c_float_array(audio)
+                check(self._lib.avf_stt_transcribe_pcm(self._handle, ptr, n, ctypes.byref(res)))
         return stt_from_c(res)
 
     __call__ = transcribe
@@ -164,11 +187,12 @@ class SttStream(NativeHandle):
             raise RuntimeError("STT model is closed")
         lib = stt._lib
         self._stt = stt
-        self._pending: list[PartialTranscript] = []
+        pending: list[PartialTranscript] = []
+        self._pending = pending
 
         @SESSION_PARTIAL_CB
         def on_transcript(confirmed: bytes | None, partial: bytes | None, is_final: bool, _data: int | None) -> None:
-            self._pending.append(PartialTranscript(
+            pending.append(PartialTranscript(
                 (confirmed or b"").decode("utf-8", errors="replace"),
                 (partial or b"").decode("utf-8", errors="replace"),
                 is_final,
@@ -183,8 +207,18 @@ class SttStream(NativeHandle):
         cfg.adaptive_final_refinement = adaptive_final_refinement
         cfg.on_transcript = ctypes.cast(on_transcript, ctypes.c_void_p)
         handle = ctypes.c_void_p()
-        check(lib.avf_stt_stream_create(stt._handle, ctypes.byref(cfg), ctypes.byref(handle)))
-        super().__init__(lib, handle)
+        with stt._operation():
+            check(lib.avf_stt_stream_create(stt._handle, ctypes.byref(cfg), ctypes.byref(handle)))
+            super().__init__(lib, handle)
+            stt._streams.add(self)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        with self._stt._lock:
+            if not self.closed:
+                super().close()
+                self._stt._streams.discard(self)
 
     def _check_open(self) -> None:
         if self.closed or self._stt.closed:
@@ -192,21 +226,24 @@ class SttStream(NativeHandle):
 
     def push_pcm(self, samples: PcmInput) -> PartialTranscript | None:
         """Push a block and return the transcript update if decoding ran."""
-        self._check_open()
-        self._pending.clear()
-        ptr, n, _keep = to_c_float_array(samples)
-        check(self._lib.avf_stt_stream_push_pcm(self._handle, ptr, n))
-        return self._pending.pop() if self._pending else None
+        with self._stt._operation():
+            self._check_open()
+            self._pending.clear()
+            ptr, n, _keep = to_c_float_array(samples)
+            check(self._lib.avf_stt_stream_push_pcm(self._handle, ptr, n))
+            return self._pending.pop() if self._pending else None
 
     def flush(self) -> SttResult:
         """Finalize the utterance and reset the stream for another one."""
-        self._check_open()
-        result = AvfSttResult()
-        check(self._lib.avf_stt_stream_flush(self._handle, ctypes.byref(result)))
-        self._pending.clear()
-        return stt_from_c(result)
+        with self._stt._operation():
+            self._check_open()
+            result = AvfSttResult()
+            check(self._lib.avf_stt_stream_flush(self._handle, ctypes.byref(result)))
+            self._pending.clear()
+            return stt_from_c(result)
 
     def reset(self) -> None:
-        self._check_open()
-        self._pending.clear()
-        self._lib.avf_stt_stream_reset(self._handle)
+        with self._stt._operation():
+            self._check_open()
+            self._pending.clear()
+            self._lib.avf_stt_stream_reset(self._handle)
