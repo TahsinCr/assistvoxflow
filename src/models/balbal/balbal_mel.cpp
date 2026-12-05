@@ -1,4 +1,5 @@
 #include "models/balbal/balbal_internal.hpp"
+#include "models/balbal/mel_stream_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,7 +54,8 @@ void compute_balbal_mel(
     const float * pcm,
     size_t n_samples,
     std::vector<float> & out_mel,
-    int64_t & out_frames) {
+    int64_t & out_frames,
+    MelStreamCache * cache) {
     // frontend.basis is [514, 1, 512] -> 514 rows (257 cos + 257 sin) of length 512
     // Center pad with 256 zeros on each side, hop = 160, win = 512
     const int64_t pad = kFrontendFftSize / 2;
@@ -66,19 +68,34 @@ void compute_balbal_mel(
         return;
     }
 
-    // Apply 0.97 preemphasis matching NeMo AudioToMelSpectrogramPreprocessor
-    std::vector<float> padded(static_cast<size_t>(padded_len), 0.0f);
-    float * preemph = padded.data() + pad;
-    preemph[0] = pcm[0];
-    for (size_t i = 1; i < n_samples; ++i) {
-        preemph[i] = pcm[i] - 0.97f * pcm[i - 1];
-    }
-
     constexpr int32_t n_fft_bins = kFrontendBins;
     const int32_t n_mels = b.hp.n_mels; // 80
     // Store in [n_mels, out_frames] (ne[0]=n_mels, ne[1]=out_frames) matching PyTorch [B, 1, T, 80]
     out_mel.resize(static_cast<size_t>(n_mels * out_frames));
     std::vector<double> means(n_mels), variances(n_mels);
+
+    int64_t stable_frames = 0;
+    int64_t cached_frames = 0;
+    if (cache && n_samples >= static_cast<size_t>(pad)) {
+        stable_frames = std::min(
+            1 + (static_cast<int64_t>(n_samples) - pad) / hop,
+            static_cast<int64_t>(MelStreamCache::max_values / n_mels));
+        cached_frames = std::min(stable_frames, static_cast<int64_t>(cache->rows.size() / n_mels));
+        std::copy_n(cache->rows.begin(), cached_frames * n_mels, out_mel.begin());
+        for (int64_t t = 0; t < cached_frames; ++t) {
+            const float * row = out_mel.data() + t * n_mels;
+            for (int32_t m = 0; m < n_mels; ++m) means[m] += row[m];
+        }
+    }
+
+    // Apply preemphasis only over the samples needed by the uncached frames.
+    const int64_t first_sample = cached_frames * hop;
+    std::vector<float> padded(static_cast<size_t>(padded_len - first_sample), 0.0f);
+    if (first_sample <= pad) padded[pad - first_sample] = pcm[0];
+    for (int64_t pos = std::max(pad + 1, first_sample); pos < padded_len - pad; ++pos) {
+        const auto i = pos - pad;
+        padded[pos - first_sample] = pcm[i] - 0.97f * pcm[i - 1];
+    }
 
     std::array<float, n_fft_bins> pow_spec;
     const float log_guard = std::ldexp(1.0f, -24);
@@ -110,8 +127,8 @@ void compute_balbal_mel(
     std::array<float, N> re_buf{};
     std::array<float, N> im_buf{};
 
-    for (int64_t t = 0; t < out_frames; ++t) {
-        const float * frame = padded.data() + t * hop;
+    for (int64_t t = cached_frames; t < out_frames; ++t) {
+        const float * frame = padded.data() + (t - cached_frames) * hop;
         for (int32_t i = 0; i < N; ++i) {
             const uint16_t j = fft_tbl.bitrev[i];
             re_buf[i] = frame[j] * hann_win[j];
@@ -152,6 +169,18 @@ void compute_balbal_mel(
             out_mel[static_cast<size_t>(t) * n_mels + m] = mel;
             means[m] += mel;
         }
+    }
+
+    if (cache) {
+        const auto cached_values = static_cast<size_t>(cached_frames * n_mels);
+        const auto stable_values = static_cast<size_t>(stable_frames * n_mels);
+        if (stable_values > cache->rows.capacity()) {
+            cache->rows.reserve(std::min(MelStreamCache::max_values,
+                std::max(stable_values, cache->rows.capacity() * 2)));
+        }
+        cache->rows.resize(stable_values);
+        std::copy(out_mel.begin() + cached_values, out_mel.begin() + stable_values,
+                  cache->rows.begin() + cached_values);
     }
 
     // Keep the exporter’s whole-window statistics, including its final reference frame.

@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "models/balbal/mel_stream_cache.hpp"
 #include "models/stt_internal.hpp"
 #include "models/stt_window.hpp"
 #include "models/text_normalizer.hpp"
@@ -145,6 +146,7 @@ struct avf_stt_stream {
     void * user_data = nullptr;
 
     std::vector<float> audio_window;
+    assistvoxflow::balbal::MelStreamCache balbal_mel_cache;
     size_t samples_since_last_step = 0;
     std::vector<std::string> prev_words;
     std::string completed_text;
@@ -175,7 +177,7 @@ struct avf_stt_stream {
             avf_stt_result_t bres{};
             const auto status = avf_balbal_transcribe_ex(
                 stt->balbal, audio_window.data(), wsize, max_loops, &bres,
-                is_final && adaptive_final_refinement, stt->language.c_str());
+                is_final && adaptive_final_refinement, stt->language.c_str(), &balbal_mel_cache);
             if (status != AVF_OK) {
                 avf_stt_result_free(&bres);
                 return status;
@@ -305,6 +307,7 @@ struct avf_stt_stream {
         completed_text = confirmed_text;
         prev_words.clear();
         locked_language.clear();
+        balbal_mel_cache.reset();
         audio_window.erase(audio_window.begin(), audio_window.begin() + static_cast<ptrdiff_t>(cut));
         samples_since_last_step = 0;
         if (on_transcript) on_transcript(confirmed_text.c_str(), "", false, user_data);
@@ -368,6 +371,7 @@ void avf_stt_stream_free(avf_stt_stream_t * stream) {
 void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     if (!stream) return;
     stream->audio_window.clear();
+    stream->balbal_mel_cache.reset();
     if (stream->audio_window.capacity() > 480000) {
         stream->audio_window.shrink_to_fit();
     }
@@ -395,6 +399,10 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
 
     if (n_samples > static_cast<size_t>((std::numeric_limits<int>::max)()) - stream->window_size()) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream input exceeds sample count limit");
+    }
+    if (!std::all_of(samples_16k_f32, samples_16k_f32 + n_samples,
+                     [](float sample) { return std::isfinite(sample); })) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream PCM input contains NaN or Inf");
     }
     const size_t limit = static_cast<size_t>(stream->max_window_ms) * 16;
     while (n_samples != 0) {

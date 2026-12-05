@@ -107,7 +107,8 @@ void compute_balbal_mel(
     const float * pcm,
     size_t n_samples,
     std::vector<float> & out_mel,
-    int64_t & out_frames);
+    int64_t & out_frames,
+    MelStreamCache * cache);
 std::string decode_ctc_greedy(
     const avf_balbal & b,
     const float * log_probs,

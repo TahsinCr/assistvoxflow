@@ -1,5 +1,6 @@
 #include "models/balbal/balbal_internal.hpp"
 #include "core/error.hpp"
+#include "models/balbal/mel_stream_cache.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -175,7 +176,8 @@ avf_status_t avf_balbal_transcribe_ex(
     int32_t max_refiner_loops,
     avf_stt_result_t * out_result,
     bool adaptive_final,
-    const char * language) {
+    const char * language,
+    assistvoxflow::balbal::MelStreamCache * mel_cache) {
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
@@ -183,9 +185,12 @@ avf_status_t avf_balbal_transcribe_ex(
     if (n_samples > kMaxSinglePassSamples) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
     }
-    for (size_t i = 0; i < n_samples; ++i) {
-        if (!std::isfinite(samples_16k_f32[i])) {
-            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input contains NaN or Inf");
+    // The stream validates blocks before appending them to its PCM window.
+    if (!mel_cache) {
+        for (size_t i = 0; i < n_samples; ++i) {
+            if (!std::isfinite(samples_16k_f32[i])) {
+                return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input contains NaN or Inf");
+            }
         }
     }
     try {
@@ -231,11 +236,16 @@ avf_status_t avf_balbal_transcribe_ex(
         std::memcpy(padded_pcm.data(), samples_16k_f32, pcm_len * sizeof(float));
         pcm_ptr = padded_pcm.data();
         pcm_len = 4000;
+        mel_cache = nullptr;
+    }
+    if (mel_cache && mel_cache->input_offset != trim_left) {
+        mel_cache->reset();
+        mel_cache->input_offset = trim_left;
     }
 
     std::vector<float> mel_data;
     int64_t mel_frames = 0;
-    compute_balbal_mel(*balbal, pcm_ptr, pcm_len, mel_data, mel_frames);
+    compute_balbal_mel(*balbal, pcm_ptr, pcm_len, mel_data, mel_frames, mel_cache);
     if (mel_frames <= 0) {
         return set_empty_ok();
     }

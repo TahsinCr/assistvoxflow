@@ -111,12 +111,27 @@ int main() {
         strm_cfg.adaptive_final_refinement = true;
         avf_stt_stream_t * stream = nullptr;
         CHECK(avf_stt_stream_create(stt, &strm_cfg, &stream) == AVF_OK);
-        CHECK(avf_stt_stream_push_pcm(stream, wav.samples, wav.n_samples) == AVF_OK);
+        const float invalid = std::numeric_limits<float>::quiet_NaN();
+        CHECK(avf_stt_stream_push_pcm(stream, &invalid, 1) == AVF_ERR_INVALID_ARG);
+        for (size_t offset = 0; offset < wav.n_samples; offset += 19200) {
+            CHECK(avf_stt_stream_push_pcm(stream, wav.samples + offset,
+                                         std::min<size_t>(19200, wav.n_samples - offset)) == AVF_OK);
+        }
         avf_stt_result_t res_adapt{};
         CHECK(avf_stt_stream_flush(stream, &res_adapt) == AVF_OK);
         CHECK(res_adapt.text != nullptr && std::strlen(res_adapt.text) > 0);
         CHECK(std::string(res_adapt.text).find("Merhaba") != std::string::npos);
         CHECK(std::strcmp(res_adapt.language, "tr") == 0);
+        const std::string cached_final = res_adapt.text;
+        avf_stt_result_free(&res_adapt);
+        avf_stt_stream_free(stream);
+
+        // A step beyond the utterance runs the final frontend without cached partials.
+        strm_cfg.step_ms = static_cast<int32_t>(wav.n_samples / 16) + 100;
+        CHECK(avf_stt_stream_create(stt, &strm_cfg, &stream) == AVF_OK);
+        CHECK(avf_stt_stream_push_pcm(stream, wav.samples, wav.n_samples) == AVF_OK);
+        CHECK(avf_stt_stream_flush(stream, &res_adapt) == AVF_OK);
+        CHECK(cached_final == res_adapt.text);
         avf_stt_result_free(&res_adapt);
         avf_stt_stream_free(stream);
 

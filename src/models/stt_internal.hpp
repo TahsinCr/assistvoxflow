@@ -8,6 +8,8 @@
 #include <cstring>
 #include <string>
 
+namespace assistvoxflow::balbal { struct MelStreamCache; }
+
 struct avf_stt {
     enum class Engine { Whisper, Balbal };
     Engine engine = Engine::Whisper;
@@ -75,7 +77,8 @@ avf_status_t avf_balbal_transcribe_ex(struct avf_balbal * balbal,
                                       int32_t max_refiner_loops,
                                       avf_stt_result_t * out_result,
                                       bool adaptive_final = false,
-                                      const char * language = nullptr);
+                                      const char * language = nullptr,
+                                      assistvoxflow::balbal::MelStreamCache * mel_cache = nullptr);
 #ifdef __cplusplus
 }
 #endif
