@@ -1,6 +1,7 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include <stdexcept>
 #include "models/tts_internal.hpp"
 
 #include <cstdlib>
@@ -162,8 +163,10 @@ avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_options_
         tts->engine->set_options(*options);
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
-    } catch (const std::exception & e) {
+    } catch (const std::invalid_argument & e) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, e.what());
+    } catch (...) {
+        return assistvoxflow::core::exception_status();
     }
 }
 

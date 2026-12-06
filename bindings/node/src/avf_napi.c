@@ -1014,7 +1014,7 @@ static napi_value js_stt_stream_create(napi_env env, napi_callback_info info) {
         cfg.mode = (avf_stt_stream_mode_t)opt_i32(env, argv[1], "mode", cfg.mode);
         cfg.step_ms = opt_i32(env, argv[1], "stepMs", cfg.step_ms);
         cfg.max_window_ms = opt_i32(env, argv[1], "maxWindowMs", cfg.max_window_ms);
-        cfg.align_att_tail_frames = opt_i32(env, argv[1], "alignAttTailFrames", cfg.align_att_tail_frames);
+        cfg.timestamp_tail_frames = opt_i32(env, argv[1], "timestampTailFrames", cfg.timestamp_tail_frames);
         cfg.adaptive_final_refinement = opt_bool(env, argv[1], "adaptiveFinalRefinement", false);
     }
     cfg.on_transcript = stt_stream_update;
@@ -1540,7 +1540,6 @@ static void c_on_partial(const char * confirmed, const char * partial, bool is_f
 
 static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_function_release_mode mode) {
     if (!w) return;
-    if (w->handle) { avf_session_free(w->handle); w->handle = NULL; }
     napi_threadsafe_function * callbacks[] = {
         &w->tsfn_speech, &w->tsfn_utterance, &w->tsfn_partial, &w->tsfn_vad, &w->tsfn_error,
     };
@@ -1555,6 +1554,10 @@ static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_funct
 }
 
 static void free_session_wrap(NodeSessionWrap * w) {
+    if (!w) return;
+    (void)avf_session_close(&w->handle);
+    // Workers can still reference this wrapper if shutdown could not join them.
+    if (w->handle) return;
     release_session_resources(w, napi_tsfn_release);
     free(w);
 }
@@ -1627,7 +1630,7 @@ static napi_value js_session_create(napi_env env, napi_callback_info info) {
         cfg.stt_stream_mode = (avf_stt_stream_mode_t)opt_i32(env, argv[0], "sttStreamMode", (int32_t)cfg.stt_stream_mode);
         cfg.stt_stream.step_ms = opt_i32(env, argv[0], "stepMs", cfg.stt_stream.step_ms);
         cfg.stt_stream.max_window_ms = opt_i32(env, argv[0], "maxWindowMs", cfg.stt_stream.max_window_ms);
-        cfg.stt_stream.align_att_tail_frames = opt_i32(env, argv[0], "alignAttTailFrames", cfg.stt_stream.align_att_tail_frames);
+        cfg.stt_stream.timestamp_tail_frames = opt_i32(env, argv[0], "timestampTailFrames", cfg.stt_stream.timestamp_tail_frames);
         cfg.stt_stream.adaptive_final_refinement = opt_bool(env, argv[0], "adaptiveFinalRefinement", false);
         cfg.denoise_mode = (avf_denoise_mode_t)opt_i32(env, argv[0], "denoiseMode", (int32_t)cfg.denoise_mode);
         cfg.end_silence_ms = opt_i32(env, argv[0], "endSilenceMs", cfg.end_silence_ms);
@@ -1943,9 +1946,19 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
             napi_throw_error(env, NULL, "Wait for session work to complete before closing");
             return NULL;
         }
-        const avf_status_t status = avf_session_close_ref(&w->handle);
+        const avf_status_t status = avf_session_close(&w->handle);
         if (!w->handle) release_session_resources(w, napi_tsfn_abort);
-        if (!check_avf(env, status)) return NULL;
+        if (status != AVF_OK) {
+            throw_avf_error(env, status);
+            napi_value error, closed;
+            if (napi_get_and_clear_last_exception(env, &error) == napi_ok) {
+                if (napi_get_boolean(env, w->handle == NULL, &closed) == napi_ok) {
+                    napi_set_named_property(env, error, "sessionClosed", closed);
+                }
+                napi_throw(env, error);
+            }
+            return NULL;
+        }
     }
     return NULL;
 }

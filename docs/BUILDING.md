@@ -40,7 +40,7 @@ python tools/package_release.py
 
 The Python wheel and npm tarball are typed SDK distributions for the matching native package. They include the model catalog and require the native shared library or N-API addon at runtime. The native CPU package keeps model weights separate. Build on a supported target platform and check the platform's shared-library dependencies before distributing native binaries.
 
-Verify SDKs by installing them outside the source tree against the installed native runtime. Run `python tools/package_release.py --check-version` to check the native header, CMake, both SDKs, Workbench manifests and lockfiles, and the release entry in the changelog.
+Verify SDKs by installing them outside the source tree against the installed native runtime. Run `python tools/package_release.py --check-version` to check the native header, CMake, both SDKs, Workbench manifests and lockfiles, and the published release links. Before tagging, add `--release-tag` to require a matching release entry in the changelog.
 
 The source and npm release version use SemVer. The Python distribution uses PEP 440, and CMake and the native ABI use the numeric release core. For `v1.2.0-beta`, the Python distribution is `1.2.0b0` and the numeric version is `1.2.0`.
 

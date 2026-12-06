@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -156,6 +157,13 @@ int main() {
 
     std::vector<float> in_frame(257 * 2, 0.1f);
     std::vector<float> out_frame(257 * 2, 0.0f);
+    in_frame[0] = std::numeric_limits<float>::infinity();
+    AVF_CHECK(avf_denoiser_process_stft_frame(den, in_frame.data(), out_frame.data()) == AVF_ERR_INVALID_ARG);
+    size_t invalid_written = 42;
+    AVF_CHECK(avf_denoiser_process_pcm(den, in_frame.data(), 1, out_frame.data(), out_frame.size(),
+                                      &invalid_written) == AVF_ERR_INVALID_ARG);
+    AVF_CHECK(invalid_written == 0);
+    in_frame[0] = 0.1f;
 
     for (int i = 0; i < 5; ++i) {
         AVF_CHECK(avf_denoiser_process_stft_frame(den, in_frame.data(), out_frame.data()) == AVF_OK);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(assistvoxflow VERSION 1.2.0 LANGUAGES C CXX)
+project(assistvoxflow VERSION 1.3.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 
@@ -125,7 +125,7 @@ if (AVF_BUILD_SHARED)
     target_compile_definitions(assistvoxflow PRIVATE AVF_BUILD_SHARED INTERFACE AVF_USE_SHARED)
     set_target_properties(assistvoxflow PROPERTIES
         VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
+        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )

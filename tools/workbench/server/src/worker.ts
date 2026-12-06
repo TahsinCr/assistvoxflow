@@ -929,7 +929,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         }
         const sil = new Float32Array(160);
         for (let i = 0; i < 40; i++) sess.pushCapturePcm(sil);
-        await sess.closeAsync();
+        await sess.close();
         rows.push({
           strategy: strat,
           blip_triggered_interrupt: false,
@@ -953,7 +953,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         activeDuplex = null;
         previous.markClosed();
         try {
-          await previous.sess.closeAsync();
+          await previous.sess.close();
         } finally {
           await closeBrowserTts(previous);
         }
@@ -1017,7 +1017,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         sttStreamMode: effectiveStreamMode as any,
         stepMs: Number(cfg.step_ms || 0),
         maxWindowMs: Number(cfg.max_window_ms || 15000),
-        alignAttTailFrames: Number(cfg.align_att_tail_frames || 20),
+        timestampTailFrames: Number(cfg.timestamp_tail_frames || 20),
         adaptiveFinalRefinement: Boolean(cfg.adaptive_final_refinement ?? false),
         denoiseMode: (cfg.denoise_mode || (dp ? 'full' : 'off')) as any,
         highPassFilter: Boolean(cfg.high_pass_filter ?? true),
@@ -1088,7 +1088,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         sess.start();
       } catch (error) {
         sessionClosed = true;
-        await sess.closeAsync();
+        await sess.close();
         throw error;
       }
       activeDuplex = {
@@ -1124,7 +1124,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
       const cancelled = () => cancel !== null && Atomics.load(cancel, 0) !== 0;
       if (cancelled()) return { ok: false, cancelled: true };
       const text = String(p.text || '');
-      sendToParent({ event: 'duplex', wsId: owner.wsId, msg: { type: 'tts_start', text } });
+      sendToParent({ event: 'duplex', wsId: owner.wsId, msg: { type: 'tts_start', text, synthesis_id: p.synthesis_id } });
       try {
         await owner.sess.speakAsync(text);
       } catch (err) {
@@ -1191,7 +1191,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         } finally {
           stopped.markClosed();
           try {
-            await stopped.sess.closeAsync();
+            await stopped.sess.close();
           } finally {
             await closeBrowserTts(stopped);
           }
@@ -1211,7 +1211,7 @@ async function handleCommand(cmd: string, p: any): Promise<any> {
         activeDuplex = null;
         try {
           stopped.markClosed();
-          await stopped.sess?.closeAsync();
+          await stopped.sess?.close();
         } catch {
           // ignore
         } finally {

@@ -212,7 +212,7 @@ class AvfSttStreamConfig(Structure):
         ("mode", c_int32),
         ("step_ms", c_int32),
         ("max_window_ms", c_int32),
-        ("align_att_tail_frames", c_int32),
+        ("timestamp_tail_frames", c_int32),
         ("adaptive_final_refinement", c_bool),
         ("on_transcript", c_void_p),
         ("user_data", c_void_p),
@@ -581,11 +581,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_config_default.restype = AvfSessionConfig
     lib.avf_session_create.argtypes = [POINTER(AvfSessionConfig), POINTER(c_void_p)]
     lib.avf_session_create.restype = c_int32
-    lib.avf_session_free.argtypes = [c_void_p]
-    lib.avf_session_free.restype = None
-    if hasattr(lib, "avf_session_close_ref"):
-        lib.avf_session_close_ref.argtypes = [POINTER(c_void_p)]
-        lib.avf_session_close_ref.restype = c_int32
+    lib.avf_session_close.argtypes = [POINTER(c_void_p)]
+    lib.avf_session_close.restype = c_int32
     lib.avf_session_start.argtypes = [c_void_p]
     lib.avf_session_start.restype = c_int32
     lib.avf_session_stop.argtypes = [c_void_p]
@@ -598,12 +595,10 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_interrupt.restype = None
     lib.avf_session_push_capture_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t]
     lib.avf_session_push_capture_pcm.restype = c_int32
-    if hasattr(lib, "avf_session_playback_frames_discarded"):
-        lib.avf_session_playback_frames_discarded.argtypes = [c_void_p]
-        lib.avf_session_playback_frames_discarded.restype = c_uint64
-    if hasattr(lib, "avf_session_get_audio_telemetry"):
-        lib.avf_session_get_audio_telemetry.argtypes = [c_void_p, POINTER(AvfAudioStreamTelemetry)]
-        lib.avf_session_get_audio_telemetry.restype = c_bool
+    lib.avf_session_playback_frames_discarded.argtypes = [c_void_p]
+    lib.avf_session_playback_frames_discarded.restype = c_uint64
+    lib.avf_session_get_audio_telemetry.argtypes = [c_void_p, POINTER(AvfAudioStreamTelemetry)]
+    lib.avf_session_get_audio_telemetry.restype = c_bool
     lib.avf_session_last_vad_prob.argtypes = [c_void_p]
     lib.avf_session_last_vad_prob.restype = c_float
     return lib

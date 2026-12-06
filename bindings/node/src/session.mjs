@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 
-import { NativeHandle, STT_STREAM_MODES, native, parseBackend } from './_addon.mjs';
+import { STT_STREAM_MODES, native, parseBackend } from './_addon.mjs';
 import { defaultRegistry } from './models.mjs';
 
 const DENOISE_MODE_MAP = Object.freeze({
@@ -17,9 +17,13 @@ function optionIndex(options, value) {
   return options[value];
 }
 
-export class VoiceSession extends NativeHandle {
+const ASYNC_DISPOSE = Symbol.asyncDispose ?? Symbol.for('Symbol.asyncDispose');
+
+export class VoiceSession {
+  #handle;
+
   constructor(handle) {
-    super(handle, native.sessionClose);
+    this.#handle = handle;
     this._asyncItems = [];
     this._asyncWaiters = [];
     this._iteratorError = null;
@@ -72,7 +76,7 @@ export class VoiceSession extends NativeHandle {
     sttStreamMode = 'none',
     stepMs = 0,
     maxWindowMs = 15000,
-    alignAttTailFrames = 20,
+    timestampTailFrames = 20,
     adaptiveFinalRefinement = false,
     denoiseMode = 'off',
     highPassFilter = null,
@@ -137,7 +141,7 @@ export class VoiceSession extends NativeHandle {
         sttStreamMode: optionIndex(STT_STREAM_MODES, sttStreamMode),
         stepMs,
         maxWindowMs,
-        alignAttTailFrames,
+        timestampTailFrames,
         adaptiveFinalRefinement,
         denoiseMode: optionIndex(DENOISE_MODE_MAP, denoiseMode),
         highPassFilter: effHpf,
@@ -187,41 +191,36 @@ export class VoiceSession extends NativeHandle {
       .finally(() => { this._stopPromise = null; });
     return this._stopPromise;
   }
+  get closed() { return this.#handle === null; }
+  get _h() { return this.#handle; }
+
   close() {
-    void this.closeAsync().catch(() => {});
-  }
-  closeAsync() {
     if (this._closePromise) return this._closePromise;
-    const close = () => {
-      try {
-        const handle = this._takeHandle();
-        if (handle) native.sessionClose(handle);
-      } catch (error) {
-        this._iteratorError ??= error;
-        throw error;
-      } finally {
-        this._finishIterators();
-      }
-    };
-    if (this._speakPromise) this.interrupt();
+    const speaking = this._speakPromise;
+    if (speaking) this.interrupt();
     const stop = this._stopPromise ??
       (this._started && !this._stopped && !this.closed ? this.stop() : null);
-    const pending = [stop, this._speakPromise].filter(Boolean);
-    if (pending.length > 0) {
-      this._closePromise = Promise.allSettled(pending).then(results => {
-        close();
-        if (stop && results[0].status === 'rejected') throw results[0].reason;
-      });
-    } else {
+    this._closePromise = Promise.allSettled([stop, speaking]).then(([stopped]) => {
       try {
-        close();
-        this._closePromise = Promise.resolve();
+        if (!this.closed) {
+          native.sessionClose(this.#handle);
+          this.#handle = null;
+        }
       } catch (error) {
-        this._closePromise = Promise.reject(error);
+        if (error.sessionClosed) this.#handle = null;
+        if (this.closed) this._iteratorError ??= error;
+        throw error;
+      } finally {
+        if (this.closed) this._finishIterators();
+        else this._closePromise = null;
       }
-    }
+      if (stopped.status === 'rejected') throw stopped.reason;
+    });
     return this._closePromise;
   }
+
+  [ASYNC_DISPOSE]() { return this.close(); }
+
   _requireOpen() {
     if (this.closed || this._closePromise) throw new Error('Session is closing or closed');
   }
@@ -241,7 +240,7 @@ export class VoiceSession extends NativeHandle {
     return this._speakPromise;
   }
   interrupt() { if (!this.closed) native.sessionInterrupt(this._h); }
-  audioTelemetry() { return this.closed ? null : (native.sessionAudioTelemetry?.(this._h) ?? null); }
+  audioTelemetry() { return this.closed ? null : native.sessionAudioTelemetry(this._h); }
 
   async *listen() {
     while (!this._stopped || this._asyncItems.length > 0) {

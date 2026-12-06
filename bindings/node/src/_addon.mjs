@@ -50,7 +50,7 @@ export const BACKEND = Object.freeze({
   npu: 7,
 });
 
-export const STT_STREAM_MODES = Object.freeze({ none: 0, auto: 1, local_agreement: 2, align_att: 3 });
+export const STT_STREAM_MODES = Object.freeze({ none: 0, auto: 1, local_agreement: 2, token_timestamps: 3 });
 
 export function parseBackend(b = 'auto') {
   if (typeof b !== 'string') throw new TypeError('Backend must be a name');
@@ -77,12 +77,6 @@ export class NativeHandle {
 
   get closed() {
     return this.#handle === null;
-  }
-
-  _takeHandle() {
-    const handle = this.#handle;
-    this.#handle = null;
-    return handle;
   }
 
   close() {

@@ -43,10 +43,13 @@ assert avf.capabilities().abi_version == sys.argv[2]
 assert avf.ModelRegistry().list_models("stt")
 with avf.Resampler():
     pass
+session = avf.VoiceSession(stt_model=None, tts_model=None, vad_model=None, audio_io=False, aec3=False, agc2=False)
+session.close()
+assert session.closed
 """, python_version(release), release.split("-", 1)[0], env=env, cwd=consumer)
         run("node", "--input-type=module", "-e", """
 import assert from 'node:assert/strict';
-import { version } from 'assistvoxflow';
+import { version, VoiceSession } from 'assistvoxflow';
 import { capabilities } from 'assistvoxflow/runtime';
 import { ModelRegistry } from 'assistvoxflow/models';
 import { Resampler } from 'assistvoxflow/audio';
@@ -54,6 +57,9 @@ assert.equal(version, process.argv[1]);
 assert.equal(capabilities().abiVersion, version.split('-', 1)[0]);
 assert.ok(new ModelRegistry().listModels('stt').length);
 new Resampler().close();
+const session = await VoiceSession.create({ sttModel: null, ttsModel: null, vadModel: null, audioIo: false, aec3: false, agc2: false });
+await session.close();
+assert.ok(session.closed);
 """, release, env=env, cwd=consumer)
 
 

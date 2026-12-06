@@ -111,8 +111,6 @@ class _FinalTranscripts:
 class VoiceSession(NativeHandle):
     """Turnkey duplex voice assistant session (with zero-config auto defaults)."""
 
-    _free_fn_name = "avf_session_free"
-
     def __init__(
         self,
         stt_model: str | Path | None = "auto",
@@ -134,7 +132,7 @@ class VoiceSession(NativeHandle):
         stt_stream_mode: SttStreamMode = "none",
         step_ms: int = 0,
         max_window_ms: int = 15000,
-        align_att_tail_frames: int = 20,
+        timestamp_tail_frames: int = 20,
         adaptive_final_refinement: bool = False,
         denoise_mode: DenoiseMode = "off",
         high_pass_filter: bool | None = None,
@@ -209,7 +207,7 @@ class VoiceSession(NativeHandle):
         cfg.stt_stream_mode = parse_choice(stt_stream_mode, STT_STREAM_MODE_MAP)
         cfg.stt_stream.step_ms = step_ms
         cfg.stt_stream.max_window_ms = max_window_ms
-        cfg.stt_stream.align_att_tail_frames = align_att_tail_frames
+        cfg.stt_stream.timestamp_tail_frames = timestamp_tail_frames
         cfg.stt_stream.adaptive_final_refinement = adaptive_final_refinement
         cfg.denoise_mode = parse_choice(denoise_mode, DENOISE_MODE_MAP)
         cfg.end_silence_ms = end_silence_ms
@@ -286,13 +284,9 @@ class VoiceSession(NativeHandle):
     def close(self) -> None:
         if self.closed:
             return
-        if not hasattr(self._lib, "avf_session_close_ref"):
-            self.stop()
-            super().close()
-            return
         error: tuple[int, str] | None = None
         try:
-            check(self._lib.avf_session_close_ref(ctypes.byref(self._handle)))
+            check(self._lib.avf_session_close(ctypes.byref(self._handle)))
         except AssistVoxFlowError as failure:
             error = (failure.status, str(failure))
             raise
@@ -368,14 +362,13 @@ class VoiceSession(NativeHandle):
 
     def audio_telemetry(self) -> dict[str, int] | None:
         """Read audio-device counters. Headless sessions return None."""
-        if self.closed or not hasattr(self._lib, "avf_session_get_audio_telemetry"):
+        if self.closed:
             return None
         snapshot = AvfAudioStreamTelemetry()
         if not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
             return None
         counts = {field[0]: int(getattr(snapshot, field[0])) for field in snapshot._fields_}
-        if hasattr(self._lib, "avf_session_playback_frames_discarded"):
-            counts["playback_frames_discarded"] = int(self._lib.avf_session_playback_frames_discarded(self._handle))
+        counts["playback_frames_discarded"] = int(self._lib.avf_session_playback_frames_discarded(self._handle))
         return counts
 
     @property

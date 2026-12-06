@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -55,6 +56,9 @@ int main() {
         std::vector<float> prev_render(kFrame, 0.0f);
         std::vector<float> capture(kFrame);
         std::vector<float> out(kFrame);
+        capture[0] = std::numeric_limits<float>::quiet_NaN();
+        AVF_CHECK(avf_audio_proc_analyze_render(proc, capture.data(), kFrame) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(avf_audio_proc_process_capture(proc, capture.data(), kFrame, out.data()) == AVF_ERR_INVALID_ARG);
 
         uint32_t rng = 0x12345678u;
         double in_echo_rms = 0.0;

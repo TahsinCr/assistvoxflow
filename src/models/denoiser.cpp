@@ -1,5 +1,6 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 #include "models/denoiser_internal.hpp"
 
 #include "engine/framework/audio/fft.h"
@@ -95,11 +96,11 @@ struct avf_denoiser {
 
 extern "C" {
 
-avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoiser_t ** out_denoiser) {
+avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoiser_t ** out_denoiser) try {
+    if (out_denoiser) *out_denoiser = nullptr;
     if (!config || !out_denoiser || config->struct_size < sizeof(avf_denoiser_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_denoiser_config_t or out_denoiser");
     }
-    *out_denoiser = nullptr;
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
@@ -115,16 +116,20 @@ avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config, avf_denoi
         auto model = engine::audio::GTCRNModel::load_from_safetensors(config->model_path, bcfg);
         auto sess = model.create_streaming_session();
 
-        auto * handle = new avf_denoiser();
+        auto handle = std::make_unique<avf_denoiser>();
         handle->model = std::move(model);
         handle->session = std::move(sess);
 
         assistvoxflow::core::clear_last_error();
-        *out_denoiser = handle;
+        *out_denoiser = handle.release();
         return AVF_OK;
+    } catch (const std::bad_alloc &) {
+        return assistvoxflow::core::exception_status();
     } catch (const std::exception & e) {
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED, e.what());
     }
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_denoiser_free(avf_denoiser_t * denoiser) {
@@ -137,9 +142,9 @@ void avf_denoiser_reset(avf_denoiser_t * denoiser) {
         if (denoiser->session) denoiser->session->reset();
         denoiser->reset_streaming_pcm();
         denoiser->streaming_faulted = false;
-    } catch (const std::exception & error) {
+    } catch (...) {
         denoiser->streaming_faulted = true;
-        assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
+        (void)assistvoxflow::core::exception_status();
     }
 }
 
@@ -152,13 +157,16 @@ avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
     if (denoiser->streaming_faulted) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
     }
+    if (!assistvoxflow::core::valid_signal(spec_frame_257x2, 2 * kGtcrnBins, 16.0f * kGtcrnFft)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid GTCRN STFT sample magnitude");
+    }
     try {
         denoiser->session->process_stft_frame(spec_frame_257x2, out_spec_frame_257x2);
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
-    } catch (const std::exception & e) {
+    } catch (...) {
         denoiser->streaming_faulted = true;
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+        return assistvoxflow::core::exception_status();
     }
 }
 
@@ -183,6 +191,9 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
     if (n_samples > max_batch ||
         (pending + n_samples > writable && pending + n_samples - writable > max_pending)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Denoiser input exceeds bounded PCM capacity; drain pending output first");
+    }
+    if (!assistvoxflow::core::valid_speech_pcm(in_16k_f32, n_samples)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Denoiser PCM must be finite and within [-16, 16]");
     }
     try {
         if (n_samples > 0) {
@@ -219,9 +230,9 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
         *out_written = written;
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
-    } catch (const std::exception & e) {
+    } catch (...) {
         denoiser->streaming_faulted = true;
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+        return assistvoxflow::core::exception_status();
     }
 }
 
@@ -234,6 +245,9 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid denoiser, input PCM, or out_audio");
     }
     std::memset(out_audio, 0, sizeof(*out_audio));
+    if (!assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Denoiser PCM must be finite and within [-16, 16]");
+    }
     try {
         auto sess = denoiser->model.create_streaming_session();
         std::array<float, kGtcrnHop> prev_hop{};
@@ -275,8 +289,8 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
         out_audio->duration_s = static_cast<float>(n_samples) / 16000.0f;
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
-    } catch (const std::exception & e) {
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::exception_status();
     }
 }
 

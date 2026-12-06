@@ -39,7 +39,7 @@ STT_STREAM_MODE_MAP: dict[str, int] = {
     "none": 0,
     "auto": 1,
     "local_agreement": 2,
-    "align_att": 3,
+    "token_timestamps": 3,
 }
 
 DENOISE_MODE_MAP: dict[str, int] = {

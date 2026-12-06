@@ -101,6 +101,10 @@ int main() {
         auto safety_options = avf_tts_runtime_options_default();
         safety_options.speed = std::numeric_limits<float>::infinity();
         CHECK(avf_tts_set_options(tts, &safety_options) == AVF_ERR_INVALID_ARG);
+        safety_options = avf_tts_runtime_options_default();
+        safety_options.voice = "missing-test-voice";
+        CHECK(avf_tts_set_options(tts, &safety_options) == AVF_ERR_INVALID_ARG);
+        safety_options.voice = nullptr;
         safety_options.speed = 1.0e-6f;
         CHECK(avf_tts_set_options(tts, &safety_options) == AVF_OK);
         avf_audio_buffer_t batch{};

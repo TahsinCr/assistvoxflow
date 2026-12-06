@@ -2,6 +2,7 @@
 #include "audio/audio_internal.hpp"
 #include "audio/polyphase_sinc.hpp"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -395,15 +396,22 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
                                    float * out_f32,
                                    size_t out_frames_capacity,
                                    size_t * out_frames_written) {
+    if (out_frames_written) *out_frames_written = 0;
     if (!resampler || !in_f32 || !out_f32 || !out_frames_written) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_resampler_process");
+    }
+    const auto channels = static_cast<size_t>(resampler->in_channels);
+    if (in_frames > std::numeric_limits<size_t>::max() / sizeof(float) / channels) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Resampler input exceeds the sample count limit");
     }
     assistvoxflow::core::clear_last_error();
 
     if (resampler->use_polyphase_sinc) {
         if (resampler->sinc.output_frames_for(in_frames) > out_frames_capacity) {
-            *out_frames_written = 0;
             return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient sinc resampler output capacity");
+        }
+        if (!assistvoxflow::core::valid_speech_pcm(in_f32, in_frames * channels)) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Resampler PCM must be finite and within [-16, 16]");
         }
         *out_frames_written = resampler->sinc.process(in_f32, in_frames, out_f32, out_frames_capacity);
         return AVF_OK;
@@ -411,7 +419,6 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
 
     ma_uint64 in_f = static_cast<ma_uint64>(in_frames);
     ma_uint64 out_f = static_cast<ma_uint64>(out_frames_capacity);
-    *out_frames_written = 0;
     ma_uint64 expected = 0;
     ma_uint64 consumed_at_capacity = 0;
     if (in_f > std::numeric_limits<ma_uint64>::max() / std::numeric_limits<ma_uint32>::max() ||
@@ -421,6 +428,9 @@ avf_status_t avf_resampler_process(avf_resampler_t * resampler,
          (ma_data_converter_get_required_input_frame_count(&resampler->converter, expected, &consumed_at_capacity) != MA_SUCCESS ||
           consumed_at_capacity < in_f))) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient linear resampler output capacity");
+    }
+    if (!assistvoxflow::core::valid_speech_pcm(in_f32, in_frames * channels)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Resampler PCM must be finite and within [-16, 16]");
     }
     if (ma_data_converter_process_pcm_frames(&resampler->converter,
                                              in_f32,
@@ -854,7 +864,7 @@ void avf_audio_stream_free(avf_audio_stream_t * stream) {
     delete stream;
 }
 
-avf_status_t avf_audio_stream_start(avf_audio_stream_t * stream) {
+avf_status_t avf_audio_stream_start(avf_audio_stream_t * stream) try {
     if (!stream || !stream->device_init) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio stream");
     }
@@ -873,9 +883,11 @@ avf_status_t avf_audio_stream_start(avf_audio_stream_t * stream) {
     }
     stream->running.store(true, std::memory_order_release);
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
-avf_status_t avf_audio_stream_stop(avf_audio_stream_t * stream) {
+avf_status_t avf_audio_stream_stop(avf_audio_stream_t * stream) try {
     if (!stream || !stream->device_init) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio stream");
     }
@@ -893,6 +905,8 @@ avf_status_t avf_audio_stream_stop(avf_audio_stream_t * stream) {
     stream->playback_tail_deadline.store(0, std::memory_order_relaxed);
     stream->running.store(false, std::memory_order_release);
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 bool avf_audio_stream_is_running(const avf_audio_stream_t * stream) {
@@ -920,7 +934,8 @@ avf_status_t avf_audio_stream_read_capture(avf_audio_stream_t * stream,
 avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream,
                                              const float * samples_f32,
                                              size_t n_frames,
-                                             size_t * out_frames_written) {
+                                             size_t * out_frames_written) try {
+    if (out_frames_written) *out_frames_written = 0;
     if (!stream || (!samples_f32 && n_frames > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid arguments to avf_audio_stream_write_playback");
     }
@@ -942,6 +957,8 @@ avf_status_t avf_audio_stream_write_playback(avf_audio_stream_t * stream,
     }
     if (out_frames_written) *out_frames_written = written;
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 size_t avf_audio_stream_capture_available(const avf_audio_stream_t * stream) {
@@ -979,11 +996,13 @@ void avf_audio_stream_set_playback_expected(avf_audio_stream_t * stream, bool ex
     if (stream) stream->playback_expected.store(expected, std::memory_order_release);
 }
 
-void avf_audio_stream_clear_playback(avf_audio_stream_t * stream) {
+void avf_audio_stream_clear_playback(avf_audio_stream_t * stream) try {
     if (!stream || !stream->playback_rb_init) return;
     const std::lock_guard<std::mutex> lock(stream->playback_writer_mutex);
     stream->playback_clear_requested.fetch_add(1, std::memory_order_release);
     if (!stream->playback_callback_enabled) acknowledge_playback_clear(*stream);
+} catch (...) {
+    (void)assistvoxflow::core::exception_status();
 }
 
 } // extern "C"

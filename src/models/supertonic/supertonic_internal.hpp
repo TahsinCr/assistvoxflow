@@ -471,8 +471,8 @@ public:
 
     // Mutate runtime synthesis & streaming options without reloading weights.
     // Throws std::runtime_error if a newly specified baked voice name is unknown.
-    void set_runtime_options(const std::string * voice,
-                             const std::string * language,
+    void set_runtime_options(const char * voice,
+                             const char * language,
                              int steps,
                              float speed,
                              int seed,

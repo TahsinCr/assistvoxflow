@@ -139,12 +139,12 @@ class STT(NativeHandle):
         mode: StreamingSttMode = "auto",
         step_ms: int = 0,
         max_window_ms: int = 15000,
-        align_att_tail_frames: int = 20,
+        timestamp_tail_frames: int = 20,
         adaptive_final_refinement: bool = False,
     ) -> SttStream:
         return SttStream(
             self, mode=mode, step_ms=step_ms, max_window_ms=max_window_ms,
-            align_att_tail_frames=align_att_tail_frames,
+            timestamp_tail_frames=timestamp_tail_frames,
             adaptive_final_refinement=adaptive_final_refinement,
         )
 
@@ -181,7 +181,7 @@ class SttStream(NativeHandle):
         mode: StreamingSttMode = "auto",
         step_ms: int = 0,
         max_window_ms: int = 15000,
-        align_att_tail_frames: int = 20,
+        timestamp_tail_frames: int = 20,
         adaptive_final_refinement: bool = False,
     ) -> None:
         if stt.closed:
@@ -200,7 +200,7 @@ class SttStream(NativeHandle):
         cfg.mode = parse_choice(mode, STT_STREAM_MODE_MAP)
         cfg.step_ms = step_ms
         cfg.max_window_ms = max_window_ms
-        cfg.align_att_tail_frames = align_att_tail_frames
+        cfg.timestamp_tail_frames = timestamp_tail_frames
         cfg.adaptive_final_refinement = adaptive_final_refinement
         cfg.on_transcript = ctypes.cast(on_transcript, ctypes.c_void_p)
         handle = ctypes.c_void_p()

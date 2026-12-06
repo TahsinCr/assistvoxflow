@@ -23,10 +23,10 @@ extern "C" {
 #  define AVF_API
 #endif
 
-#define AVF_VERSION_STRING "1.2.0-beta"
+#define AVF_VERSION_STRING "1.3.0-beta"
 
 #define AVF_ABI_VERSION_MAJOR 1
-#define AVF_ABI_VERSION_MINOR 2
+#define AVF_ABI_VERSION_MINOR 3
 #define AVF_ABI_VERSION_PATCH 0
 #define AVF_ABI_VERSION \
     (((uint32_t)AVF_ABI_VERSION_MAJOR << 16) | \
@@ -157,9 +157,9 @@ typedef struct avf_audio_device_info_t {
 
 typedef enum avf_stt_stream_mode_t {
     AVF_STT_STREAM_NONE            = 0, /* Turn-based: decode once at speech end (lightest CPU/energy) */
-    AVF_STT_STREAM_AUTO            = 1, /* GPU/NPU => AlignAtt, iGPU/CPU => LocalAgreement-2 */
+    AVF_STT_STREAM_AUTO            = 1, /* GPU/NPU => token timestamps, iGPU/CPU => LocalAgreement-2 */
     AVF_STT_STREAM_LOCAL_AGREEMENT = 2, /* Prefix agreement across consecutive windows (flash_attn safe) */
-    AVF_STT_STREAM_ALIGN_ATT       = 3  /* Approximate token-timestamp alignment for Whisper */
+    AVF_STT_STREAM_TOKEN_TIMESTAMPS = 3  /* Whisper token timestamps with a trailing margin */
 } avf_stt_stream_mode_t;
 
 typedef enum avf_denoise_mode_t {

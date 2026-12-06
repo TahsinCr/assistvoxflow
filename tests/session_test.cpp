@@ -73,7 +73,7 @@ int main() {
             if (!speaking) throw std::runtime_error("test capture drain failure");
             auto ** handle = static_cast<avf_session_t **>(data);
             auto * before = *handle;
-            AVF_CHECK(avf_session_close_ref(handle) == AVF_ERR_RUNTIME);
+            AVF_CHECK(avf_session_close(handle) == AVF_ERR_RUNTIME);
             AVF_CHECK(*handle == before);
         };
         AVF_CHECK(avf_session_create(&config, &session) == AVF_OK);
@@ -84,10 +84,11 @@ int main() {
         AVF_CHECK(avf_session_push_capture_pcm(session, &too_large, 1) == AVF_ERR_INVALID_ARG);
         const std::vector<float> pcm(16000, 0.25f);
         AVF_CHECK(avf_session_push_capture_pcm(session, pcm.data(), pcm.size()) == AVF_OK);
-        AVF_CHECK(avf_session_close_ref(&session) == AVF_ERR_RUNTIME);
+        AVF_CHECK(avf_session_close(&session) == AVF_ERR_RUNTIME);
         AVF_CHECK(session == nullptr);
         AVF_CHECK(std::string(avf_last_error()) == "test capture drain failure");
-        AVF_CHECK(avf_session_close(nullptr) == AVF_OK);
+        AVF_CHECK(avf_session_close(&session) == AVF_OK);
+        AVF_CHECK(avf_session_close(nullptr) == AVF_ERR_INVALID_ARG);
     }
 
     if (caps.vad_enabled) {

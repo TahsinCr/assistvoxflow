@@ -504,7 +504,7 @@ app.get('/api/info', async (_req: Request, res: Response) => {
       ...await modelInventory(),
       options: {
         backends: ['auto', 'vulkan', 'gpu', 'cpu'],
-        stt_stream_modes: ['none', 'auto', 'local_agreement', 'align_att'],
+        stt_stream_modes: ['none', 'auto', 'local_agreement', 'token_timestamps'],
         denoise_modes: ['off', 'vad_only', 'stt_only', 'full'],
         barge_in_strategies: ['immediate', 'sustained', 'high_threshold', 'stt_confirmed'],
         tts_voices: ['', 'F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'],
@@ -1202,6 +1202,7 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
 
   // /ws/duplex
   let connectionPcmInFlight = 0;
+  let lastSynthesisId = 0;
   ws.on('message', async (data, isBinary) => {
     if (isBinary) {
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
@@ -1242,9 +1243,19 @@ wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, pathname: strin
         });
         sendJson(ws, { type: 'ready' });
       } else if (msg.cmd === 'speak') {
-        const result = await callWorker('duplex_speak', { ...msg, wsId });
-        const status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'rejected';
-        sendJson(ws, { type: 'tts_done', status, synthesis_id: msg.synthesis_id });
+        const synthesisId = msg.synthesis_id;
+        if (!Number.isSafeInteger(synthesisId) || synthesisId <= lastSynthesisId) {
+          sendJson(ws, { type: 'error', detail: 'Invalid duplex synthesis ID' });
+          return;
+        }
+        lastSynthesisId = synthesisId;
+        try {
+          const result = await callWorker('duplex_speak', { ...msg, wsId });
+          const status = result.cancelled ? 'cancelled' : result.ok ? 'completed' : 'rejected';
+          sendJson(ws, { type: 'tts_done', status, synthesis_id: synthesisId });
+        } catch (error) {
+          sendJson(ws, { type: 'tts_done', status: 'failed', synthesis_id: synthesisId, detail: String(error) });
+        }
       } else if (msg.cmd === 'interrupt') {
         await callWorker('duplex_interrupt', { wsId });
         sendJson(ws, { type: 'interrupted' });

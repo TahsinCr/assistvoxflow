@@ -1,11 +1,13 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 
 #include <whisper.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <string>
 
 struct avf_vad {
@@ -16,11 +18,11 @@ struct avf_vad {
 
 extern "C" {
 
-avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_vad) {
+avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_vad) try {
+    if (out_vad) *out_vad = nullptr;
     if (!config || !out_vad || config->struct_size < sizeof(avf_vad_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_vad_config_t or out_vad");
     }
-    *out_vad = nullptr;
     if (!config->model_path || !config->model_path[0]) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "model_path must not be empty");
     }
@@ -36,22 +38,24 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
     vparams.n_threads = config->threads > 0 ? config->threads : 1;
     vparams.use_gpu = false; // Lightweight Silero VAD defaults to CPU
 
-    struct whisper_vad_context * vctx =
-        whisper_vad_init_from_file_with_params(config->model_path, vparams);
+    std::unique_ptr<whisper_vad_context, decltype(&whisper_vad_free)> vctx(
+        whisper_vad_init_from_file_with_params(config->model_path, vparams), whisper_vad_free);
     if (!vctx) {
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED,
                                          std::string("Failed to load Silero VAD model: ") + config->model_path);
     }
     // Zero-initialize LSTM hidden/cell state buffer before streaming no-reset detection
-    whisper_vad_reset_state(vctx);
+    whisper_vad_reset_state(vctx.get());
 
     auto * handle = new avf_vad();
-    handle->vctx = vctx;
+    handle->vctx = vctx.release();
     handle->threshold = config->threshold;
 
     assistvoxflow::core::clear_last_error();
     *out_vad = handle;
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_vad_free(avf_vad_t * vad) {
@@ -60,11 +64,13 @@ void avf_vad_free(avf_vad_t * vad) {
     delete vad;
 }
 
-void avf_vad_reset(avf_vad_t * vad) {
+void avf_vad_reset(avf_vad_t * vad) try {
     if (vad && vad->vctx) {
         whisper_vad_reset_state(vad->vctx);
         vad->last_prob = 0.0f;
     }
+} catch (...) {
+    (void)assistvoxflow::core::exception_status();
 }
 
 void avf_vad_set_threshold(avf_vad_t * vad, float threshold) {
@@ -80,7 +86,7 @@ float avf_vad_last_prob(const avf_vad_t * vad) {
 avf_status_t avf_vad_detect(avf_vad_t * vad,
                             const float * samples_16k_f32,
                             size_t n_samples,
-                            bool * out_is_speech) {
+                            bool * out_is_speech) try {
     if (!vad || !vad->vctx || !out_is_speech) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid vad or out_is_speech");
     }
@@ -93,6 +99,9 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
     }
     if (n_samples == 0) {
         return AVF_OK;
+    }
+    if (!assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "VAD PCM must be finite and within [-16, 16]");
     }
 
     if (!whisper_vad_detect_speech_no_reset(vad->vctx, samples_16k_f32, static_cast<int>(n_samples))) {
@@ -111,6 +120,8 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
     *out_is_speech = (max_prob >= vad->threshold);
     assistvoxflow::core::clear_last_error();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 } // extern "C"

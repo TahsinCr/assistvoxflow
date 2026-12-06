@@ -278,14 +278,14 @@ export class TTS {
   [Symbol.dispose](): void;
 }
 
-export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'align_att';
+export type SttStreamMode = 'none' | 'auto' | 'local_agreement' | 'token_timestamps';
 export type StreamingSttMode = Exclude<SttStreamMode, 'none'>;
 
 export interface SttStreamOptions {
   mode?: StreamingSttMode;
   stepMs?: number;
   maxWindowMs?: number;
-  alignAttTailFrames?: number;
+  timestampTailFrames?: number;
   adaptiveFinalRefinement?: boolean;
 }
 
@@ -322,7 +322,7 @@ export interface VoiceSessionOptions {
   stepMs?: number;
   adaptiveFinalRefinement?: boolean;
   maxWindowMs?: number;
-  alignAttTailFrames?: number;
+  timestampTailFrames?: number;
   denoiseMode?: DenoiseMode;
   highPassFilter?: boolean | null;
   aec3?: boolean;
@@ -366,7 +366,7 @@ export interface AudioStreamTelemetry {
   renderFramesDropped: number;
   playbackFramesWritten: number;
   playbackFramesRendered: number;
-  playbackFramesDiscarded?: number;
+  playbackFramesDiscarded: number;
   playbackUnderrunFrames: number;
   captureInputRate: number;
   captureOutputRate: number;
@@ -387,7 +387,6 @@ export class VoiceSession {
   listen(): AsyncIterableIterator<SttResult>;
   [Symbol.asyncIterator](): AsyncIterableIterator<SttResult>;
   readonly closed: boolean;
-  close(): void;
-  closeAsync(): Promise<void>;
-  [Symbol.dispose](): void;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }

@@ -175,7 +175,7 @@ async function main() {
   assert.ok(asyncStop, 'session stop must use native async work');
   session.start();
   const stopping = session.stop();
-  const closing = session.closeAsync();
+  const closing = session.close();
   assert.throws(() => session.start(), /closing or closed/);
   assert.throws(() => session.pushCapturePcm(new Float32Array(160)), /closing or closed/);
   assert.throws(() => session.speak('test'), /closing or closed/);
@@ -195,7 +195,7 @@ async function main() {
     });
     drained.start();
     drained.pushCapturePcm(new Float32Array(3200));
-    await drained.closeAsync();
+    await drained.close();
     assert.equal(accepted.length, 1);
     const results = drained.listen();
     assert.deepEqual(await results.next(), { value: accepted[0], done: false });
@@ -216,7 +216,7 @@ async function main() {
       await assert.rejects(saturated.stop(), { code: 'AVF_SESSION_OVERLOAD' });
       assert.ok(delivered >= 16);
     } finally {
-      saturated.close();
+      await saturated.close();
     }
   }
   console.log('Node.js N-API + ModelRegistry tests PASSED.');

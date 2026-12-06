@@ -7,10 +7,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - Report playback frames explicitly discarded by a clear without changing the existing C telemetry structure.
-- Add `VoiceSession.closeAsync()` for awaitable Node.js session cleanup.
-- Add `avf_session_close()` to report stop failures during terminal C session cleanup.
 
 ### Changed
+
+- Require ABI 1.3.0 with matched native libraries and SDKs. Use `avf_session_close(&session)` for terminal C cleanup and `await session.close()` in Node.js.
+- Name Whisper's streaming commit mode `token_timestamps` across the native API, SDKs and Workbench.
+- Validate speech sample magnitudes at standalone VAD, denoising, resampling and audio-processing boundaries.
 
 - Run Workbench browser synthesis on a dedicated worker so capture can continue during inference.
 - Pin catalog artifacts and verify SHA-256 on each cache resolution. Record source hashes, converter source identity and source precision in converted Balbal GGUF files.
@@ -20,6 +22,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Skip unused stereo sinc interpolation at exact phases and retain only the latest callback result during Python streaming STT calls.
 
 ### Fixed
+
+- Retain session handles until workers stop and report cleanup errors through the SDKs.
+- Contain native VAD, audio and TTS exceptions at the public C boundary. Reset streaming STT after inference failures.
+- Match browser duplex PCM and completion messages to their synthesis request.
 
 - Preserve stream state when an STT transcript callback attempts a reentrant operation.
 - Keep the session STT queue's sample count and replay state consistent when queuing a final utterance fails.

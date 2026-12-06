@@ -123,7 +123,7 @@ AVF_API avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
                                              avf_vad_t * optional_vad,
                                              avf_stt_result_t * out_result);
 
-/* Streaming STT (Adaptive LocalAgreement-2 & AlignAtt over Whisper). */
+/* Streaming STT (LocalAgreement-2 and Whisper token timestamps). */
 /* Agreed text is a revisable snapshot until is_final is true. */
 typedef void (*avf_stt_stream_callback_t)(const char * agreed_text,
                                           const char * partial_text,
@@ -135,15 +135,16 @@ typedef struct avf_stt_stream_config_t {
     avf_stt_stream_mode_t mode;       /* default AVF_STT_STREAM_AUTO */
     int32_t step_ms;                  /* inference interval in ms (0 => auto: 400 GPU / 600 CPU) */
     int32_t max_window_ms;            /* max PCM per decoded window in ms (default 15000) */
-    int32_t align_att_tail_frames;    /* AlignAtt tail margin in 10ms frames (default 20 = 200ms) */
+    int32_t timestamp_tail_frames;    /* Token timestamp tail margin in 10ms frames (default 20 = 200ms) */
     bool adaptive_final_refinement;  /* Balbal only. Opt in to skip the last pass on stable, high-margin text. */
     avf_stt_stream_callback_t on_transcript;
     void * user_data;
 } avf_stt_stream_config_t;
 
 AVF_API avf_stt_stream_config_t avf_stt_stream_config_default(void);
-/* Keep the model alive for the lifetime of the stream. Serialize stream calls
- * and call push, flush, reset and free from outside its transcript callback. */
+/* Keep the model alive and serialize stream calls outside the transcript callback.
+ * Invalid input leaves the stream intact. If processing fails after accepting input,
+ * push and flush discard the buffered utterance. Replay its PCM to retry. */
 AVF_API avf_status_t avf_stt_stream_create(avf_stt_t * stt,
                                            const avf_stt_stream_config_t * config,
                                            avf_stt_stream_t ** out_stream);
@@ -522,13 +523,10 @@ AVF_API avf_session_config_t avf_session_config_default(void);
  * Session TTS playback requires mono output. Standalone audio APIs support multiple channels. */
 AVF_API avf_status_t avf_session_create(const avf_session_config_t * config,
                                         avf_session_t ** out_session);
-AVF_API void avf_session_free(avf_session_t * session);
-/* Terminal cleanup that reports the stop status. The handle is consumed on stop failure as well.
- * A call from a session callback is rejected without consuming the handle. Serialize with all
- * other calls on this handle. Use stop instead when the session must remain available for retry. */
-AVF_API avf_status_t avf_session_close(avf_session_t * session);
-/* Like close. Sets *session to NULL when ownership is consumed, including on stop failure. */
-AVF_API avf_status_t avf_session_close_ref(avf_session_t ** session);
+/* Terminal cleanup. Serialize with other calls and call outside session callbacks.
+ * On return, NULL means ownership was consumed, even if draining reported an error.
+ * A retained handle still requires cleanup and may be passed to close again. */
+AVF_API avf_status_t avf_session_close(avf_session_t ** session);
 
 AVF_API avf_status_t avf_session_start(avf_session_t * session);
 /* Finalizes active speech and waits for queued work. Call from outside session callbacks. */

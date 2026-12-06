@@ -1,7 +1,9 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "core/error.hpp"
+#include "core/pcm_validation.hpp"
 
 #include <cstring>
+#include <memory>
 #include <vector>
 
 extern "C" avf_audio_proc_config_t avf_audio_proc_config_default(void) {
@@ -52,7 +54,8 @@ static bool avf_is_supported_webrtc_rate(int32_t sr) {
 extern "C" {
 
 avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
-                                   avf_audio_proc_t ** out_proc) {
+                                   avf_audio_proc_t ** out_proc) try {
+    if (out_proc) *out_proc = nullptr;
     if (!config || !out_proc || config->struct_size < sizeof(avf_audio_proc_config_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_audio_proc_config_t");
     }
@@ -97,7 +100,7 @@ avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to create webrtc::AudioProcessing");
     }
 
-    auto * proc = new avf_audio_proc();
+    auto proc = std::make_unique<avf_audio_proc>();
     proc->apm = apm;
     proc->sample_rate = config->sample_rate;
     proc->channels = config->channels;
@@ -111,7 +114,6 @@ avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
         proc->stream_cfg,
     };
     if (proc->apm->Initialize(pcfg) != webrtc::AudioProcessing::kNoError) {
-        delete proc;
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize webrtc::AudioProcessing");
     }
     if (config->stream_delay_ms != 0) {
@@ -128,33 +130,42 @@ avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
         proc->out_ptrs[ch] = proc->deinterleaved_out.data() + static_cast<size_t>(ch) * proc->frame_samples_per_ch;
     }
 
-    *out_proc = proc;
+    *out_proc = proc.release();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_audio_proc_free(avf_audio_proc_t * proc) {
     delete proc;
 }
 
-void avf_audio_proc_reset(avf_audio_proc_t * proc) {
+void avf_audio_proc_reset(avf_audio_proc_t * proc) try {
     if (!proc || !proc->apm) return;
     proc->apm->Initialize();
+} catch (...) {
+    (void)assistvoxflow::core::exception_status();
 }
 
-avf_status_t avf_audio_proc_set_stream_delay_ms(avf_audio_proc_t * proc, int32_t delay_ms) {
+avf_status_t avf_audio_proc_set_stream_delay_ms(avf_audio_proc_t * proc, int32_t delay_ms) try {
     if (!proc || !proc->apm) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_audio_proc_t");
     }
     assistvoxflow::core::clear_last_error();
     proc->apm->set_stream_delay_ms(delay_ms);
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_audio_proc_analyze_render(avf_audio_proc_t * proc,
                                            const float * render_10ms_f32,
-                                           size_t n_frames) {
+                                           size_t n_frames) try {
     if (!proc || !proc->apm || !render_10ms_f32 || n_frames != proc->frame_samples_per_ch) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid render frame (must be 10 ms)");
+    }
+    if (!assistvoxflow::core::valid_speech_pcm(render_10ms_f32, n_frames * static_cast<size_t>(proc->channels))) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Render PCM must be finite and within [-16, 16]");
     }
     assistvoxflow::core::clear_last_error();
 
@@ -180,15 +191,20 @@ avf_status_t avf_audio_proc_analyze_render(avf_audio_proc_t * proc,
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "WebRTC ProcessReverseStream failed");
     }
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_audio_proc_process_capture(avf_audio_proc_t * proc,
                                             const float * in_10ms_f32,
                                             size_t n_frames,
-                                            float * out_10ms_f32) {
+                                            float * out_10ms_f32) try {
     if (!proc || !proc->apm || !in_10ms_f32 || !out_10ms_f32 ||
         n_frames != proc->frame_samples_per_ch) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid capture frame (must be 10 ms)");
+    }
+    if (!assistvoxflow::core::valid_speech_pcm(in_10ms_f32, n_frames * static_cast<size_t>(proc->channels))) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Capture PCM must be finite and within [-16, 16]");
     }
     assistvoxflow::core::clear_last_error();
 
@@ -220,6 +236,8 @@ avf_status_t avf_audio_proc_process_capture(avf_audio_proc_t * proc,
         }
     }
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 } // extern "C"

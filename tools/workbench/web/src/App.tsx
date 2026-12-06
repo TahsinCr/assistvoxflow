@@ -91,7 +91,7 @@ export default function App() {
   const [sttAutoStream, setSttAutoStream] = useState(true);
   const [stepMs, setStepMs] = useState(0);
   const [maxWindowMs, setMaxWindowMs] = useState(15000);
-  const [alignAttTail, setAlignAttTail] = useState(0);
+  const [timestampTail, setTimestampTail] = useState(0);
   // Balbal GGML params
   const [balbalItn, setBalbalItn] = useState(true);
   const [balbalTemp, setBalbalTemp] = useState(1.0);
@@ -291,7 +291,7 @@ export default function App() {
           if (typeof cfg.sttAutoStream === 'boolean') setSttAutoStream(cfg.sttAutoStream);
           if (typeof cfg.stepMs === 'number') setStepMs(cfg.stepMs);
           if (typeof cfg.maxWindowMs === 'number') setMaxWindowMs(cfg.maxWindowMs);
-          if (typeof cfg.alignAttTail === 'number') setAlignAttTail(cfg.alignAttTail);
+          if (typeof cfg.timestampTail === 'number') setTimestampTail(cfg.timestampTail);
           if (typeof cfg.balbalItn === 'boolean') setBalbalItn(cfg.balbalItn);
           if (typeof cfg.balbalTemp === 'number') setBalbalTemp(cfg.balbalTemp);
           if (typeof cfg.balbalBlankBias === 'number') setBalbalBlankBias(cfg.balbalBlankBias);
@@ -356,7 +356,7 @@ export default function App() {
       tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
       backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
       sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
-      sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, alignAttTail,
+      sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, timestampTail,
       balbalItn, balbalTemp, balbalBlankBias, balbalAdaptiveFinal, sttMode,
       ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
       ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
@@ -378,7 +378,7 @@ export default function App() {
     tab, logCollapsed, inspectorOpen, inspectorWidth, logHeight,
     backend, deviceIndex, threads, language, selectedMicId, nativeCapIdx, nativePlayIdx,
     sttModel, beamSize, temperature, initialPrompt, flashAttn, translate, noTimestamps, suppressBlank,
-    sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, alignAttTail,
+    sttUseVad, sttDenoise, sttStreamMode, sttAutoStream, stepMs, maxWindowMs, timestampTail,
     balbalItn, balbalTemp, balbalBlankBias, balbalAdaptiveFinal, sttMode,
     ttsModel, ttsText, ttsLang, ttsVoice, ttsSteps, ttsSpeed, ttsSeed,
     ttsChunkTokens, ttsFirstChunkTokens, ttsMinChunkTokens, ttsTolerancePct,
@@ -444,13 +444,13 @@ export default function App() {
           stt_stream_mode: 'auto',
           step_ms: 0,
           max_window_ms: 15000,
-          align_att_tail_frames: 0,
+          timestamp_tail_frames: 0,
         }
       : {
-          stt_stream_mode: isBalbalStt && sttStreamMode === 'align_att' ? 'local_agreement' : sttStreamMode,
+          stt_stream_mode: isBalbalStt && sttStreamMode === 'token_timestamps' ? 'local_agreement' : sttStreamMode,
           step_ms: stepMs,
           max_window_ms: maxWindowMs,
-          align_att_tail_frames: alignAttTail,
+          timestamp_tail_frames: timestampTail,
         };
 
   const effectiveTtsChunkPayload = () =>
@@ -1022,12 +1022,40 @@ export default function App() {
   };
 
   // --- Duplex & Barge-in ---
+  const duplexSynthesis = useRef<{ nextId: number; activeId: number | null; muted: boolean }>({
+    nextId: 0,
+    activeId: null,
+    muted: false,
+  });
+
+  const speakDuplex = () => {
+    const ws = wsRef.current;
+    const state = duplexSynthesis.current;
+    if (ws?.readyState !== WebSocket.OPEN || state.activeId !== null || !duplexSpeakText.trim()) return;
+    state.activeId = ++state.nextId;
+    state.muted = false;
+    ws.send(JSON.stringify({ cmd: 'speak', text: duplexSpeakText, synthesis_id: state.activeId }));
+  };
+
+  const interruptDuplex = () => {
+    const ws = wsRef.current;
+    if (ws?.readyState !== WebSocket.OPEN) return;
+    const state = duplexSynthesis.current;
+    state.muted = true;
+    livePlayerRef.current?.stop();
+    setTtsActive(false);
+    ws.send(JSON.stringify({ cmd: 'interrupt' }));
+  };
+
   const startDuplex = async () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const player = new LivePcmPlayer(false);
     player.warmUp(44100);
     livePlayerRef.current = player;
-    let lastDuplexSr = 44100;
+    const state = duplexSynthesis.current;
+    state.activeId = null;
+    state.muted = false;
+    let pendingAudio: { id: number; rate: number } | null = null;
     const ws = new WebSocket(`${proto}://${location.host}/ws/duplex`);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
@@ -1035,6 +1063,7 @@ export default function App() {
     setSttLiveFinal([]);
 
     ws.onopen = async () => {
+      if (wsRef.current !== ws) return;
       ws.send(JSON.stringify({
         cmd: 'start',
         config: {
@@ -1105,17 +1134,24 @@ export default function App() {
     };
 
     ws.onmessage = (ev) => {
+      if (wsRef.current !== ws) return;
       if (typeof ev.data !== 'string') {
-        const samples = pcm16ToFloat32(ev.data as ArrayBuffer);
-        player.enqueue(samples, lastDuplexSr);
+        const audio = pendingAudio;
+        pendingAudio = null;
+        if (audio && audio.id === state.activeId && !state.muted) {
+          player.enqueue(pcm16ToFloat32(ev.data as ArrayBuffer), audio.rate);
+        }
         return;
       }
+      pendingAudio = null;
       const msg = JSON.parse(ev.data);
       if (msg.type === 'status' && msg.state === 'running') {
         addLog(`Duplex started (${msg.duplex_mode}/${audioSource}, init=${msg.init_ms} ms, barge=${bargeStrategy})`, 'ok');
       } else if (msg.type === 'tts_chunk') {
-        lastDuplexSr = msg.sample_rate || 44100;
-        setTtsActive(true);
+        if (msg.synthesis_id === state.activeId && !state.muted) {
+          pendingAudio = { id: msg.synthesis_id, rate: msg.sample_rate };
+          setTtsActive(true);
+        }
       } else if (msg.type === 'speech_state') {
         setIsSpeaking(!!msg.speaking);
         addLog(`VAD speaking=${msg.speaking} tts_active=${msg.tts_active}`);
@@ -1130,22 +1166,28 @@ export default function App() {
           addLog(`UTTERANCE (${msg.language}): "${msg.text}"`, 'ok');
         }
       } else if (msg.type === 'tts_start') {
+        if (msg.synthesis_id !== state.activeId || state.muted) return;
         setTtsActive(true);
         addLog(`TTS_START: "${msg.text}"`);
-      } else if (msg.type === 'tts_end' || msg.type === 'tts_done') {
+      } else if (msg.type === 'tts_done') {
+        if (msg.synthesis_id !== state.activeId) return;
+        state.activeId = null;
         setTtsActive(false);
         if (msg.status === 'cancelled') {
           player.stop();
           addLog('Synthesis cancelled', 'warn');
         } else if (msg.status === 'rejected') {
           addLog('Synthesis rejected', 'warn');
+        } else if (msg.status === 'failed') {
+          addLog(`Synthesis failed: ${msg.detail}`, 'err');
         } else {
           addLog(`TTS_END (${msg.wall_ms ?? 0} ms)`, 'ok');
         }
-      } else if (msg.type === 'barge_in' || msg.type === 'interrupted') {
+      } else if (msg.type === 'barge_in') {
+        state.muted = true;
         player.stop();
         setTtsActive(false);
-        addLog(msg.type === 'barge_in' ? `BARGE_IN (${msg.source})` : 'Playback interrupted', 'warn');
+        addLog(`BARGE_IN (${msg.source})`, 'warn');
       } else if (msg.type === 'stopped' && msg.audio_telemetry) {
         const t = msg.audio_telemetry;
         addLog(`Capture drops ${t.captureInputFramesDropped} device frames, ${t.captureRingFramesDropped} ring frames. Playback underrun ${t.playbackUnderrunFrames} frames.`);
@@ -1155,12 +1197,24 @@ export default function App() {
         addLog(`ERROR: ${msg.detail || msg.message || 'unknown'}`, 'err');
       }
     };
+    ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      state.activeId = null;
+      micRef.current?.stop();
+      player.stop();
+      setDuplexRunning(false);
+      setIsSpeaking(false);
+      setTtsActive(false);
+    };
   };
 
   const stopDuplex = async () => {
-    await micRef.current?.finish();
-    setMicRms(0);
     const ws = wsRef.current;
+    await micRef.current?.finish();
+    if (wsRef.current !== ws) return;
+    livePlayerRef.current?.stop();
+    setMicRms(0);
     wsRef.current = null;
     finishDuplexSocket(ws);
     setDuplexRunning(false);
@@ -1429,12 +1483,12 @@ export default function App() {
                         <div className="field">
                           <label>Stream Mode</label>
                           <select
-                            value={isBalbalStt && sttStreamMode === 'align_att' ? 'local_agreement' : sttStreamMode}
+                            value={isBalbalStt && sttStreamMode === 'token_timestamps' ? 'local_agreement' : sttStreamMode}
                             disabled={sttAutoStream}
                             onChange={(e) => setSttStreamMode(e.target.value)}
                           >
-                            {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'align_att'])
-                              .filter((m) => !(isBalbalStt && m === 'align_att'))
+                            {(info?.options.stt_stream_modes || ['none', 'auto', 'local_agreement', 'token_timestamps'])
+                              .filter((m) => !(isBalbalStt && m === 'token_timestamps'))
                               .map((m) => (
                                 <option key={m} value={m}>
                                   {m === 'auto' && info?.resolved_defaults?.stt_stream_mode
@@ -1464,8 +1518,8 @@ export default function App() {
                         </div>
                         {!isBalbalStt && (
                           <div className="field">
-                            <label>AlignAtt Tail (0=auto)</label>
-                            <input type="number" min={0} max={100} value={alignAttTail} disabled={sttAutoStream} onChange={(e) => setAlignAttTail(Number(e.target.value))} />
+                            <label>Token timestamp tail (10 ms frames, 0=auto)</label>
+                            <input type="number" min={0} max={100} value={timestampTail} disabled={sttAutoStream} onChange={(e) => setTimestampTail(Number(e.target.value))} />
                           </div>
                         )}
                       </div>
@@ -2231,10 +2285,10 @@ export default function App() {
 
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input type="text" value={duplexSpeakText} onChange={(e) => setDuplexSpeakText(e.target.value)} />
-                    <button className="btn ok" disabled={!duplexRunning} onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'speak', text: duplexSpeakText }))}>
+                    <button className="btn ok" disabled={!duplexRunning} onClick={speakDuplex}>
                       <Volume2 size={13} /> Speak
                     </button>
-                    <button className="btn danger" disabled={!duplexRunning} onClick={() => wsRef.current?.send(JSON.stringify({ cmd: 'interrupt' }))}>
+                    <button className="btn danger" disabled={!duplexRunning} onClick={interruptDuplex}>
                       Interrupt
                     </button>
                   </div>

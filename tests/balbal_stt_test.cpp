@@ -268,7 +268,7 @@ int main() {
             CHECK(state.callback_push != AVF_OK);
             CHECK(state.captured_samples == wav.n_samples);
         }
-        avf_session_free(state.session);
+        (void)avf_session_close(&state.session);
 
 #ifdef AVF_SESSION_TEST_DENOISER
         if (std::filesystem::exists(AVF_SESSION_TEST_DENOISER)) {
@@ -297,7 +297,7 @@ int main() {
                 CHECK(state.finals == 1 && state.captured_samples == wav.n_samples);
                 const float * expected = mode == AVF_DENOISE_VAD_ONLY ? wav.samples : offline.samples;
                 for (size_t i = 0; i < wav.n_samples; ++i) CHECK(std::abs(state.pcm[i] - expected[i]) <= 1e-6f);
-                avf_session_free(state.session);
+                (void)avf_session_close(&state.session);
             }
             avf_audio_buffer_free(&offline);
         }

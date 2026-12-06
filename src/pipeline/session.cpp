@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -472,6 +473,9 @@ struct avf_session {
     }
 
     void queue_denoised_pcm(const float * pcm, size_t count, bool finish = false) {
+        if (!assistvoxflow::core::valid_speech_pcm(pcm, count)) {
+            throw std::runtime_error("Denoiser output exceeded the session PCM range");
+        }
         if (post_agc_proc) {
             post_agc_in_fifo.push(pcm, count);
             pump_post_agc(finish);
@@ -569,14 +573,14 @@ struct avf_session {
                 report_error(status);
                 return;
             }
-            if (cfg.denoise_mode == AVF_DENOISE_STT_ONLY) vad_fifo.push(cur, valid_samples);
-            if (cfg.denoise_mode == AVF_DENOISE_VAD_ONLY) stt_fifo.push(cur, valid_samples);
             // The public streaming denoiser emits an initial preroll hop.
             // Session queues use input sample zero as their shared origin.
             const size_t preroll = !denoiser_primed && written != 0
                 ? assistvoxflow::audio::denoiser_hop_samples : 0;
             denoiser_primed |= written != 0;
             queue_denoised_pcm(denoise_scratch.data() + preroll, written - preroll);
+            if (cfg.denoise_mode == AVF_DENOISE_STT_ONLY) vad_fifo.push(cur, valid_samples);
+            if (cfg.denoise_mode == AVF_DENOISE_VAD_ONLY) stt_fifo.push(cur, valid_samples);
         } else {
             vad_fifo.push(cur, valid_samples);
             stt_fifo.push(cur, valid_samples);
@@ -942,7 +946,8 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
     }
     assistvoxflow::core::clear_last_error();
 
-    std::unique_ptr<avf_session_t, decltype(&avf_session_free)> s(new avf_session_t(), avf_session_free);
+    const auto cleanup = [](avf_session_t * session) { (void)avf_session_close(&session); };
+    std::unique_ptr<avf_session_t, decltype(cleanup)> s(new avf_session_t(), cleanup);
     s->cfg = *config;
     s->base_vad_threshold = (config->vad.threshold > 0.0f) ? config->vad.threshold : 0.5f;
 
@@ -1039,23 +1044,24 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
     return assistvoxflow::core::exception_status();
 }
 
-void avf_session_free(avf_session_t * session) {
-    (void)avf_session_close(session);
-}
-
-avf_status_t avf_session_close(avf_session_t * session) {
-    return avf_session_close_ref(&session);
-}
-
-avf_status_t avf_session_close_ref(avf_session_t ** handle) {
+avf_status_t avf_session_close(avf_session_t ** handle) {
     if (!handle) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session pointer");
     auto * session = *handle;
     if (!session) return AVF_OK;
     if (SessionCall::contains(session)) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot close a session from its callback");
     }
-    *handle = nullptr;
     const auto status = avf_session_stop(session);
+    const auto state = session->state.load(std::memory_order_acquire);
+    if (session->worker.joinable() || session->stt_worker.joinable() ||
+        state == avf_session::SessionState::Running || state == avf_session::SessionState::Stopping ||
+        state == avf_session::SessionState::Starting) {
+        return status != AVF_OK ? status :
+            assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Session did not finish stopping");
+    }
+    char stop_error[2048];
+    if (status != AVF_OK) std::snprintf(stop_error, sizeof(stop_error), "%s", avf_last_error());
+    *handle = nullptr;
     // Quiesce the device callbacks before releasing the session's audio state.
     if (session->audio_stream) avf_audio_stream_free(session->audio_stream);
     if (session->aec_ref_resampler) avf_resampler_free(session->aec_ref_resampler);
@@ -1068,10 +1074,10 @@ avf_status_t avf_session_close_ref(avf_session_t ** handle) {
     if (session->stt_stream) avf_stt_stream_free(session->stt_stream);
     if (session->stt) avf_stt_free(session->stt);
     delete session;
-    return status;
+    return status == AVF_OK ? AVF_OK : assistvoxflow::core::fail(status, stop_error);
 }
 
-avf_status_t avf_session_start(avf_session_t * session) {
+avf_status_t avf_session_start(avf_session_t * session) try {
     if (!session) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session");
     if (SessionCall::contains(session)) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot start a session from its callback");
     std::lock_guard<std::mutex> lifecycle_lock(session->lifecycle_mutex);
@@ -1080,8 +1086,8 @@ avf_status_t avf_session_start(avf_session_t * session) {
     if (cur_state == avf_session::SessionState::Faulted) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Stop the faulted session before starting it again");
     }
-    if (cur_state == avf_session::SessionState::Stopping) {
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot start a session while stopping");
+    if (cur_state == avf_session::SessionState::Stopping || cur_state == avf_session::SessionState::Starting) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Stop the session before trying to start it again");
     }
 
     auto rollback = [&] {
@@ -1141,14 +1147,14 @@ avf_status_t avf_session_start(avf_session_t * session) {
                 });
             });
         }
-    } catch (const std::exception & error) {
+    } catch (...) {
         const auto stop_status = audio_started ? avf_audio_stream_stop(session->audio_stream) : AVF_OK;
         rollback();
         if (stop_status != AVF_OK) {
             session->state.store(avf_session::SessionState::Faulted, std::memory_order_release);
             return stop_status;
         }
-        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
+        return assistvoxflow::core::exception_status();
     }
     {
         const std::lock_guard<std::mutex> lock(session->stt_mu);
@@ -1156,6 +1162,8 @@ avf_status_t avf_session_start(avf_session_t * session) {
     }
     session->stt_cv.notify_all();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_session_stop(avf_session_t * session) try {
@@ -1163,11 +1171,18 @@ avf_status_t avf_session_stop(avf_session_t * session) try {
     if (SessionCall::contains(session)) return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot stop a session from its callback");
     std::lock_guard<std::mutex> lifecycle_lock(session->lifecycle_mutex);
     const auto state = session->state.load(std::memory_order_acquire);
-    if (state != avf_session::SessionState::Running && state != avf_session::SessionState::Faulted) return AVF_OK;
-    session->state.store(avf_session::SessionState::Stopping, std::memory_order_release);
+    if (state == avf_session::SessionState::Stopped || state == avf_session::SessionState::Created) return AVF_OK;
+    {
+        std::lock_guard<std::mutex> lock(session->stt_mu);
+        session->state.store(avf_session::SessionState::Stopping, std::memory_order_release);
+    }
+    session->stt_cv.notify_all();
     if (session->worker.joinable()) session->worker.join();
     if (session->tts) {
-        avf_session_interrupt(session);
+        {
+            std::lock_guard<std::mutex> playback_lock(session->playback_control_mutex);
+            session->interrupt_playback_locked();
+        }
         std::lock_guard<std::mutex> tts_lock(session->tts_mutex);
     }
     const auto status = session->audio_stream ? avf_audio_stream_stop(session->audio_stream) : AVF_OK;
@@ -1193,8 +1208,10 @@ avf_status_t avf_session_stop(avf_session_t * session) try {
         }
     } catch (...) {
         capture_error = std::current_exception();
-        const std::lock_guard<std::mutex> lock(session->proc_mutex);
-        try { session->reset_capture(); } catch (...) { /* Keep the original drain error. */ }
+        try {
+            const std::lock_guard<std::mutex> lock(session->proc_mutex);
+            session->reset_capture();
+        } catch (...) { /* Keep the original drain error. */ }
     }
     {
         std::lock_guard<std::mutex> lk(session->stt_mu);
@@ -1225,7 +1242,7 @@ bool avf_session_is_running(const avf_session_t * session) {
     return session && session->state.load(std::memory_order_acquire) == avf_session::SessionState::Running;
 }
 
-avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) {
+avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) try {
     if (!session || !text) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session or text");
     if (!session->tts) return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "TTS not configured in session");
     if (SessionCall::contains(session, false)) {
@@ -1257,17 +1274,21 @@ avf_status_t avf_session_speak_text(avf_session_t * session, const char * text) 
     avf_audio_stream_set_playback_expected(session->audio_stream, false);
     if (playback.status != AVF_OK) return assistvoxflow::core::fail(playback.status, playback.detail.c_str());
     return st;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
-void avf_session_interrupt(avf_session_t * session) {
+void avf_session_interrupt(avf_session_t * session) try {
     if (!session) return;
     const std::lock_guard<std::mutex> playback_lock(session->playback_control_mutex);
     session->interrupt_playback_locked();
+} catch (...) {
+    (void)assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
                                           const float * samples_16k_f32,
-                                          size_t n_samples) {
+                                          size_t n_samples) try {
     if (!session || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session or PCM");
     }
@@ -1293,6 +1314,8 @@ avf_status_t avf_session_push_capture_pcm(avf_session_t * session,
     } catch (...) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown exception processing capture PCM");
     }
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 bool avf_session_get_audio_telemetry(const avf_session_t * session, avf_audio_stream_telemetry_t * out) {

@@ -32,7 +32,7 @@ from .types import (
     WhisperRuntimeOptions,
 )
 
-__version__ = "1.2.0b0"
+__version__ = "1.3.0b0"
 
 __all__ = [
     "AssistVoxFlowError",

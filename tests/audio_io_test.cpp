@@ -52,6 +52,12 @@ int main() {
 
     avf_resampler_t * resampler = nullptr;
     AVF_CHECK(avf_resampler_create(&rcfg, &resampler) == AVF_OK);
+    const float invalid_pcm = std::numeric_limits<float>::infinity();
+    float invalid_output[32]{};
+    size_t invalid_written = 42;
+    AVF_CHECK(avf_resampler_process(resampler, &invalid_pcm, 1, invalid_output, 32,
+                                    &invalid_written) == AVF_ERR_INVALID_ARG);
+    AVF_CHECK(invalid_written == 0);
     AVF_CHECK(resampler != nullptr);
 
     constexpr size_t kInFrames = 48000; // 1.0 sec @ 48 kHz

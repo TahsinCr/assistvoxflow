@@ -95,7 +95,7 @@ cmake --build --preset release-cpu --parallel
 npm pack
 ```
 
-Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.2.0-beta.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
+Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.3.0-beta.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
 
 ```ts
 import { STT } from 'assistvoxflow/stt';

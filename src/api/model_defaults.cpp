@@ -59,7 +59,7 @@ avf_stt_stream_config_t avf_stt_stream_config_default(void) {
     cfg.mode = AVF_STT_STREAM_AUTO;
     cfg.step_ms = 0; // auto based on hardware
     cfg.max_window_ms = 15000;
-    cfg.align_att_tail_frames = 20;
+    cfg.timestamp_tail_frames = 20;
     cfg.on_transcript = nullptr;
     cfg.user_data = nullptr;
     return cfg;

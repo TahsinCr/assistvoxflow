@@ -90,7 +90,7 @@ async function main() {
   try {
     await sess.stop();
   } finally {
-    sess.close();
+    await sess.close();
   }
   const sessMs = +(performance.now() - t2).toFixed(2);
 

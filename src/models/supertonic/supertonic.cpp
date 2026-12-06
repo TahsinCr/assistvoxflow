@@ -1912,7 +1912,7 @@ struct Engine::Impl {
         if (use_external_voice) {
             validate_external_voice_dims();
         } else {
-            validate_baked_voice_name();
+            validate_baked_voice_name(opts.voice);
         }
     }
 
@@ -1962,12 +1962,12 @@ struct Engine::Impl {
         check_style_size("style_dp", ext_style_dp.size(), (size_t) ggml_nelements(rv.dp));
     }
 
-    void validate_baked_voice_name() const {
-        const std::string voice = opts.voice.empty()
+    void validate_baked_voice_name(const std::string & requested) const {
+        const auto & voice = requested.empty()
             ? model.hparams.default_voice
-            : opts.voice;
+            : requested;
         if (model.voices.find(voice) == model.voices.end()) {
-            throw std::runtime_error("Supertonic Engine: unknown voice: " + voice);
+            throw std::invalid_argument("Supertonic Engine: unknown voice: " + voice);
         }
     }
 
@@ -2577,8 +2577,8 @@ const EngineOptions & Engine::options() const {
     return pimpl_->opts;
 }
 
-void Engine::set_runtime_options(const std::string * voice,
-                                 const std::string * language,
+void Engine::set_runtime_options(const char * voice,
+                                 const char * language,
                                  int steps,
                                  float speed,
                                  int seed,
@@ -2588,21 +2588,11 @@ void Engine::set_runtime_options(const std::string * voice,
                                  int stream_chunk_tolerance_pct,
                                  int stream_max_chunk_tokens,
                                  int stream_adaptive) {
-    if (voice != nullptr) {
-        const std::string prev_voice = pimpl_->opts.voice;
-        pimpl_->opts.voice = *voice;
-        if (!pimpl_->use_external_voice) {
-            try {
-                pimpl_->validate_baked_voice_name();
-            } catch (...) {
-                pimpl_->opts.voice = prev_voice;
-                throw;
-            }
-        }
-    }
-    if (language != nullptr) {
-        pimpl_->opts.language = language->empty() ? "en" : *language;
-    }
+    std::string next_voice = voice ? voice : "";
+    std::string next_language = language && *language ? language : "en";
+    if (voice && !pimpl_->use_external_voice) pimpl_->validate_baked_voice_name(next_voice);
+    if (voice) pimpl_->opts.voice.swap(next_voice);
+    if (language) pimpl_->opts.language.swap(next_language);
     if (steps >= 0) {
         pimpl_->opts.steps = steps;
     }
@@ -2754,21 +2744,9 @@ public:
 
     void set_options(const avf_tts_runtime_options_t & opts) override {
         if (!engine_) return;
-        std::string voice_str;
-        std::string lang_str;
-        const std::string * voice_ptr = nullptr;
-        const std::string * lang_ptr = nullptr;
-        if (opts.voice != nullptr) {
-            voice_str = opts.voice;
-            voice_ptr = &voice_str;
-        }
-        if (opts.language != nullptr) {
-            lang_str = opts.language;
-            lang_ptr = &lang_str;
-        }
         engine_->set_runtime_options(
-            voice_ptr,
-            lang_ptr,
+            opts.voice,
+            opts.language,
             opts.steps,
             opts.speed,
             opts.seed,

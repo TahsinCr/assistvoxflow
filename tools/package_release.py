@@ -36,7 +36,7 @@ def python_version(release: str) -> str:
     return f"{base}{suffix}{sequence or '0'}"
 
 
-def version() -> str:
+def version(*, published: bool = False) -> str:
     release = read_match("include/assistvoxflow/types.h", r'^#define AVF_VERSION_STRING "([^"]+)"$')
     numeric = release.split("-", 1)[0]
     pep440 = python_version(release)
@@ -49,9 +49,14 @@ def version() -> str:
         "CMake": (read_match("CMakeLists.txt", r"^project\(assistvoxflow VERSION ([\d.]+) "), numeric),
         "Python metadata": (read_match("pyproject.toml", r'^version = "([^"]+)"$'), pep440),
         "Python SDK": (read_match("bindings/python/src/__init__.py", r'^__version__(?:: str)? = "([^"]+)"$'), pep440),
-        "Changelog": (read_match("CHANGELOG.md", r"^## \[([0-9][^\]]*)\]"), release),
-        "README release link": (read_match("README.md", r"^\[version-url\]: \S+/releases/tag/v(\S+)$"), release),
     }
+    latest = read_match("CHANGELOG.md", r"^## \[([0-9][^\]]*)\]")
+    if published:
+        versions["Changelog"] = (latest, release)
+    for readme in ("README.md", "README-TR.md"):
+        versions[f"{readme} release link"] = (
+            read_match(readme, r"^\[version-url\]: \S+/releases/tag/v(\S+)$"), latest
+        )
     for directory in ("", "tools/workbench/server/", "tools/workbench/web/"):
         metadata = directory + "package.json"
         versions[metadata] = (json.loads((ROOT / metadata).read_text(encoding="utf-8"))["version"], release)
@@ -130,10 +135,11 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-package")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     parser.add_argument("--check-version", action="store_true")
+    parser.add_argument("--release-tag", action="store_true", help="Require finalized release notes")
     parser.add_argument("--sdk-only", action="store_true")
     args = parser.parse_args()
     if args.check_version:
-        print(version())
+        print(version(published=args.release_tag))
     else:
         package(args.build_dir.resolve(), args.output_dir.resolve(), sdk_only=args.sdk_only)
 

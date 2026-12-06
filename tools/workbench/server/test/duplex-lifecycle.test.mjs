@@ -75,7 +75,7 @@ test('browser duplex cancels on disconnect and reloads for the next client', { t
     }) };
     await once(socket, 'open');
     socket.send(JSON.stringify({ cmd: 'start', config: {
-      audio_io: false, backend: 'cpu', threads: 2,
+      audio_io: false, backend: process.env.AVF_TEST_DUPLEX_BACKEND || 'cpu', threads: 2,
       stt_model: 'balbal-v2-manas-q8_0.gguf', tts_model: 'supertonic-3-q8_0.gguf',
       tts_language: 'tr', tts_steps: 4, stream_first_chunk_tokens: 35,
       vad_threshold: 0.25,
@@ -133,7 +133,16 @@ test('browser duplex cancels on disconnect and reloads for the next client', { t
   const interruptedAt = performance.now();
   concurrent.socket.send(JSON.stringify({ cmd: 'interrupt' }));
   assert.equal((await waitFor(concurrent, 'tts_done')).status, 'cancelled');
-  t.diagnostic(`Interrupt to synthesis settlement: ${Math.round(performance.now() - interruptedAt)} ms`);
+  const settlementMs = performance.now() - interruptedAt;
+  t.diagnostic(`Interrupt to synthesis settlement: ${Math.round(settlementMs)} ms`);
+  const budget = process.env.AVF_TEST_DUPLEX_CANCEL_BUDGET_MS;
+  if (budget !== undefined) {
+    assert.ok(Number.isFinite(Number(budget)) && Number(budget) > 0, 'Invalid cancellation budget');
+    assert.ok(settlementMs <= Number(budget), `Cancellation exceeded the ${budget} ms budget`);
+  }
+  speak(concurrent, 'Kesintiden sonra yeni bir sentez.');
+  assert.ok((await waitFor(concurrent, 'pcm')).length > 0);
+  assert.equal((await waitFor(concurrent, 'tts_done')).status, 'completed');
   concurrent.socket.send(JSON.stringify({ cmd: 'stop' }));
   await waitFor(concurrent, 'stopped');
 });

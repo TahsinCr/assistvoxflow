@@ -95,7 +95,7 @@ cmake --build --preset release-cpu --parallel
 npm pack
 ```
 
-From your application directory, install the tarball with `npm install /path/to/assistvoxflow-1.2.0-beta.tgz`. Set `ASSISTVOXFLOW_NODE_ADDON` to the absolute path of `build-cpu/bindings/node/assistvoxflow_node.node`.
+From your application directory, install the tarball with `npm install /path/to/assistvoxflow-1.3.0-beta.tgz`. Set `ASSISTVOXFLOW_NODE_ADDON` to the absolute path of `build-cpu/bindings/node/assistvoxflow_node.node`.
 
 ```ts
 import { STT } from 'assistvoxflow/stt';

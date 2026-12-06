@@ -111,7 +111,7 @@ avf_stt_stream_mode_t resolve_auto_mode(const avf_stt_t * stt, int32_t & out_ste
         if (backend.rfind(d.name, 0) == 0) {
             if (d.type == AVF_DEVICE_GPU || d.type == AVF_DEVICE_NPU) {
                 if (out_step_ms <= 0) out_step_ms = is_balbal ? 550 : 450;
-                return is_balbal ? AVF_STT_STREAM_LOCAL_AGREEMENT : AVF_STT_STREAM_ALIGN_ATT;
+                return is_balbal ? AVF_STT_STREAM_LOCAL_AGREEMENT : AVF_STT_STREAM_TOKEN_TIMESTAMPS;
             }
             if (d.type == AVF_DEVICE_CPU) {
                 if (out_step_ms <= 0) out_step_ms = is_balbal ? 1200 : 1400;
@@ -143,7 +143,7 @@ struct avf_stt_stream {
     bool adaptive_final_refinement = false;
     double infer_ema_ms = 0.0;
     int32_t max_window_ms = 15000;
-    int32_t align_att_tail_frames = 20; // 200 ms
+    int32_t timestamp_tail_frames = 20; // 200 ms
     avf_stt_stream_callback_t on_transcript = nullptr;
     void * user_data = nullptr;
     bool notifying = false;
@@ -231,7 +231,7 @@ struct avf_stt_stream {
             }
             wparams.detect_language = false;
 
-            if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
+            if (active_mode == AVF_STT_STREAM_TOKEN_TIMESTAMPS && !is_final) {
                 wparams.token_timestamps = true;
             }
 
@@ -251,11 +251,10 @@ struct avf_stt_stream {
             }
 
             const int n_seg = whisper_full_n_segments(stt->ctx);
-            if (active_mode == AVF_STT_STREAM_ALIGN_ATT && !is_final) {
-                // Lightweight AlignAtt approximation: Whisper.cpp C API does not expose raw
-                // cross-attention matrices, so we gate commitment using DTW/token tail timestamps.
+            if (active_mode == AVF_STT_STREAM_TOKEN_TIMESTAMPS && !is_final) {
+                // Commit tokens that finish outside the trailing window, using DTW timing when available.
                 const int64_t total_frames = static_cast<int64_t>((wsize * 100) / 16000);
-                const int64_t cutoff_frame = total_frames - align_att_tail_frames;
+                const int64_t cutoff_frame = total_frames - timestamp_tail_frames;
 
                 std::string raw_committed;
                 std::string raw_partial;
@@ -341,7 +340,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Cannot create stream with AVF_STT_STREAM_NONE");
     }
     if (config->mode != AVF_STT_STREAM_AUTO && config->mode != AVF_STT_STREAM_LOCAL_AGREEMENT &&
-        config->mode != AVF_STT_STREAM_ALIGN_ATT) {
+        config->mode != AVF_STT_STREAM_TOKEN_TIMESTAMPS) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid STT stream mode");
     }
     constexpr int32_t max_pcm_ms = (std::numeric_limits<int>::max)() / 16;
@@ -357,7 +356,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     s->step_ms = config->step_ms;
     s->adaptive_final_refinement = config->adaptive_final_refinement;
     s->max_window_ms = config->max_window_ms > 1000 ? config->max_window_ms : 15000;
-    s->align_att_tail_frames = config->align_att_tail_frames > 0 ? config->align_att_tail_frames : 20;
+    s->timestamp_tail_frames = config->timestamp_tail_frames > 0 ? config->timestamp_tail_frames : 20;
     s->on_transcript = config->on_transcript;
     s->user_data = config->user_data;
 
@@ -366,7 +365,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     } else {
         s->active_mode = config->mode;
         if (s->step_ms <= 0) {
-            s->step_ms = (s->active_mode == AVF_STT_STREAM_ALIGN_ATT) ? 400 : 500;
+            s->step_ms = (s->active_mode == AVF_STT_STREAM_TOKEN_TIMESTAMPS) ? 400 : 500;
         }
     }
     const std::string ab = avf_stt_active_backend(stt);
@@ -432,7 +431,10 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     while (n_samples != 0) {
         if (stream->window_size() == limit) {
             const auto status = stream->complete_window();
-            if (status != AVF_OK) return status;
+            if (status != AVF_OK) {
+                avf_stt_stream_reset(stream);
+                return status;
+            }
         }
         const size_t take = std::min(n_samples, limit - stream->window_size());
         stream->audio_window.insert(stream->audio_window.end(), samples_16k_f32, samples_16k_f32 + take);
@@ -445,7 +447,9 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
     if (stream->samples_since_last_step >= step_samples &&
         stream->window_size() >= stream->min_partial_samples()) {
         stream->samples_since_last_step = 0;
-        return stream->run_step(stream->window_size(), false);
+        const auto status = stream->run_step(stream->window_size(), false);
+        if (status != AVF_OK) avf_stt_stream_reset(stream);
+        return status;
     }
     return AVF_OK;
 } catch (...) {

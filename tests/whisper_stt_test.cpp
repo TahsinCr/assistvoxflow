@@ -69,6 +69,9 @@ int main() {
 
         std::vector<float> silence(1600, 0.0f);
         bool is_speech = true;
+        const float invalid_pcm = std::numeric_limits<float>::quiet_NaN();
+        CHECK(avf_vad_detect(vad, &invalid_pcm, 1, &is_speech) == AVF_ERR_INVALID_ARG);
+        CHECK(!is_speech);
         CHECK(avf_vad_detect(vad, silence.data(), silence.size(), &is_speech) == AVF_OK);
         CHECK(!is_speech);
         CHECK(avf_vad_last_prob(vad) < 0.35f);

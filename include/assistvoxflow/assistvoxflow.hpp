@@ -392,7 +392,7 @@ public:
     void stop() { check(avf_session_stop(handle_.get())); }
     void close() {
         auto * raw = handle_.get();
-        const auto status = avf_session_close_ref(&raw);
+        const auto status = avf_session_close(&raw);
         if (!raw) handle_.release();
         check(status);
     }
@@ -406,7 +406,7 @@ public:
     avf_session_t * raw() const noexcept { return handle_.get(); }
 
 private:
-    struct Deleter { void operator()(avf_session_t * p) const { avf_session_free(p); } };
+    struct Deleter { void operator()(avf_session_t * p) const { (void)avf_session_close(&p); } };
     std::unique_ptr<avf_session_t, Deleter> handle_;
 };
 
