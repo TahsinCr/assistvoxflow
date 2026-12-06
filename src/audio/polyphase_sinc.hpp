@@ -130,16 +130,31 @@ public:
                         acc0 += (acc1 - acc0) * static_cast<double>(alpha);
                     }
                     out_f32[out_written] = static_cast<float>(acc0);
-                } else if (ch == 2 && phase_ == 0) {
+                } else if (ch == 2) {
                     double left = 0.0;
                     double right = 0.0;
-                    for (int32_t t = 0; t < kTaps; ++t) {
-                        const double weight = static_cast<double>(w0[t]);
-                        left += static_cast<double>(src[2 * t]) * weight;
-                        right += static_cast<double>(src[2 * t + 1]) * weight;
+                    if (phase_ == 0) {
+                        for (int32_t t = 0; t < kTaps; ++t) {
+                            const double weight = w0[t];
+                            left += src[2 * t] * weight;
+                            right += src[2 * t + 1] * weight;
+                        }
+                        if (!std::isfinite(left)) left += left * 0.0;
+                        if (!std::isfinite(right)) right += right * 0.0;
+                    } else {
+                        double next_left = 0.0;
+                        double next_right = 0.0;
+                        for (int32_t t = 0; t < kTaps; ++t) {
+                            const double left_sample = src[2 * t];
+                            const double right_sample = src[2 * t + 1];
+                            left += left_sample * w0[t];
+                            right += right_sample * w0[t];
+                            next_left += left_sample * w1[t];
+                            next_right += right_sample * w1[t];
+                        }
+                        left += (next_left - left) * static_cast<double>(alpha);
+                        right += (next_right - right) * static_cast<double>(alpha);
                     }
-                    if (!std::isfinite(left)) left += left * 0.0;
-                    if (!std::isfinite(right)) right += right * 0.0;
                     out_f32[2 * out_written] = static_cast<float>(left);
                     out_f32[2 * out_written + 1] = static_cast<float>(right);
                 } else {
