@@ -7,6 +7,7 @@ import ctypes
 import threading
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ._marshal import (
@@ -217,6 +218,11 @@ class VoiceSession(NativeHandle):
         self._utterances = _FinalTranscripts()
         self._stopped = False
         self._async_lock = threading.Lock()
+        self._lifecycle = threading.Condition()
+        self._transition = threading.Lock()
+        self._active_operations = 0
+        self._closing = False
+        self._callback_state = threading.local()
         self._async_queues: list[_FinalTranscripts] = []
         self._speech_cb: Callable[[bool], None] | None = None
         self._partial_cb: Callable[[PartialTranscript], None] | None = None
@@ -246,29 +252,34 @@ class VoiceSession(NativeHandle):
                     for subscriber in self._async_queues:
                         subscriber.push(res)
                 if self._utterance_cb:
-                    self._utterance_cb(res)
+                    with self._inside_callback():
+                        self._utterance_cb(res)
 
         @SESSION_PARTIAL_CB
         def _on_partial(confirmed_ptr, partial_ptr, is_final, _ud):
             if self._partial_cb:
                 conf = confirmed_ptr.decode("utf-8", errors="replace") if confirmed_ptr else ""
                 part = partial_ptr.decode("utf-8", errors="replace") if partial_ptr else ""
-                self._partial_cb(PartialTranscript(conf, part, bool(is_final)))
+                with self._inside_callback():
+                    self._partial_cb(PartialTranscript(conf, part, bool(is_final)))
 
         @SESSION_SPEECH_CB
         def _on_speech(speaking, _ud):
             if self._speech_cb:
-                self._speech_cb(bool(speaking))
+                with self._inside_callback():
+                    self._speech_cb(bool(speaking))
 
         @SESSION_VAD_CB
         def _on_vad(prob, speaking, _ud):
             if self._vad_cb:
-                self._vad_cb(float(prob), bool(speaking))
+                with self._inside_callback():
+                    self._vad_cb(float(prob), bool(speaking))
 
         @SESSION_ERROR_CB
         def _on_err(status, msg, _ud):
             if self._error_cb:
-                self._error_cb(status, msg.decode("utf-8", errors="replace") if msg else "")
+                with self._inside_callback():
+                    self._error_cb(status, msg.decode("utf-8", errors="replace") if msg else "")
 
         self._cb_refs = (_on_utt, _on_partial, _on_speech, _on_vad, _on_err)
         cfg.on_utterance = ctypes.cast(_on_utt, ctypes.c_void_p)
@@ -281,18 +292,67 @@ class VoiceSession(NativeHandle):
         check(lib.avf_session_create(ctypes.byref(cfg), ctypes.byref(handle)))
         super().__init__(lib, handle)
 
+    @contextmanager
+    def _inside_callback(self) -> Iterator[None]:
+        previous = getattr(self._callback_state, "active", False)
+        self._callback_state.active = True
+        try:
+            yield
+        finally:
+            self._callback_state.active = previous
+
+    def _require_outside_callback(self) -> None:
+        if getattr(self._callback_state, "active", False):
+            raise RuntimeError("Cannot change the session lifecycle from its callback")
+
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        with self._lifecycle:
+            if self._closing or self.closed:
+                raise RuntimeError("Session is closing or closed")
+            self._active_operations += 1
+        try:
+            yield
+        finally:
+            with self._lifecycle:
+                self._active_operations -= 1
+                if self._active_operations == 0:
+                    self._lifecycle.notify_all()
+
     def close(self) -> None:
+        """Interrupt active synthesis, wait for native operations, and close the session."""
         if self.closed:
             return
+        self._require_outside_callback()
+        with self._lifecycle:
+            self._lifecycle.wait_for(lambda: not self._closing)
+            if self.closed:
+                return
+            self._closing = True
+            active = self._active_operations != 0
+
         error: tuple[int, str] | None = None
         try:
-            check(self._lib.avf_session_close(ctypes.byref(self._handle)))
+            if active:
+                self._lib.avf_session_interrupt(self._handle)
+            with self._lifecycle:
+                self._lifecycle.wait_for(lambda: self._active_operations == 0)
+            handle = ctypes.c_void_p(self._handle.value)
+            try:
+                check(self._lib.avf_session_close(ctypes.byref(handle)))
+            finally:
+                self._handle = handle
         except AssistVoxFlowError as failure:
             error = (failure.status, str(failure))
             raise
         finally:
-            if self.closed:
-                self._finish_transcripts(error)
+            try:
+                if self.closed:
+                    self._finish_transcripts(error)
+            finally:
+                with self._lifecycle:
+                    self._closing = False
+                    self._lifecycle.notify_all()
 
     def _finish_transcripts(self, error: tuple[int, str] | None) -> None:
         with self._async_lock:
@@ -321,61 +381,71 @@ class VoiceSession(NativeHandle):
         self._error_cb = callback
 
     def start(self) -> None:
-        previous_queue = self._utterances if self._stopped else None
-        if previous_queue is not None:
-            self._utterances = _FinalTranscripts()
-            self._stopped = False
-        try:
-            check(self._lib.avf_session_start(self._handle))
-        except Exception:
+        self._require_outside_callback()
+        with self._operation(), self._transition:
+            previous_queue = self._utterances if self._stopped else None
             if previous_queue is not None:
-                self._utterances = previous_queue
-                self._stopped = True
-            raise
+                self._utterances = _FinalTranscripts()
+                self._stopped = False
+            try:
+                check(self._lib.avf_session_start(self._handle))
+            except Exception:
+                if previous_queue is not None:
+                    self._utterances = previous_queue
+                    self._stopped = True
+                raise
 
     def stop(self) -> None:
         if self.closed:
             return
-        error: tuple[int, str] | None = None
-        try:
-            check(self._lib.avf_session_stop(self._handle))
-        except AssistVoxFlowError as failure:
-            error = (failure.status, str(failure))
-            raise
-        finally:
-            if error is None or not self.is_running:
-                self._finish_transcripts(error)
+        self._require_outside_callback()
+        with self._operation(), self._transition:
+            error: tuple[int, str] | None = None
+            try:
+                check(self._lib.avf_session_stop(self._handle))
+            except AssistVoxFlowError as failure:
+                error = (failure.status, str(failure))
+                raise
+            finally:
+                if error is None or not self._lib.avf_session_is_running(self._handle):
+                    self._finish_transcripts(error)
 
     @property
     def is_running(self) -> bool:
-        return bool(self._lib.avf_session_is_running(self._handle))
+        with self._lifecycle:
+            return not self._closing and not self.closed and bool(self._lib.avf_session_is_running(self._handle))
 
     def speak(self, text: str) -> None:
-        check(self._lib.avf_session_speak_text(self._handle, text.encode("utf-8")))
+        text_utf8 = text.encode("utf-8")
+        with self._operation():
+            check(self._lib.avf_session_speak_text(self._handle, text_utf8))
 
     def interrupt(self) -> None:
-        self._lib.avf_session_interrupt(self._handle)
+        with self._operation():
+            self._lib.avf_session_interrupt(self._handle)
 
     def push_capture_pcm(self, samples_16k: PcmInput) -> None:
         ptr, n, _keep = to_c_float_array(samples_16k)
-        check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
+        with self._operation():
+            check(self._lib.avf_session_push_capture_pcm(self._handle, ptr, n))
 
     def audio_telemetry(self) -> dict[str, int] | None:
         """Read audio-device counters. Headless sessions return None."""
-        if self.closed:
-            return None
         snapshot = AvfAudioStreamTelemetry()
-        if not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
-            return None
+        with self._lifecycle:
+            if self._closing or self.closed or not self._lib.avf_session_get_audio_telemetry(self._handle, ctypes.byref(snapshot)):
+                return None
+            discarded = self._lib.avf_session_playback_frames_discarded(self._handle)
         counts = {field[0]: int(getattr(snapshot, field[0])) for field in snapshot._fields_}
-        counts["playback_frames_discarded"] = int(self._lib.avf_session_playback_frames_discarded(self._handle))
+        counts["playback_frames_discarded"] = int(discarded)
         return counts
 
     @property
     def last_vad_prob(self) -> float:
-        if not self.closed:
+        with self._lifecycle:
+            if self._closing or self.closed:
+                return 0.0
             return float(self._lib.avf_session_last_vad_prob(self._handle))
-        return 0.0
 
     def listen(self) -> Iterator[SttResult]:
         utterances = self._utterances
@@ -394,6 +464,10 @@ class VoiceSession(NativeHandle):
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the native session without blocking the event loop."""
         await asyncio.to_thread(self.close)
 
     async def astart(self) -> None:
@@ -403,6 +477,7 @@ class VoiceSession(NativeHandle):
         await asyncio.to_thread(self.stop)
 
     async def aspeak(self, text: str) -> None:
+        """Speak off the event loop. Cancel native synthesis with interrupt()."""
         await asyncio.to_thread(self.speak, text)
 
     async def apush_capture_pcm(self, samples_16k: PcmInput) -> None:

@@ -6,6 +6,7 @@ import importlib.util
 import math
 import os
 import sys
+import threading
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -62,9 +63,50 @@ async def verify_terminal_stop_error() -> None:
         raise AssertionError("Pending iterator did not receive the stop error")
 
 
+async def verify_cancelled_speech_close() -> None:
+    session = avf.VoiceSession(stt_model=None, tts_model=None, vad_model=None, audio_io=False, aec3=False, agc2=False)
+    original = session._lib
+    entered = threading.Event()
+    released = threading.Event()
+    settled = threading.Event()
+
+    class TestLibrary:
+        def avf_session_speak_text(self, _handle, _text):
+            entered.set()
+            assert released.wait(5)
+            settled.set()
+            return 0
+
+        def avf_session_interrupt(self, _handle):
+            released.set()
+
+        def avf_session_close(self, handle):
+            assert settled.is_set()
+            return original.avf_session_close(handle)
+
+    session._lib = TestLibrary()
+    speaking = asyncio.create_task(session.aspeak("cancelled caller"))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        speaking.cancel()
+        try:
+            await speaking
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Speak task was not cancelled")
+        assert not settled.is_set()
+        await asyncio.wait_for(session.aclose(), 5)
+        assert session.closed
+    finally:
+        released.set()
+        await session.aclose()
+
+
 def main() -> None:
     verify_cached_models()
     asyncio.run(verify_terminal_stop_error())
+    asyncio.run(verify_cancelled_speech_close())
     caps = avf.capabilities()
     assert caps.stt_enabled and caps.tts_enabled and caps.vad_enabled
     assert caps.gtcrn_enabled and caps.aec3_enabled and caps.agc2_enabled
