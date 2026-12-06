@@ -27,7 +27,7 @@ int main() {
     CHECK(same_agreement_word("I" u8"\u015eIK", u8"\u0131\u015f\u0131k", true));
     CHECK(!same_agreement_word("ISIK", "isik", true));
     CHECK(same_agreement_word("ISIK", "isik", false));
-    CHECK(same_agreement_word(u8"G\u0306U\u0308S\u0327", u8"\u011f\xfc\u015f", true));
+    CHECK(same_agreement_word(u8"G\u0306U\u0308S\u0327", u8"\u011f\u00fc\u015f", true));
     {
         using assistvoxflow::stt::choose_window_cut;
         std::vector<float> pcm(16000, 0.2f);
