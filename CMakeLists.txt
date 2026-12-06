@@ -11,6 +11,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_COLOR_DIAGNOSTICS ON)
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 # ----------------------------------------------------------------------------
 # AssistVoxFlow Modular Build Options
 # ----------------------------------------------------------------------------

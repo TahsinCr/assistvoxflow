@@ -503,7 +503,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_vad_free.argtypes = [c_void_p]
     lib.avf_vad_free.restype = None
     lib.avf_vad_reset.argtypes = [c_void_p]
-    lib.avf_vad_reset.restype = None
+    lib.avf_vad_reset.restype = c_int32
     lib.avf_vad_detect.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_bool)]
     lib.avf_vad_detect.restype = c_int32
     lib.avf_vad_last_prob.argtypes = [c_void_p]
@@ -516,7 +516,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_denoiser_free.argtypes = [c_void_p]
     lib.avf_denoiser_free.restype = None
     lib.avf_denoiser_reset.argtypes = [c_void_p]
-    lib.avf_denoiser_reset.restype = None
+    lib.avf_denoiser_reset.restype = c_int32
     lib.avf_denoiser_process_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_float), c_size_t, POINTER(c_size_t)]
     lib.avf_denoiser_process_pcm.restype = c_int32
     lib.avf_denoiser_flush_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_size_t)]
@@ -571,7 +571,7 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_audio_proc_free.argtypes = [c_void_p]
     lib.avf_audio_proc_free.restype = None
     lib.avf_audio_proc_reset.argtypes = [c_void_p]
-    lib.avf_audio_proc_reset.restype = None
+    lib.avf_audio_proc_reset.restype = c_int32
     lib.avf_audio_proc_set_stream_delay_ms.argtypes = [c_void_p, c_int32]
     lib.avf_audio_proc_set_stream_delay_ms.restype = c_int32
     lib.avf_audio_proc_analyze_render.argtypes = [c_void_p, POINTER(c_float), c_size_t]
@@ -583,8 +583,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_session_config_default.restype = AvfSessionConfig
     lib.avf_session_create.argtypes = [POINTER(AvfSessionConfig), POINTER(c_void_p)]
     lib.avf_session_create.restype = c_int32
-    lib.avf_session_close.argtypes = [POINTER(c_void_p)]
-    lib.avf_session_close.restype = c_int32
+    lib.avf_session_destroy.argtypes = [POINTER(c_void_p)]
+    lib.avf_session_destroy.restype = c_int32
     lib.avf_session_start.argtypes = [c_void_p]
     lib.avf_session_start.restype = c_int32
     lib.avf_session_stop.argtypes = [c_void_p]

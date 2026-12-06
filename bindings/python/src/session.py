@@ -333,15 +333,24 @@ class VoiceSession(NativeHandle):
 
         error: tuple[int, str] | None = None
         try:
+            stop_failure: AssistVoxFlowError | None = None
             if active:
-                self._lib.avf_session_interrupt(self._handle)
+                # Stop changes native state before cancelling TTS. Pending calls that
+                # already hold a Python lease can then enter native code only to fail.
+                with self._transition:
+                    try:
+                        check(self._lib.avf_session_stop(self._handle))
+                    except AssistVoxFlowError as failure:
+                        stop_failure = failure
             with self._lifecycle:
                 self._lifecycle.wait_for(lambda: self._active_operations == 0)
             handle = ctypes.c_void_p(self._handle.value)
             try:
-                check(self._lib.avf_session_close(ctypes.byref(handle)))
+                check(self._lib.avf_session_destroy(ctypes.byref(handle)))
             finally:
                 self._handle = handle
+            if stop_failure is not None:
+                raise stop_failure
         except AssistVoxFlowError as failure:
             error = (failure.status, str(failure))
             raise
@@ -382,7 +391,7 @@ class VoiceSession(NativeHandle):
 
     def start(self) -> None:
         self._require_outside_callback()
-        with self._operation(), self._transition:
+        with self._transition, self._operation():
             previous_queue = self._utterances if self._stopped else None
             if previous_queue is not None:
                 self._utterances = _FinalTranscripts()
@@ -399,7 +408,7 @@ class VoiceSession(NativeHandle):
         if self.closed:
             return
         self._require_outside_callback()
-        with self._operation(), self._transition:
+        with self._transition, self._operation():
             error: tuple[int, str] | None = None
             try:
                 check(self._lib.avf_session_stop(self._handle))

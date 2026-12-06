@@ -174,7 +174,7 @@ public:
         check(avf_audio_proc_create(&config, &raw));
         handle_.reset(raw);
     }
-    void reset() noexcept { avf_audio_proc_reset(handle_.get()); }
+    void reset() { check(avf_audio_proc_reset(handle_.get())); }
     void set_stream_delay_ms(int32_t delay) {
         check(avf_audio_proc_set_stream_delay_ms(handle_.get(), delay));
     }
@@ -205,7 +205,7 @@ public:
         check(avf_denoiser_create(&cfg, &raw));
         handle_.reset(raw);
     }
-    void reset() { avf_denoiser_reset(handle_.get()); }
+    void reset() { check(avf_denoiser_reset(handle_.get())); }
     size_t process_pcm(const float * in_16k, size_t n_samples, float * out_16k, size_t out_cap) {
         size_t written = 0;
         check(avf_denoiser_process_pcm(handle_.get(), in_16k, n_samples, out_16k, out_cap, &written));
@@ -243,7 +243,7 @@ public:
         check(avf_vad_create(&cfg, &raw));
         handle_.reset(raw);
     }
-    void reset() { avf_vad_reset(handle_.get()); }
+    void reset() { check(avf_vad_reset(handle_.get())); }
     bool detect(const float * samples_16k, size_t n_samples) {
         bool speech = false;
         check(avf_vad_detect(handle_.get(), samples_16k, n_samples, &speech));
@@ -397,7 +397,7 @@ public:
     void stop() { check(avf_session_stop(handle_.get())); }
     void close() {
         auto * raw = handle_.get();
-        const auto status = avf_session_close(&raw);
+        const auto status = avf_session_destroy(&raw);
         if (!raw) handle_.release();
         check(status);
     }
@@ -411,7 +411,7 @@ public:
     avf_session_t * raw() const noexcept { return handle_.get(); }
 
 private:
-    struct Deleter { void operator()(avf_session_t * p) const { (void)avf_session_close(&p); } };
+    struct Deleter { void operator()(avf_session_t * p) const { (void)avf_session_destroy(&p); } };
     std::unique_ptr<avf_session_t, Deleter> handle_;
 };
 

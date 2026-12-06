@@ -448,14 +448,16 @@ avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
     if (stream->notifying) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Cannot flush an STT stream from its transcript callback");
     }
-    const auto status = stream->run_step(stream->window_size(), true);
+    const size_t samples = stream->window_size();
+    const auto status = stream->run_step(samples, true, false);
     if (status != AVF_OK) {
         avf_stt_stream_reset(stream);
         return status;
     }
+    std::unique_ptr<char, decltype(&std::free)> text(nullptr, std::free);
     if (out_final) {
-        out_final->text = dup_cstr(stream->confirmed_text);
-        if (!out_final->text) {
+        text.reset(dup_cstr(stream->confirmed_text));
+        if (!text) {
             avf_stt_stream_reset(stream);
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate streaming STT result");
         }
@@ -465,9 +467,12 @@ avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
                                                           : stream->result_language.c_str());
         }
     }
+    if (samples != 0) stream->notify_transcript(stream->last_partial.c_str(), true);
+    if (out_final) out_final->text = text.release();
     avf_stt_stream_reset(stream);
     return AVF_OK;
 } catch (...) {
+    if (out_final) *out_final = {};
     avf_stt_stream_reset(stream);
     return assistvoxflow::core::exception_status();
 }

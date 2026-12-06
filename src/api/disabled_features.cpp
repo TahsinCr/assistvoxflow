@@ -87,7 +87,7 @@ avf_status_t avf_vad_create(const avf_vad_config_t *, avf_vad_t ** out) {
     return unavailable("VAD", out);
 }
 void avf_vad_free(avf_vad_t *) {}
-void avf_vad_reset(avf_vad_t *) {}
+avf_status_t avf_vad_reset(avf_vad_t *) { return disabled("Silero VAD"); }
 void avf_vad_set_threshold(avf_vad_t *, float) {}
 avf_status_t avf_vad_detect(avf_vad_t *, const float *, size_t, bool * out) {
     return unavailable("VAD", out);
@@ -100,7 +100,7 @@ avf_status_t avf_denoiser_create(const avf_denoiser_config_t *, avf_denoiser_t *
     return unavailable("GTCRN", out);
 }
 void avf_denoiser_free(avf_denoiser_t *) {}
-void avf_denoiser_reset(avf_denoiser_t *) {}
+avf_status_t avf_denoiser_reset(avf_denoiser_t *) { return disabled("GTCRN"); }
 avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t *, const float *, float *) {
     return disabled("GTCRN");
 }

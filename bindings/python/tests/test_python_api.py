@@ -65,6 +65,7 @@ async def verify_terminal_stop_error() -> None:
 
 async def verify_cancelled_speech_close() -> None:
     session = avf.VoiceSession(stt_model=None, tts_model=None, vad_model=None, audio_io=False, aec3=False, agc2=False)
+    session.start()
     original = session._lib
     entered = threading.Event()
     released = threading.Event()
@@ -74,15 +75,18 @@ async def verify_cancelled_speech_close() -> None:
         def avf_session_speak_text(self, _handle, _text):
             entered.set()
             assert released.wait(5)
+            assert not original.avf_session_is_running(_handle)
             settled.set()
             return 0
 
-        def avf_session_interrupt(self, _handle):
+        def avf_session_stop(self, handle):
+            status = original.avf_session_stop(handle)
             released.set()
+            return status
 
-        def avf_session_close(self, handle):
+        def avf_session_destroy(self, handle):
             assert settled.is_set()
-            return original.avf_session_close(handle)
+            return original.avf_session_destroy(handle)
 
     session._lib = TestLibrary()
     speaking = asyncio.create_task(session.aspeak("cancelled caller"))

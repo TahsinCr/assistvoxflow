@@ -28,6 +28,7 @@ import {
   float32ToPcm16,
   listBrowserMicrophones,
   pcm16ToFloat32,
+  type PlaybackState,
 } from './audioUtils';
 import { AudioSpectrum } from './AudioSpectrum';
 import type { CatalogModel, ModelKind, SystemUsage, TabId, WorkbenchInfo } from './types';
@@ -197,7 +198,8 @@ export default function App() {
   const [duplexRunning, setDuplexRunning] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [vadProb, setVadProb] = useState(0);
-  const [ttsActive, setTtsActive] = useState(false);
+  const [duplexSynthesisState, setDuplexSynthesisState] = useState<'idle' | 'running' | 'interrupting'>('idle');
+  const [duplexPlayback, setDuplexPlayback] = useState<PlaybackState>('idle');
   const [micRms, setMicRms] = useState(0);
   const [duplexSpeakText, setDuplexSpeakText] = useState(
     'Hello, I am speaking continuously via AssistVoxFlow TTS so you can test echo cancellation and barge-in interruption strategies.',
@@ -212,6 +214,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const ttsWsRef = useRef<WebSocket | null>(null);
   const livePlayerRef = useRef<LivePcmPlayer | null>(null);
+  const duplexPlayerRef = useRef<LivePcmPlayer | null>(null);
   const configLoadedRef = useRef(false);
 
   const startDragInspector = (e: React.MouseEvent) => {
@@ -265,7 +268,9 @@ export default function App() {
       .then(([d, rawCfg]) => {
         const cfg = rawCfg as Record<string, any>;
         if (cfg && typeof cfg === 'object') {
-          if (cfg.tab) setTab(cfg.tab === 'denoise' ? 'audiolab' : cfg.tab);
+          if (['stt', 'tts', 'audiolab', 'benchmark', 'duplex', 'models', 'resources'].includes(cfg.tab)) {
+            setTab(cfg.tab);
+          }
           if (typeof cfg.logCollapsed === 'boolean') setLogCollapsed(cfg.logCollapsed);
           if (typeof cfg.inspectorOpen === 'boolean') setInspectorOpen(cfg.inspectorOpen);
           if (typeof cfg.inspectorWidth === 'number') setInspectorWidth(cfg.inspectorWidth);
@@ -287,7 +292,9 @@ export default function App() {
           if (typeof cfg.suppressBlank === 'boolean') setSuppressBlank(cfg.suppressBlank);
           if (typeof cfg.sttUseVad === 'boolean') setSttUseVad(cfg.sttUseVad);
           if (typeof cfg.sttDenoise === 'boolean') setSttDenoise(cfg.sttDenoise);
-          if (cfg.sttStreamMode) setSttStreamMode(cfg.sttStreamMode);
+          if (['none', 'auto', 'local_agreement', 'token_timestamps'].includes(cfg.sttStreamMode)) {
+            setSttStreamMode(cfg.sttStreamMode);
+          }
           if (typeof cfg.sttAutoStream === 'boolean') setSttAutoStream(cfg.sttAutoStream);
           if (typeof cfg.stepMs === 'number') setStepMs(cfg.stepMs);
           if (typeof cfg.maxWindowMs === 'number') setMaxWindowMs(cfg.maxWindowMs);
@@ -1031,9 +1038,11 @@ export default function App() {
   const speakDuplex = () => {
     const ws = wsRef.current;
     const state = duplexSynthesis.current;
-    if (ws?.readyState !== WebSocket.OPEN || state.activeId !== null || !duplexSpeakText.trim()) return;
+    if (ws?.readyState !== WebSocket.OPEN || state.activeId !== null ||
+        duplexPlayerRef.current?.hasPendingAudio || !duplexSpeakText.trim()) return;
     state.activeId = ++state.nextId;
     state.muted = false;
+    setDuplexSynthesisState('running');
     ws.send(JSON.stringify({ cmd: 'speak', text: duplexSpeakText, synthesis_id: state.activeId }));
   };
 
@@ -1042,16 +1051,17 @@ export default function App() {
     if (ws?.readyState !== WebSocket.OPEN) return;
     const state = duplexSynthesis.current;
     state.muted = true;
-    livePlayerRef.current?.stop();
-    setTtsActive(false);
+    duplexPlayerRef.current?.stop();
+    setDuplexSynthesisState(state.activeId !== null ? 'interrupting' : 'idle');
     ws.send(JSON.stringify({ cmd: 'interrupt' }));
   };
 
   const startDuplex = async () => {
+    if (wsRef.current) return;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const player = new LivePcmPlayer(false);
-    player.warmUp(44100);
-    livePlayerRef.current = player;
+    const player = new LivePcmPlayer(false, setDuplexPlayback);
+    if (audioSource === 'browser') player.warmUp(44100);
+    duplexPlayerRef.current = player;
     const state = duplexSynthesis.current;
     state.activeId = null;
     state.muted = false;
@@ -1120,7 +1130,6 @@ export default function App() {
           }, selectedMicId || undefined);
         } catch (error) {
           mic.stop();
-          if (wsRef.current === ws) wsRef.current = null;
           ws.close();
           addLog(`Microphone error: ${String(error)}`, 'err');
           return;
@@ -1150,7 +1159,6 @@ export default function App() {
       } else if (msg.type === 'tts_chunk') {
         if (msg.synthesis_id === state.activeId && !state.muted) {
           pendingAudio = { id: msg.synthesis_id, rate: msg.sample_rate };
-          setTtsActive(true);
         }
       } else if (msg.type === 'speech_state') {
         setIsSpeaking(!!msg.speaking);
@@ -1167,12 +1175,11 @@ export default function App() {
         }
       } else if (msg.type === 'tts_start') {
         if (msg.synthesis_id !== state.activeId || state.muted) return;
-        setTtsActive(true);
         addLog(`TTS_START: "${msg.text}"`);
       } else if (msg.type === 'tts_done') {
         if (msg.synthesis_id !== state.activeId) return;
         state.activeId = null;
-        setTtsActive(false);
+        setDuplexSynthesisState('idle');
         if (msg.status === 'cancelled') {
           player.stop();
           addLog('Synthesis cancelled', 'warn');
@@ -1186,7 +1193,7 @@ export default function App() {
       } else if (msg.type === 'barge_in') {
         state.muted = true;
         player.stop();
-        setTtsActive(false);
+        setDuplexSynthesisState(state.activeId !== null ? 'interrupting' : 'idle');
         addLog(`BARGE_IN (${msg.source})`, 'warn');
       } else if (msg.type === 'stopped' && msg.audio_telemetry) {
         const t = msg.audio_telemetry;
@@ -1202,10 +1209,11 @@ export default function App() {
       wsRef.current = null;
       state.activeId = null;
       micRef.current?.stop();
-      player.stop();
+      player.close();
+      duplexPlayerRef.current = null;
       setDuplexRunning(false);
       setIsSpeaking(false);
-      setTtsActive(false);
+      setDuplexSynthesisState('idle');
     };
   };
 
@@ -1213,13 +1221,14 @@ export default function App() {
     const ws = wsRef.current;
     await micRef.current?.finish();
     if (wsRef.current !== ws) return;
-    livePlayerRef.current?.stop();
+    duplexPlayerRef.current?.close();
+    duplexPlayerRef.current = null;
     setMicRms(0);
     wsRef.current = null;
     finishDuplexSocket(ws);
     setDuplexRunning(false);
     setIsSpeaking(false);
-    setTtsActive(false);
+    setDuplexSynthesisState('idle');
     addLog('Duplex session stopped', 'warn');
   };
 
@@ -2176,8 +2185,11 @@ export default function App() {
                   <div className="panel-title">
                     <span>Full-Duplex Live Session &amp; Barge-in</span>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <span className={`vad-pill ${isSpeaking ? 'speaking' : ttsActive ? 'tts' : ''}`}>
-                        {isSpeaking ? 'VAD: SPEECH' : ttsActive ? 'TTS: SPEAKING' : 'IDLE'}
+                      <span className={`vad-pill ${isSpeaking ? 'speaking' : duplexSynthesisState !== 'idle' || duplexPlayback !== 'idle' ? 'tts' : ''}`}>
+                        {isSpeaking ? 'VAD: SPEECH' : duplexPlayback === 'playing' ? 'TTS: PLAYING' :
+                          duplexPlayback === 'buffered' ? 'TTS: BUFFERED' :
+                          duplexSynthesisState === 'running' ? 'TTS: SYNTHESIZING' :
+                          duplexSynthesisState === 'interrupting' ? 'TTS: INTERRUPTING' : 'IDLE'}
                         {micRms > 0 && ` | RMS ${micRms.toFixed(3)}`}
                       </span>
                       {!duplexRunning ? (
@@ -2285,7 +2297,7 @@ export default function App() {
 
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input type="text" value={duplexSpeakText} onChange={(e) => setDuplexSpeakText(e.target.value)} />
-                    <button className="btn ok" disabled={!duplexRunning} onClick={speakDuplex}>
+                    <button className="btn ok" disabled={!duplexRunning || duplexSynthesisState !== 'idle' || duplexPlayback !== 'idle'} onClick={speakDuplex}>
                       <Volume2 size={13} /> Speak
                     </button>
                     <button className="btn danger" disabled={!duplexRunning} onClick={interruptDuplex}>

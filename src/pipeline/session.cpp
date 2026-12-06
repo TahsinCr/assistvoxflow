@@ -399,7 +399,7 @@ struct avf_session {
         capture_tail_size = n_samples;
     }
 
-    void finish_capture() {
+    avf_status_t finish_capture() {
         if (capture_tail_size != 0) {
             std::fill(capture_tail.begin() + capture_tail_size, capture_tail.end(), 0.0f);
             process_10ms_frame(capture_tail.data(), capture_tail_size);
@@ -410,11 +410,17 @@ struct avf_session {
             assistvoxflow::audio::DenoiserTail tail;
             size_t count = 0;
             const auto status = avf_denoiser_flush_pcm(denoiser, tail.data(), tail.size(), &count);
-            report_error(status);
-            if (status == AVF_OK) {
-                queue_denoised_pcm(tail.data(), count, true);
-                process_ready_windows();
+            if (status != AVF_OK) {
+                // The active utterance cannot be finalized with missing PCM.
+                char detail[2048];
+                std::snprintf(detail, sizeof(detail), "%s", avf_last_error());
+                const bool was_speaking = in_speech;
+                (void)reset_capture();
+                if (was_speaking && cfg.on_speech_state) cfg.on_speech_state(false, cfg.user_data);
+                return assistvoxflow::core::fail(status, detail);
             }
+            queue_denoised_pcm(tail.data(), count, true);
+            process_ready_windows();
         }
 #endif
         if (in_speech) {
@@ -426,10 +432,10 @@ struct avf_session {
             if (cfg.on_speech_state) cfg.on_speech_state(false, cfg.user_data);
             enqueue_stt_final(std::move(utterance_buf));
         }
-        reset_capture();
+        return reset_capture(denoiser != nullptr);
     }
 
-    void reset_capture() {
+    avf_status_t reset_capture(bool denoiser_already_reset = false) {
         in_speech = false;
         submitted_utterance_samples = 0;
         trailing_silence_samples = 0;
@@ -445,11 +451,14 @@ struct avf_session {
         noise_rms_ema = noise_prob_ema = 0;
         noise_floor_init = false;
         last_vad_prob.store(0, std::memory_order_relaxed);
-        if (vad) avf_vad_reset(vad);
-        if (denoiser) avf_denoiser_reset(denoiser);
-        if (audio_proc) avf_audio_proc_reset(audio_proc);
-        if (post_agc_proc) avf_audio_proc_reset(post_agc_proc);
         if (aec_ref_resampler) avf_resampler_reset(aec_ref_resampler);
+        avf_status_t status = AVF_OK;
+        if (vad && (status = avf_vad_reset(vad)) != AVF_OK) return status;
+        if (denoiser && !denoiser_already_reset &&
+            (status = avf_denoiser_reset(denoiser)) != AVF_OK) return status;
+        if (audio_proc && (status = avf_audio_proc_reset(audio_proc)) != AVF_OK) return status;
+        if (post_agc_proc) return avf_audio_proc_reset(post_agc_proc);
+        return AVF_OK;
     }
 
     void report_error(avf_status_t status) const {
@@ -726,7 +735,7 @@ struct avf_session {
                     ++silent_frames;
                     // Reset Silero VAD internal state periodically during silence so detect_no_reset stays ~1ms
                     if (vad && silent_frames >= 50) {
-                        avf_vad_reset(vad);
+                        report_error(avf_vad_reset(vad));
                         silent_frames = 0;
                     }
                 }
@@ -770,7 +779,7 @@ struct avf_session {
                 if (utterance_buf.capacity() > 480000) {
                     utterance_buf.shrink_to_fit();
                 }
-                if (vad) avf_vad_reset(vad);
+                if (vad) report_error(avf_vad_reset(vad));
             }
         }
     }
@@ -955,7 +964,7 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
     }
     assistvoxflow::core::clear_last_error();
 
-    const auto cleanup = [](avf_session_t * session) { (void)avf_session_close(&session); };
+    const auto cleanup = [](avf_session_t * session) { (void)avf_session_destroy(&session); };
     std::unique_ptr<avf_session_t, decltype(cleanup)> s(new avf_session_t(), cleanup);
     s->cfg = *config;
     s->base_vad_threshold = (config->vad.threshold > 0.0f) ? config->vad.threshold : 0.5f;
@@ -1053,7 +1062,7 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
     return assistvoxflow::core::exception_status();
 }
 
-avf_status_t avf_session_close(avf_session_t ** handle) {
+avf_status_t avf_session_destroy(avf_session_t ** handle) {
     if (!handle) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session pointer");
     auto * session = *handle;
     if (!session) return AVF_OK;
@@ -1197,7 +1206,14 @@ avf_status_t avf_session_stop(avf_session_t * session) try {
     const auto status = session->audio_stream ? avf_audio_stream_stop(session->audio_stream) : AVF_OK;
     char stop_error[2048]{};
     if (status != AVF_OK) std::snprintf(stop_error, sizeof(stop_error), "%s", avf_last_error());
-    std::exception_ptr capture_error;
+    avf_status_t capture_status = AVF_OK;
+    char capture_error[2048]{};
+    const auto record_capture_error = [&](avf_status_t failure) {
+        if (failure != AVF_OK && capture_status == AVF_OK) {
+            capture_status = failure;
+            std::snprintf(capture_error, sizeof(capture_error), "%s", avf_last_error());
+        }
+    };
     try {
         if (status == AVF_OK) session->drain_render_tap();
         {
@@ -1207,19 +1223,23 @@ avf_status_t avf_session_stop(avf_session_t * session) try {
                 std::array<float, 1600> chunk{};
                 while (avf_audio_stream_capture_available(session->audio_stream) != 0) {
                     size_t frames = 0;
-                    if (avf_audio_stream_read_capture(session->audio_stream, chunk.data(), chunk.size(), &frames) != AVF_OK ||
-                        frames == 0) break;
+                    const auto read_status =
+                        avf_audio_stream_read_capture(session->audio_stream, chunk.data(), chunk.size(), &frames);
+                    record_capture_error(read_status);
+                    if (read_status != AVF_OK || frames == 0) break;
                     session->push_capture(chunk.data(), frames);
                 }
                 avf_audio_stream_clear_playback(session->audio_stream);
             }
-            session->finish_capture();
+            const auto final_status = session->finish_capture();
+            record_capture_error(final_status);
+            session->report_error(final_status);
         }
     } catch (...) {
-        capture_error = std::current_exception();
+        record_capture_error(assistvoxflow::core::exception_status());
         try {
             const std::lock_guard<std::mutex> lock(session->proc_mutex);
-            session->reset_capture();
+            (void)session->reset_capture();
         } catch (...) { /* Keep the original drain error. */ }
     }
     {
@@ -1230,18 +1250,10 @@ avf_status_t avf_session_stop(avf_session_t * session) try {
     session->stt_cv.notify_all();
     if (session->stt_worker.joinable()) session->stt_worker.join();
     if (session->stt_stream) avf_stt_stream_reset(session->stt_stream);
-    session->state.store(status == AVF_OK && !capture_error ? avf_session::SessionState::Stopped :
+    session->state.store(status == AVF_OK && capture_status == AVF_OK ? avf_session::SessionState::Stopped :
                          avf_session::SessionState::Faulted, std::memory_order_release);
     if (status != AVF_OK) return assistvoxflow::core::fail(status, stop_error);
-    if (capture_error) {
-        try {
-            std::rethrow_exception(capture_error);
-        } catch (const std::exception & error) {
-            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, error.what());
-        } catch (...) {
-            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown exception draining session capture");
-        }
-    }
+    if (capture_status != AVF_OK) return assistvoxflow::core::fail(capture_status, capture_error);
     return AVF_OK;
 } catch (...) {
     return assistvoxflow::core::exception_status();

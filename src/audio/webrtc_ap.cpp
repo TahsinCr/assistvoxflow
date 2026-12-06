@@ -45,6 +45,7 @@ struct avf_audio_proc {
     std::vector<float> deinterleaved_out;
     std::vector<const float *> in_ptrs;
     std::vector<float *> out_ptrs;
+    bool faulted = false;
 };
 
 static bool avf_is_supported_webrtc_rate(int32_t sr) {
@@ -140,11 +141,17 @@ void avf_audio_proc_free(avf_audio_proc_t * proc) {
     delete proc;
 }
 
-void avf_audio_proc_reset(avf_audio_proc_t * proc) try {
-    if (!proc || !proc->apm) return;
-    proc->apm->Initialize();
+avf_status_t avf_audio_proc_reset(avf_audio_proc_t * proc) try {
+    if (!proc || !proc->apm) return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid audio processor");
+    proc->faulted = true;
+    if (proc->apm->Initialize() != webrtc::AudioProcessing::kNoError) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to reset WebRTC AudioProcessing");
+    }
+    proc->faulted = false;
+    assistvoxflow::core::clear_last_error();
+    return AVF_OK;
 } catch (...) {
-    (void)assistvoxflow::core::exception_status();
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_audio_proc_set_stream_delay_ms(avf_audio_proc_t * proc, int32_t delay_ms) try {
@@ -163,6 +170,9 @@ avf_status_t avf_audio_proc_analyze_render(avf_audio_proc_t * proc,
                                            size_t n_frames) try {
     if (!proc || !proc->apm || !render_10ms_f32 || n_frames != proc->frame_samples_per_ch) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid render frame (must be 10 ms)");
+    }
+    if (proc->faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the audio processor before continuing");
     }
     if (!assistvoxflow::core::valid_speech_pcm(render_10ms_f32, n_frames * static_cast<size_t>(proc->channels))) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Render PCM must be finite and within [-16, 16]");
@@ -202,6 +212,9 @@ avf_status_t avf_audio_proc_process_capture(avf_audio_proc_t * proc,
     if (!proc || !proc->apm || !in_10ms_f32 || !out_10ms_f32 ||
         n_frames != proc->frame_samples_per_ch) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid capture frame (must be 10 ms)");
+    }
+    if (proc->faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the audio processor before continuing");
     }
     if (!assistvoxflow::core::valid_speech_pcm(in_10ms_f32, n_frames * static_cast<size_t>(proc->channels))) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Capture PCM must be finite and within [-16, 16]");
@@ -250,7 +263,9 @@ avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t *, avf_audio_pr
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "WebRTC AEC3/AGC2 disabled at compile time");
 }
 void avf_audio_proc_free(avf_audio_proc_t *) {}
-void avf_audio_proc_reset(avf_audio_proc_t *) {}
+avf_status_t avf_audio_proc_reset(avf_audio_proc_t *) {
+    return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "WebRTC audio processing was disabled at build time");
+}
 avf_status_t avf_audio_proc_set_stream_delay_ms(avf_audio_proc_t *, int32_t) {
     return assistvoxflow::core::fail(AVF_ERR_DISABLED_FEATURE, "WebRTC AEC3/AGC2 disabled at compile time");
 }

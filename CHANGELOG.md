@@ -13,7 +13,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Align GTCRN streaming PCM to its input and require a reset when switching between PCM and STFT.
 - Bound live utterance duration, pre-roll and STT queue entries within the native replay budget.
-- Require ABI 1.3.0 with matched native libraries and SDKs. Use `avf_session_close(&session)` for terminal C cleanup and `await session.close()` in Node.js.
+- Require ABI 1.3.0 with matched native libraries and SDKs. Use `avf_session_destroy(&session)` for terminal C cleanup and `await session.close()` in Node.js. DSP reset functions report their status.
 - Name Whisper's streaming commit mode `token_timestamps` across the native API, SDKs and Workbench.
 - Validate speech sample magnitudes at standalone VAD, denoising, resampling and audio-processing boundaries.
 
@@ -26,6 +26,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Compile MSVC sources as UTF-8 and use encoding-independent Turkish regression fixtures.
+- Propagate capture finalization and DSP reset failures through session stop. Publish final STT callbacks after allocating their result.
+- Stop pending Python synthesis at the native lifecycle boundary before releasing the session.
+- Keep browser playback visible until queued audio drains and load only current Workbench setting values.
 - Keep Python session handles alive until native calls settle, even when an async caller is cancelled.
 - Reject invalid Silero probabilities, protect empty Whisper and streaming Balbal result ownership, and require consecutive high-confidence refinement passes for Balbal early stopping.
 - Compare Turkish case and common composed and decomposed spellings in Balbal partial agreement without changing emitted spelling.

@@ -115,7 +115,7 @@ class AudioProcessor(NativeHandle):
         self._channels = channels
 
     def reset(self) -> None:
-        self._lib.avf_audio_proc_reset(self._handle)
+        check(self._lib.avf_audio_proc_reset(self._handle))
 
     def set_stream_delay_ms(self, delay_ms: int) -> None:
         check(self._lib.avf_audio_proc_set_stream_delay_ms(self._handle, delay_ms))
@@ -160,7 +160,7 @@ class Denoiser(NativeHandle):
         super().__init__(lib, handle)
 
     def reset(self) -> None:
-        self._lib.avf_denoiser_reset(self._handle)
+        check(self._lib.avf_denoiser_reset(self._handle))
 
     def process_pcm(self, samples_16k: PcmInput) -> Float32Array:
         ptr, n, _keep = to_c_float_array(samples_16k)
@@ -218,7 +218,7 @@ class VAD(NativeHandle):
         super().__init__(lib, handle)
 
     def reset(self) -> None:
-        self._lib.avf_vad_reset(self._handle)
+        check(self._lib.avf_vad_reset(self._handle))
 
     def detect(self, samples_16k: PcmInput) -> bool:
         ptr, n, _keep = to_c_float_array(samples_16k)

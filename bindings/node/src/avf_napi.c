@@ -609,7 +609,7 @@ static napi_value js_audio_proc_reset(napi_env env, napi_callback_info info) {
     if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
     avf_audio_proc_t * handle = (avf_audio_proc_t *)unwrap_handle(env, argv[0]);
     if (!handle) return NULL;
-    avf_audio_proc_reset(handle);
+    if (!check_avf(env, avf_audio_proc_reset(handle))) return NULL;
     napi_value out;
     napi_get_undefined(env, &out);
     return out;
@@ -622,7 +622,7 @@ static napi_value js_denoiser_reset(napi_env env, napi_callback_info info) {
     if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
     avf_denoiser_t * handle = (avf_denoiser_t *)unwrap_handle(env, argv[0]);
     if (!handle) return NULL;
-    avf_denoiser_reset(handle);
+    if (!check_avf(env, avf_denoiser_reset(handle))) return NULL;
     napi_value out;
     napi_get_undefined(env, &out);
     return out;
@@ -635,7 +635,7 @@ static napi_value js_vad_reset(napi_env env, napi_callback_info info) {
     if (argc != 1) { napi_throw_type_error(env, NULL, "Expected a native handle"); return NULL; }
     avf_vad_t * handle = (avf_vad_t *)unwrap_handle(env, argv[0]);
     if (!handle) return NULL;
-    avf_vad_reset(handle);
+    if (!check_avf(env, avf_vad_reset(handle))) return NULL;
     napi_value out;
     napi_get_undefined(env, &out);
     return out;
@@ -1570,7 +1570,7 @@ static void release_session_resources(NodeSessionWrap * w, napi_threadsafe_funct
 
 static void free_session_wrap(NodeSessionWrap * w) {
     if (!w) return;
-    (void)avf_session_close(&w->handle);
+    (void)avf_session_destroy(&w->handle);
     // Workers can still reference this wrapper if shutdown could not join them.
     if (w->handle) return;
     release_session_resources(w, napi_tsfn_release);
@@ -1961,7 +1961,7 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
             napi_throw_error(env, NULL, "Wait for session work to complete before closing");
             return NULL;
         }
-        const avf_status_t status = avf_session_close(&w->handle);
+        const avf_status_t status = avf_session_destroy(&w->handle);
         if (!w->handle) release_session_resources(w, napi_tsfn_abort);
         if (status != AVF_OK) {
             throw_avf_error(env, status);

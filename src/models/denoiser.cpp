@@ -160,15 +160,19 @@ void avf_denoiser_free(avf_denoiser_t * denoiser) {
     delete denoiser;
 }
 
-void avf_denoiser_reset(avf_denoiser_t * denoiser) {
-    if (!denoiser) return;
+avf_status_t avf_denoiser_reset(avf_denoiser_t * denoiser) {
+    if (!denoiser || !denoiser->session) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid GTCRN handle");
+    }
     try {
-        if (denoiser->session) denoiser->session->reset();
+        denoiser->session->reset();
         denoiser->reset_streaming_pcm();
         denoiser->streaming_faulted = false;
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
     } catch (...) {
         denoiser->streaming_faulted = true;
-        (void)assistvoxflow::core::exception_status();
+        return assistvoxflow::core::exception_status();
     }
 }
 
@@ -276,8 +280,8 @@ avf_status_t avf_denoiser_flush_pcm(avf_denoiser_t * denoiser, float * out_pcm,
             denoiser->process_hop(session, hop.data(), denoiser->previous_hop, denoiser->overlap_buf, output.data());
             const size_t emit = remaining - written;
             std::copy_n(output.data(), emit, out_pcm + written);
-            session.reset();
-            denoiser->reset_streaming_pcm();
+            const auto status = avf_denoiser_reset(denoiser);
+            if (status != AVF_OK) return status;
         }
         *out_written = remaining;
         assistvoxflow::core::clear_last_error();

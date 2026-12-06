@@ -350,7 +350,8 @@ avf_status_t avf_stt_transcribe_file(avf_stt_t * stt,
     }
 
     if (optional_vad && pcm_len > 0) {
-        avf_vad_reset(optional_vad);
+        st = avf_vad_reset(optional_vad);
+        if (st != AVF_OK) return st;
         bool has_speech = false;
         st = avf_vad_detect(optional_vad, pcm_ptr, pcm_len, &has_speech);
         if (st != AVF_OK) {

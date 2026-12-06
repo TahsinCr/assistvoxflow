@@ -23,11 +23,11 @@
 
 int main() {
     using assistvoxflow::text::detail::same_agreement_word;
-    CHECK(same_agreement_word(u8"İSTANBUL,", "istanbul", true));
-    CHECK(same_agreement_word("I" u8"ŞIK", u8"ışık", true));
+    CHECK(same_agreement_word(u8"\u0130STANBUL,", "istanbul", true));
+    CHECK(same_agreement_word("I" u8"\u015eIK", u8"\u0131\u015f\u0131k", true));
     CHECK(!same_agreement_word("ISIK", "isik", true));
     CHECK(same_agreement_word("ISIK", "isik", false));
-    CHECK(same_agreement_word(u8"G\u0306U\u0308S\u0327", u8"ğüş", true));
+    CHECK(same_agreement_word(u8"G\u0306U\u0308S\u0327", u8"\u011f\xfc\u015f", true));
     {
         using assistvoxflow::stt::choose_window_cut;
         std::vector<float> pcm(16000, 0.2f);
@@ -274,7 +274,7 @@ int main() {
             CHECK(state.callback_push != AVF_OK);
             CHECK(state.captured_samples == wav.n_samples);
         }
-        (void)avf_session_close(&state.session);
+        (void)avf_session_destroy(&state.session);
 
 #ifdef AVF_SESSION_TEST_DENOISER
         if (std::filesystem::exists(AVF_SESSION_TEST_DENOISER)) {
@@ -303,7 +303,7 @@ int main() {
                 CHECK(state.finals == 1 && state.captured_samples == wav.n_samples);
                 const float * expected = mode == AVF_DENOISE_VAD_ONLY ? wav.samples : offline.samples;
                 for (size_t i = 0; i < wav.n_samples; ++i) CHECK(std::abs(state.pcm[i] - expected[i]) <= 1e-6f);
-                (void)avf_session_close(&state.session);
+                (void)avf_session_destroy(&state.session);
             }
             avf_audio_buffer_free(&offline);
         }

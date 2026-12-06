@@ -14,6 +14,7 @@ struct avf_vad {
     struct whisper_vad_context * vctx = nullptr;
     float threshold = 0.5f;
     float last_prob = 0.0f;
+    bool faulted = false;
 };
 
 extern "C" {
@@ -64,13 +65,18 @@ void avf_vad_free(avf_vad_t * vad) {
     delete vad;
 }
 
-void avf_vad_reset(avf_vad_t * vad) try {
-    if (vad && vad->vctx) {
-        whisper_vad_reset_state(vad->vctx);
-        vad->last_prob = 0.0f;
+avf_status_t avf_vad_reset(avf_vad_t * vad) try {
+    if (!vad || !vad->vctx) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid VAD handle");
     }
+    vad->last_prob = 0.0f;
+    vad->faulted = true;
+    whisper_vad_reset_state(vad->vctx);
+    vad->faulted = false;
+    assistvoxflow::core::clear_last_error();
+    return AVF_OK;
 } catch (...) {
-    (void)assistvoxflow::core::exception_status();
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_vad_set_threshold(avf_vad_t * vad, float threshold) {
@@ -91,6 +97,9 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid vad or out_is_speech");
     }
     *out_is_speech = false;
+    if (vad->faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the VAD before continuing inference");
+    }
     if (!samples_16k_f32 && n_samples > 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "PCM pointer is null for a non-empty input");
     }
@@ -128,6 +137,7 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
     assistvoxflow::core::clear_last_error();
     return AVF_OK;
 } catch (...) {
+    if (vad) avf_vad_reset(vad);
     return assistvoxflow::core::exception_status();
 }
 

@@ -255,7 +255,7 @@ typedef struct avf_vad_config_t {
 AVF_API avf_vad_config_t avf_vad_config_default(void);
 AVF_API avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_vad);
 AVF_API void avf_vad_free(avf_vad_t * vad);
-AVF_API void avf_vad_reset(avf_vad_t * vad);
+AVF_API avf_status_t avf_vad_reset(avf_vad_t * vad);
 AVF_API void avf_vad_set_threshold(avf_vad_t * vad, float threshold);
 
 /* Evaluates 16 kHz mono float32 PCM without resetting LSTM state between calls. */
@@ -281,7 +281,7 @@ AVF_API avf_denoiser_config_t avf_denoiser_config_default(void);
 AVF_API avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config,
                                          avf_denoiser_t ** out_denoiser);
 AVF_API void avf_denoiser_free(avf_denoiser_t * denoiser);
-AVF_API void avf_denoiser_reset(avf_denoiser_t * denoiser);
+AVF_API avf_status_t avf_denoiser_reset(avf_denoiser_t * denoiser);
 
 /* Processes one 512-FFT (257 complex bins = 514 floats) STFT frame with persistent state.
  * Reset the handle before switching between STFT and PCM. */
@@ -453,7 +453,7 @@ AVF_API avf_audio_proc_config_t avf_audio_proc_config_default(void);
 AVF_API avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
                                            avf_audio_proc_t ** out_proc);
 AVF_API void avf_audio_proc_free(avf_audio_proc_t * proc);
-AVF_API void avf_audio_proc_reset(avf_audio_proc_t * proc);
+AVF_API avf_status_t avf_audio_proc_reset(avf_audio_proc_t * proc);
 AVF_API avf_status_t avf_audio_proc_set_stream_delay_ms(avf_audio_proc_t * proc, int32_t delay_ms);
 
 /* Feed 10 ms speaker reference frame (n_frames == sample_rate / 100) for AEC3. */
@@ -537,7 +537,7 @@ AVF_API avf_status_t avf_session_create(const avf_session_config_t * config,
 /* Terminal cleanup. Serialize with other calls and call outside session callbacks.
  * On return, NULL means ownership was consumed, even if draining reported an error.
  * A retained handle still requires cleanup and may be passed to close again. */
-AVF_API avf_status_t avf_session_close(avf_session_t ** session);
+AVF_API avf_status_t avf_session_destroy(avf_session_t ** session);
 
 AVF_API avf_status_t avf_session_start(avf_session_t * session);
 /* Finalizes active speech and waits for queued work. Call from outside session callbacks. */

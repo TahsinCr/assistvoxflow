@@ -36,10 +36,15 @@ def main() -> None:
         run(npm, "install", "--no-audit", "--no-fund", str(npm_tarball), cwd=consumer)
         run(args.python, "-c", """
 import sys
+import ctypes
+import os
 from importlib.metadata import version
 import assistvoxflow as avf
 assert avf.__version__ == version("assistvoxflow") == sys.argv[1]
 assert avf.capabilities().abi_version == sys.argv[2]
+native = ctypes.CDLL(os.environ["ASSISTVOXFLOW_LIB"])
+assert getattr(native, "avf_session_close", None) is None
+assert native.avf_session_destroy
 assert avf.ModelRegistry().list_models("stt")
 with avf.Resampler():
     pass

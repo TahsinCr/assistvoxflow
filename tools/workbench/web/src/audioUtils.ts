@@ -242,15 +242,26 @@ export class BrowserMicStream {
   }
 }
 
+export type PlaybackState = 'idle' | 'buffered' | 'playing';
+
 export class LivePcmPlayer {
   private ctx: AudioContext | null = null;
   private nextTime = 0;
   private collected: Float32Array[] = [];
-  private activeSources: Set<AudioBufferSourceNode> = new Set();
+  private activeSources = new Map<AudioBufferSourceNode, number>();
+  private playbackState: PlaybackState = 'idle';
+  private playbackTimer: ReturnType<typeof setTimeout> | undefined;
   public analyser: AnalyserNode | null = null;
   public sampleRate = 44100;
 
-  constructor(private readonly collectRecording = true) {}
+  constructor(
+    private readonly collectRecording = true,
+    private readonly onPlaybackState?: (state: PlaybackState) => void,
+  ) {}
+
+  get hasPendingAudio(): boolean {
+    return this.activeSources.size !== 0;
+  }
 
   warmUp(sampleRate = 44100): void {
     if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
@@ -264,10 +275,12 @@ export class LivePcmPlayer {
     this.stopSources();
     if (!this.ctx || this.ctx.state === 'closed' || this.ctx.sampleRate !== sampleRate) {
       if (this.ctx && this.ctx.state !== 'closed') {
+        this.ctx.onstatechange = null;
         void this.ctx.close();
       }
       this.sampleRate = sampleRate;
       this.ctx = new AudioContext({ sampleRate });
+      if (this.onPlaybackState) this.ctx.onstatechange = () => this.updatePlaybackState();
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.72;
@@ -295,13 +308,17 @@ export class LivePcmPlayer {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.analyser ?? ctx.destination);
-    this.activeSources.add(src);
     src.onended = () => {
-      this.activeSources.delete(src);
+      if (this.activeSources.delete(src)) {
+        src.disconnect();
+        this.updatePlaybackState();
+      }
     };
     const startAt = Math.max(ctx.currentTime + 0.015, this.nextTime);
     src.start(startAt);
+    this.activeSources.set(src, startAt);
     this.nextTime = startAt + buf.duration;
+    this.updatePlaybackState();
   }
 
   getCombinedWavBlob(): Blob | null {
@@ -310,7 +327,7 @@ export class LivePcmPlayer {
   }
 
   private stopSources(): void {
-    for (const src of this.activeSources) {
+    for (const src of this.activeSources.keys()) {
       try {
         src.stop();
         src.disconnect();
@@ -320,9 +337,42 @@ export class LivePcmPlayer {
     }
     this.activeSources.clear();
     this.nextTime = this.ctx ? this.ctx.currentTime + 0.04 : 0;
+    this.updatePlaybackState();
+  }
+
+  private updatePlaybackState(): void {
+    if (!this.onPlaybackState) return;
+    clearTimeout(this.playbackTimer);
+    this.playbackTimer = undefined;
+    const start = this.activeSources.values().next().value;
+    const ctx = this.ctx;
+    let state: PlaybackState = 'idle';
+    if (ctx && start !== undefined) {
+      state = 'buffered';
+      if (ctx.state === 'running') {
+        const delay = (start - ctx.currentTime) * 1000;
+        if (delay <= 0) state = 'playing';
+        else this.playbackTimer = setTimeout(() => this.updatePlaybackState(), Math.ceil(delay));
+      }
+    }
+    if (this.playbackState !== state) {
+      this.playbackState = state;
+      this.onPlaybackState(state);
+    }
   }
 
   stop(): void {
     this.stopSources();
+  }
+
+  close(): void {
+    this.stop();
+    if (this.ctx && this.ctx.state !== 'closed') {
+      this.ctx.onstatechange = null;
+      void this.ctx.close();
+    }
+    this.ctx = null;
+    this.analyser = null;
+    this.collected = [];
   }
 }
