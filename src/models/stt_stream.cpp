@@ -63,23 +63,9 @@ void apply_local_agreement(const std::string & hyp_text,
     prev_words = std::move(cur_words);
 }
 
-bool same_balbal_word(std::string_view a, std::string_view b) {
-    const auto trim = [](std::string_view word) {
-        while (!word.empty() && std::string_view(".,!?;:").find(word.back()) != std::string_view::npos) {
-            word.remove_suffix(1);
-        }
-        return word;
-    };
-    a = trim(a);
-    b = trim(b);
-    if (a.size() != b.size()) return false;
-    const auto ascii_lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
-    return std::equal(a.begin(), a.end(), b.begin(),
-                      [&](char x, char y) { return ascii_lower(x) == ascii_lower(y); });
-}
-
 void apply_balbal_agreement(std::vector<std::string> words,
                             bool is_final,
+                            bool turkish,
                             std::vector<std::string> & previous,
                             std::string & confirmed,
                             std::string & partial) {
@@ -93,7 +79,7 @@ void apply_balbal_agreement(std::vector<std::string> words,
     // Keep it provisional even if it matches the preceding partial decode.
     const size_t limit = words.empty() ? 0 : std::min(previous.size(), words.size() - 1);
     size_t agreed = 0;
-    while (agreed < limit && same_balbal_word(words[agreed], previous[agreed])) ++agreed;
+    while (agreed < limit && assistvoxflow::text::detail::same_agreement_word(words[agreed], previous[agreed], turkish)) ++agreed;
     confirmed = join_words(words, 0, agreed);
     partial = join_words(words, agreed, words.size());
     previous = std::move(words);
@@ -190,18 +176,16 @@ struct avf_stt_stream {
         if (is_balbal) {
             const int32_t max_loops = is_final ? -1 : (is_cpu ? 1 : 2);
             avf_stt_result_t bres{};
+            const std::unique_ptr<avf_stt_result_t, decltype(&avf_stt_result_free)> result(
+                &bres, avf_stt_result_free);
             const auto status = avf_balbal_transcribe_ex(
                 stt->balbal, audio_window.data(), wsize, max_loops, &bres,
                 is_final && adaptive_final_refinement, stt->language.c_str(), &balbal_mel_cache);
-            if (status != AVF_OK) {
-                avf_stt_result_free(&bres);
-                return status;
-            }
+            if (status != AVF_OK) return status;
             if (bres.text) hyp_text = bres.text;
             result_language = bres.language;
-            avf_stt_result_free(&bres);
 
-            apply_balbal_agreement(split_words(hyp_text), is_final, prev_words,
+            apply_balbal_agreement(split_words(hyp_text), is_final, result_language == "tr", prev_words,
                                    newly_committed, trailing_partial);
         } else {
             const int32_t eff_beam = is_final ? std::min<int32_t>(stt->beam_size, 8) : 1;
@@ -344,7 +328,8 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid STT stream mode");
     }
     constexpr int32_t max_pcm_ms = (std::numeric_limits<int>::max)() / 16;
-    const auto window_limit = stt->engine == avf_stt::Engine::Balbal ? 60000 : max_pcm_ms;
+    const auto window_limit = stt->engine == avf_stt::Engine::Balbal
+        ? static_cast<int32_t>(assistvoxflow::stt::balbal_max_single_pass_samples / 16) : max_pcm_ms;
     if (config->max_window_ms > window_limit || config->step_ms > max_pcm_ms) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "STT stream duration exceeds sample count limit");
     }

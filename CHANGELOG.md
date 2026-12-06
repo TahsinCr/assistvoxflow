@@ -6,10 +6,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- Add GTCRN PCM flush to C, C++, Python and Node.js to drain the streaming tail.
 - Report playback frames explicitly discarded by a clear without changing the existing C telemetry structure.
 
 ### Changed
 
+- Align GTCRN streaming PCM to its input and require a reset when switching between PCM and STFT.
+- Bound live utterance duration, pre-roll and STT queue entries within the native replay budget.
 - Require ABI 1.3.0 with matched native libraries and SDKs. Use `avf_session_close(&session)` for terminal C cleanup and `await session.close()` in Node.js.
 - Name Whisper's streaming commit mode `token_timestamps` across the native API, SDKs and Workbench.
 - Validate speech sample magnitudes at standalone VAD, denoising, resampling and audio-processing boundaries.
@@ -23,6 +26,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Keep Python session handles alive until native calls settle, even when an async caller is cancelled.
+- Reject invalid Silero probabilities, protect empty Whisper and streaming Balbal result ownership, and require consecutive high-confidence refinement passes for Balbal early stopping.
+- Compare Turkish case and common composed and decomposed spellings in Balbal partial agreement without changing emitted spelling.
 - Retain session handles until workers stop and report cleanup errors through the SDKs.
 - Contain native VAD, audio and TTS exceptions at the public C boundary. Reset streaming STT after inference failures.
 - Match browser duplex PCM and completion messages to their synthesis request.

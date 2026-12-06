@@ -219,6 +219,9 @@ avf_status_t avf_stt_transcribe_pcm(avf_stt_t * stt,
     std::memset(out_result, 0, sizeof(*out_result));
     if (n_samples == 0) {
         out_result->text = dup_cstr("");
+        if (!out_result->text) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Could not allocate empty STT result");
+        }
         return AVF_OK;
     }
     if (!assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {

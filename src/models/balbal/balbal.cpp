@@ -2,6 +2,7 @@
 #include "core/error.hpp"
 #include "core/pcm_validation.hpp"
 #include "models/balbal/mel_stream_cache.hpp"
+#include "models/stt_window.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -182,8 +183,7 @@ avf_status_t avf_balbal_transcribe_ex(
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
-    constexpr size_t kMaxSinglePassSamples = 16000u * 60u; // Bound the quadratic attention graph
-    if (n_samples > kMaxSinglePassSamples) {
+    if (n_samples > assistvoxflow::stt::balbal_max_single_pass_samples) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
     }
     // The stream validates blocks before appending them to its PCM window.
@@ -818,11 +818,12 @@ avf_status_t avf_balbal_transcribe_ex(
         if (check_stability) {
             bool high_margin = false;
             auto candidate = decode_ctc_greedy(*balbal, probs_host.data(), T_enc, &high_margin);
-            if (high_margin && candidate == previous_text) {
+            if (high_margin && !candidate.empty() && candidate == previous_text) {
                 stable_text = std::move(candidate);
                 break;
             }
             if (high_margin) previous_text = std::move(candidate);
+            else previous_text.clear();
         }
     }
 

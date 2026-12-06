@@ -211,6 +211,11 @@ public:
         check(avf_denoiser_process_pcm(handle_.get(), in_16k, n_samples, out_16k, out_cap, &written));
         return written;
     }
+    size_t flush_pcm(float * out_16k, size_t out_cap) {
+        size_t written = 0;
+        check(avf_denoiser_flush_pcm(handle_.get(), out_16k, out_cap, &written));
+        return written;
+    }
     AudioBuffer denoise_offline(const float * in_16k, size_t n_samples) {
         avf_audio_buffer_t raw{};
         check(avf_denoiser_denoise_offline(handle_.get(), in_16k, n_samples, &raw));

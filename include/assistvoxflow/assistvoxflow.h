@@ -283,18 +283,28 @@ AVF_API avf_status_t avf_denoiser_create(const avf_denoiser_config_t * config,
 AVF_API void avf_denoiser_free(avf_denoiser_t * denoiser);
 AVF_API void avf_denoiser_reset(avf_denoiser_t * denoiser);
 
-/* Processes one 512-FFT (257 complex bins = 514 floats) STFT frame with persistent state. */
+/* Processes one 512-FFT (257 complex bins = 514 floats) STFT frame with persistent state.
+ * Reset the handle before switching between STFT and PCM. */
 AVF_API avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
                                                      const float * spec_frame_257x2,
                                                      float * out_spec_frame_257x2);
 
-/* Streaming 16 kHz mono PCM denoising via internal 512-FFT / 256-hop overlap-add. */
+/* Streaming 16 kHz mono PCM denoising, with a 256-sample lookahead.
+ * Only input-aligned output is emitted. Finish the stream with flush_pcm. */
 AVF_API avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
                                               const float * in_16k_f32,
                                               size_t n_samples,
                                               float * out_16k_f32,
                                               size_t out_capacity,
                                               size_t * out_written);
+/* Drain buffered PCM and reset the stream. Process and flush together emit
+ * exactly as many samples as were submitted. Too little capacity leaves the stream
+ * unchanged. Allow 512 samples if process always drains full hops, or 32256 when
+ * intentionally buffering with limited output capacity. An empty flush emits zero. */
+AVF_API avf_status_t avf_denoiser_flush_pcm(avf_denoiser_t * denoiser,
+                                           float * out_16k_f32,
+                                           size_t out_capacity,
+                                           size_t * out_written);
 
 /* Offline full-waveform denoising for 16 kHz mono float32 PCM. */
 AVF_API avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
@@ -438,6 +448,7 @@ typedef struct avf_audio_proc_config_t {
     float agc2_initial_gain_db;    /* default 8.0f */
 } avf_audio_proc_config_t;
 
+/* Serialize capture, render, configuration, reset and destruction per handle. */
 AVF_API avf_audio_proc_config_t avf_audio_proc_config_default(void);
 AVF_API avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
                                            avf_audio_proc_t ** out_proc);
@@ -502,8 +513,8 @@ typedef struct avf_session_config_t {
 
     /* Turn-taking & utterance segmentation (auto defaults). */
     int32_t end_silence_ms;     /* default 450 ms */
-    int32_t max_utterance_ms;   /* default 15000 ms */
-    int32_t pre_roll_ms;        /* default 200 ms */
+    int32_t max_utterance_ms;   /* 1–30000 ms, default 15000 */
+    int32_t pre_roll_ms;        /* up to 2000 ms, nonpositive selects 200 ms */
 
     avf_session_utterance_callback_t on_utterance;
     avf_stt_stream_callback_t on_partial_transcript;

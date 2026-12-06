@@ -107,6 +107,9 @@ avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t *, const float *, fl
 avf_status_t avf_denoiser_process_pcm(avf_denoiser_t *, const float *, size_t, float *, size_t, size_t * out) {
     return unavailable("GTCRN", out);
 }
+avf_status_t avf_denoiser_flush_pcm(avf_denoiser_t *, float *, size_t, size_t * out) {
+    return unavailable("GTCRN", out);
+}
 avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t *, const float *, size_t, avf_audio_buffer_t * out) {
     return unavailable("GTCRN", out);
 }

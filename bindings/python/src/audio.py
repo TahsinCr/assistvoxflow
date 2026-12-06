@@ -170,6 +170,14 @@ class Denoiser(NativeHandle):
         check(self._lib.avf_denoiser_process_pcm(self._handle, ptr, n, out_ptr, cap, ctypes.byref(written)))
         return out[: int(written.value)]
 
+    def flush_pcm(self) -> Float32Array:
+        """Return the remaining aligned PCM and reset the streaming state."""
+        cap = 512
+        out, out_ptr = empty_c_float_array(cap)
+        written = ctypes.c_size_t()
+        check(self._lib.avf_denoiser_flush_pcm(self._handle, out_ptr, cap, ctypes.byref(written)))
+        return out[: written.value]
+
     def denoise_offline(self, samples_16k: PcmInput) -> AudioData:
         ptr, n, _keep = to_c_float_array(samples_16k)
         buf = AvfAudioBuffer()

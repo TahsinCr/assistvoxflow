@@ -47,6 +47,16 @@ int main() {
     AVF_CHECK(limited.pop().kind == Queue::Kind::Reset);
     AVF_CHECK(limited.pop().kind == Queue::Kind::Partial && limited.empty());
 
+    Queue limited_items(30, 2);
+    AVF_CHECK(limited_items.push_final({1}, {}));
+    AVF_CHECK(limited_items.push_partial(a, 2, {}));
+    AVF_CHECK(limited_items.push_final({2}, {}));
+    AVF_CHECK(!limited_items.push_final({3}, {}));
+    AVF_CHECK(!limited_items.push_final({4}, {}));
+    AVF_CHECK(limited_items.pop().kind == Queue::Kind::Final);
+    AVF_CHECK(limited_items.pop().replay);
+    AVF_CHECK(limited_items.pop().kind == Queue::Kind::Reset && limited_items.empty());
+
     // 1. C++17 RAII wrapper capabilities & device discovery
     const auto caps = avf::capabilities();
     const auto devs = avf::list_devices();
@@ -55,6 +65,10 @@ int main() {
     {
         auto config = avf_session_config_default();
         config.enable_audio_io = false;
+        avf_session_t * invalid = nullptr;
+        config.max_utterance_ms = 45000;
+        AVF_CHECK(avf_session_create(&config, &invalid) == AVF_ERR_INVALID_ARG);
+        config.max_utterance_ms = 30000;
         avf::Session headless(config);
         for (int attempt = 0; attempt < 2; ++attempt) {
             headless.start();

@@ -22,6 +22,12 @@
 } while (0)
 
 int main() {
+    using assistvoxflow::text::detail::same_agreement_word;
+    CHECK(same_agreement_word(u8"İSTANBUL,", "istanbul", true));
+    CHECK(same_agreement_word("I" u8"ŞIK", u8"ışık", true));
+    CHECK(!same_agreement_word("ISIK", "isik", true));
+    CHECK(same_agreement_word("ISIK", "isik", false));
+    CHECK(same_agreement_word(u8"G\u0306U\u0308S\u0327", u8"ğüş", true));
     {
         using assistvoxflow::stt::choose_window_cut;
         std::vector<float> pcm(16000, 0.2f);

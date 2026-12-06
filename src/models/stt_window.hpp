@@ -6,6 +6,8 @@
 
 namespace assistvoxflow::stt {
 
+inline constexpr size_t balbal_max_single_pass_samples = 16000u * 60u;
+
 inline size_t choose_window_cut(const float * audio_window, size_t count) {
     constexpr size_t quiet_span = 1600;
     constexpr size_t search_span = 16000;

@@ -768,18 +768,33 @@ static napi_value js_denoiser_create(napi_env env, napi_callback_info info) {
 
 static napi_value js_denoiser_process_pcm(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value argv[2];
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 2) return NULL;
     avf_denoiser_t * h = (avf_denoiser_t *)unwrap_handle(env, argv[0]);
     if (!h) return NULL;
     const float * ptr = NULL; size_t n = 0;
     if (!get_float32_view(env, argv[1], &ptr, &n)) return NULL;
+    if (n > 16 * 16000) {
+        napi_throw_range_error(env, NULL, "GTCRN accepts up to 16 seconds per call");
+        return NULL;
+    }
     size_t cap = n + 256, written = 0;
-    float * out = (float *)malloc(cap * sizeof(float));
-    avf_status_t st = avf_denoiser_process_pcm(h, ptr, n, out, cap, &written);
-    if (!check_avf(env, st)) { free(out); return NULL; }
-    napi_value res = make_float32_copy(env, out, written);
-    free(out);
-    return res;
+    void * out = NULL;
+    napi_value buffer, result;
+    if (napi_create_arraybuffer(env, cap * sizeof(float), &out, &buffer) != napi_ok) return NULL;
+    if (!check_avf(env, avf_denoiser_process_pcm(h, ptr, n, (float *)out, cap, &written))) return NULL;
+    if (napi_create_typedarray(env, napi_float32_array, written, buffer, 0, &result) != napi_ok) return NULL;
+    return result;
+}
+
+static napi_value js_denoiser_flush_pcm(napi_env env, napi_callback_info info) {
+    size_t argc = 1; napi_value argv[1];
+    if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 1) return NULL;
+    avf_denoiser_t * h = (avf_denoiser_t *)unwrap_handle(env, argv[0]);
+    if (!h) return NULL;
+    float out[512];
+    size_t written = 0;
+    if (!check_avf(env, avf_denoiser_flush_pcm(h, out, sizeof(out) / sizeof(out[0]), &written))) return NULL;
+    return make_float32_copy(env, out, written);
 }
 
 static napi_value js_denoiser_denoise_offline(napi_env env, napi_callback_info info) {
@@ -1987,6 +2002,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         { "audioProcFree", NULL, js_audio_proc_free, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserCreate", NULL, js_denoiser_create, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserProcessPcm", NULL, js_denoiser_process_pcm, NULL, NULL, NULL, napi_default, NULL },
+        { "denoiserFlushPcm", NULL, js_denoiser_flush_pcm, NULL, NULL, NULL, napi_default, NULL },
         { "denoiserDenoiseOffline", NULL, js_denoiser_denoise_offline, NULL, NULL, NULL, napi_default, NULL },
         { "resamplerReset", NULL, js_resampler_reset, NULL, NULL, NULL, napi_default, NULL },
         { "audioProcReset", NULL, js_audio_proc_reset, NULL, NULL, NULL, napi_default, NULL },

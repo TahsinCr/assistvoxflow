@@ -105,16 +105,23 @@ avf_status_t avf_vad_detect(avf_vad_t * vad,
     }
 
     if (!whisper_vad_detect_speech_no_reset(vad->vctx, samples_16k_f32, static_cast<int>(n_samples))) {
+        avf_vad_reset(vad);
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "whisper_vad_detect_speech_no_reset failed");
     }
 
     const int n_probs = whisper_vad_n_probs(vad->vctx);
     const float * probs = whisper_vad_probs(vad->vctx);
     float max_prob = 0.0f;
-    if (probs && n_probs > 0) {
-        for (int i = 0; i < n_probs; ++i) {
-            if (probs[i] > max_prob) max_prob = probs[i];
+    if (!probs || n_probs <= 0) {
+        avf_vad_reset(vad);
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Silero VAD returned no probabilities");
+    }
+    for (int i = 0; i < n_probs; ++i) {
+        if (!(probs[i] >= 0.0f && probs[i] <= 1.0f)) {
+            avf_vad_reset(vad);
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Silero VAD returned an invalid probability");
         }
+        max_prob = std::max(max_prob, probs[i]);
     }
     vad->last_prob = max_prob;
     *out_is_speech = (max_prob >= vad->threshold);

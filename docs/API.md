@@ -79,6 +79,10 @@ The playback discard counter measures frames intentionally removed by a playback
 
 Standalone Silero VAD, GTCRN PCM, WebRTC capture/render and the resampler accept finite float32 PCM in `[-16, 16]` without clipping over-unity input. The GTCRN STFT API accepts finite per-component magnitudes up to `8192`, the unnormalized 512-sample FFT bound for that PCM range. Streaming STT discards the buffered utterance after a processing failure. Replay the utterance to retry. Input validation errors leave the accepted stream state intact.
 
-Reset a streaming GTCRN handle after an inference error before submitting more PCM or STFT. Any samples already reported in the failed PCM call remain valid.
+GTCRN streaming PCM holds one 256-sample hop of lookahead. Process returns aligned output, then `avf_denoiser_flush_pcm()`, `Denoiser.flush_pcm()` or Node's `Denoiser.flushPcm()` emits the remainder and resets the recurrent state. The total output length equals the input length. Reset before changing from PCM to STFT and after an inference error. Reported samples from a failed process call remain valid. Serialize WebRTC APM capture and render on each handle.
+
+Session utterance limits range from 1 to 30,000 ms, with a maximum pre-roll of 2,000 ms. The STT queue bounds both retained PCM and work items. An overloaded partial can be skipped and its final utterance replayed. If a final utterance arrives while the bounded queue is full, the session reports the drop.
+
+Cancelling a Python coroutine awaiting `aspeak()` does not interrupt native synthesis. Use `interrupt()` to stop speech. Close waits for active native uses of the handle, including calls whose coroutine has been cancelled. Invoke lifecycle operations outside session callbacks.
 
 Set `ASSISTVOXFLOW_CACHE` to share a model directory between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.

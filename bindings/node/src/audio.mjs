@@ -72,6 +72,10 @@ export class Denoiser extends NativeHandle {
     return native.denoiserProcessPcm(this._h, samples16k);
   }
 
+  flushPcm() {
+    return native.denoiserFlushPcm(this._h);
+  }
+
   denoiseOffline(samples16k) {
     return native.denoiserDenoiseOffline(this._h, samples16k);
   }

@@ -2,13 +2,72 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace assistvoxflow::text {
 
 namespace detail {
+
+inline uint32_t take_agreement_letter(std::string_view & word, bool turkish) {
+    const auto first = static_cast<unsigned char>(word.front());
+    word.remove_prefix(1);
+    uint32_t letter = first;
+    if (first >= 0xc2 && first <= 0xdf && !word.empty()) {
+        const auto next = static_cast<unsigned char>(word.front());
+        if ((next & 0xc0) == 0x80) {
+            letter = ((first & 0x1f) << 6) | (next & 0x3f);
+            word.remove_prefix(1);
+        }
+    }
+    struct LatinForm { char base; uint32_t mark, upper, lower; };
+    static constexpr LatinForm forms[] = {
+        {'a', 0x0302, 0x00c2, 0x00e2}, {'c', 0x0327, 0x00c7, 0x00e7},
+        {'g', 0x0306, 0x011e, 0x011f}, {'i', 0x0307, 0x0130, 'i'},
+        {'i', 0x0302, 0x00ce, 0x00ee}, {'o', 0x0308, 0x00d6, 0x00f6},
+        {'s', 0x0327, 0x015e, 0x015f}, {'u', 0x0302, 0x00db, 0x00fb},
+        {'u', 0x0308, 0x00dc, 0x00fc},
+    };
+    const bool upper_ascii = letter >= 'A' && letter <= 'Z';
+    const uint32_t ascii_lower = upper_ascii ? letter + ('a' - 'A') : letter;
+    if (word.size() >= 2) {
+        const auto high = static_cast<unsigned char>(word[0]);
+        const auto low = static_cast<unsigned char>(word[1]);
+        if (high == 0xcc && (low & 0xc0) == 0x80) {
+            const uint32_t mark = 0x0300 + (low & 0x3f);
+            for (const auto & form : forms) {
+                if (ascii_lower == static_cast<uint32_t>(form.base) && mark == form.mark) {
+                    word.remove_prefix(2);
+                    return form.lower;
+                }
+            }
+        }
+    }
+    if (letter < 0x80) return turkish && letter == 'I' ? 0x0131 : ascii_lower;
+    for (const auto & form : forms) {
+        if (letter == form.upper) return form.lower;
+    }
+    return letter;
+}
+
+inline bool same_agreement_word(std::string_view a, std::string_view b, bool turkish) {
+    const auto trim = [](std::string_view word) {
+        while (!word.empty() && std::string_view(".,!?;:").find(word.back()) != std::string_view::npos) {
+            word.remove_suffix(1);
+        }
+        return word;
+    };
+    a = trim(a);
+    b = trim(b);
+    if (a == b) return true;
+    while (!a.empty() && !b.empty()) {
+        if (take_agreement_letter(a, turkish) != take_agreement_letter(b, turkish)) return false;
+    }
+    return a.empty() && b.empty();
+}
 
 inline void replace_all(std::string & s, const std::string & from, const std::string & to) {
     if (from.empty()) return;

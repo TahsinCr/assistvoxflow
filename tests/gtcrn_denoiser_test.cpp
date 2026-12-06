@@ -185,6 +185,9 @@ int main() {
                 p50, p99, mx);
     AVF_CHECK(p99 < 16.0);
 
+    size_t written = 0;
+    AVF_CHECK(avf_denoiser_process_pcm(den, in_frame.data(), 1, out_frame.data(), out_frame.size(),
+                                      &written) == AVF_ERR_INVALID_ARG);
     avf_denoiser_reset(den);
 
     std::vector<float> pcm(16000);
@@ -195,15 +198,41 @@ int main() {
     AVF_CHECK(avf_denoiser_denoise_offline(den, pcm.data(), pcm.size(), &out_audio) == AVF_OK);
     AVF_CHECK(out_audio.sample_rate == 16000);
     AVF_CHECK(out_audio.n_samples == pcm.size());
+    for (size_t length : {1u, 255u, 256u, 257u, 512u, 16000u}) {
+        std::vector<float> result(length);
+        size_t processed = 0;
+        for (size_t offset = 0; offset < length;) {
+            const size_t count = std::min<size_t>(317, length - offset);
+            AVF_CHECK(avf_denoiser_process_pcm(den, pcm.data() + offset, count, result.data() + processed,
+                                              length - processed, &written) == AVF_OK);
+            processed += written;
+            offset += count;
+        }
+        AVF_CHECK(avf_denoiser_process_stft_frame(den, in_frame.data(), out_frame.data()) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(processed < length);
+        AVF_CHECK(avf_denoiser_flush_pcm(den, result.data() + processed, length - processed - 1,
+                                        &written) == AVF_ERR_INVALID_ARG);
+        AVF_CHECK(written == 0);
+        AVF_CHECK(avf_denoiser_flush_pcm(den, result.data() + processed, length - processed, &written) == AVF_OK);
+        AVF_CHECK(processed + written == length);
+        avf_audio_buffer_t reference{};
+        AVF_CHECK(avf_denoiser_denoise_offline(den, pcm.data(), length, &reference) == AVF_OK);
+        AVF_CHECK(std::equal(result.begin(), result.end(), reference.samples));
+        avf_audio_buffer_free(&reference);
+        AVF_CHECK(avf_denoiser_flush_pcm(den, nullptr, 0, &written) == AVF_OK && written == 0);
+    }
     avf_audio_buffer_free(&out_audio);
     std::vector<float> buffered(32000);
-    size_t written = 0;
     AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), buffered.size(), nullptr, 0, &written) == AVF_OK);
+    AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), 256, nullptr, 0, &written) == AVF_OK);
     AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), 1, nullptr, 0, &written) == AVF_ERR_INVALID_ARG);
     buffered.resize(256);
     AVF_CHECK(avf_denoiser_process_pcm(den, nullptr, 0, buffered.data(), buffered.size(), &written) == AVF_OK);
     AVF_CHECK(written == 256);
     AVF_CHECK(avf_denoiser_process_pcm(den, buffered.data(), 1, nullptr, 0, &written) == AVF_OK);
+    buffered.resize(32001);
+    AVF_CHECK(avf_denoiser_flush_pcm(den, buffered.data(), buffered.size(), &written) == AVF_OK);
+    AVF_CHECK(written == buffered.size());
     avf_denoiser_free(den);
 
     std::remove(model_path.c_str());

@@ -519,6 +519,8 @@ def _bind_all(lib: CDLL) -> CDLL:
     lib.avf_denoiser_reset.restype = None
     lib.avf_denoiser_process_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_float), c_size_t, POINTER(c_size_t)]
     lib.avf_denoiser_process_pcm.restype = c_int32
+    lib.avf_denoiser_flush_pcm.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(c_size_t)]
+    lib.avf_denoiser_flush_pcm.restype = c_int32
     lib.avf_denoiser_denoise_offline.argtypes = [c_void_p, POINTER(c_float), c_size_t, POINTER(AvfAudioBuffer)]
     lib.avf_denoiser_denoise_offline.restype = c_int32
 

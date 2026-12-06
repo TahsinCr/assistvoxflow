@@ -3,6 +3,7 @@
 #include "core/error.hpp"
 #include "core/pcm_validation.hpp"
 #include "models/denoiser_internal.hpp"
+#include "models/stt_window.hpp"
 #include "models/tts_internal.hpp"
 #include "pipeline/stt_work_queue.hpp"
 
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -45,6 +47,15 @@ thread_local const SessionCall * SessionCall::current = nullptr;
 } // namespace
 
 struct avf_session {
+    static constexpr int32_t max_utterance_limit_ms = 30000;
+    static constexpr int32_t max_pre_roll_ms = 2000;
+    static constexpr size_t kFrame10ms = 160;
+    static constexpr size_t kVadWindow = 512;
+    // Allow the last analysis window and the capture/denoiser tail at stop.
+    static constexpr size_t max_final_samples = max_utterance_limit_ms * 16u + 2 * kVadWindow;
+    static_assert(max_final_samples <= assistvoxflow::stt::balbal_max_single_pass_samples,
+                  "Every queued utterance must fit a Balbal replay");
+
     avf_session_config_t cfg{};
 
     avf_stt_t * stt = nullptr;
@@ -84,7 +95,7 @@ struct avf_session {
     size_t submitted_utterance_samples = 0;
     size_t trailing_silence_samples = 0;
     bool stt_worker_stop = false;
-    assistvoxflow::pipeline::SttWorkQueue stt_work{30u * 16000u};
+    assistvoxflow::pipeline::SttWorkQueue stt_work{max_final_samples};
 
     bool is_assistant_output_active() const {
         if (tts_interrupting.load(std::memory_order_acquire)) return false;
@@ -117,8 +128,6 @@ struct avf_session {
     std::string last_partial_hint;
 
     // 10 ms frame / VAD segmentation state (16 kHz)
-    static constexpr size_t kFrame10ms = 160;
-    static constexpr size_t kVadWindow = 512; // Silero VAD native 32 ms window @ 16 kHz
     struct PreRollRing {
         std::vector<float> buf;
         size_t head = 0;
@@ -197,7 +206,6 @@ struct avf_session {
     PreRollRing pre_roll_ring;
     std::vector<float> utterance_buf;
     std::array<float, kFrame10ms + 256> denoise_scratch{};
-    bool denoiser_primed = false;
     std::vector<float> pending_speech_buf;
     bool in_speech = false;
     int32_t silence_ms = 0;
@@ -401,7 +409,7 @@ struct avf_session {
         if (denoiser) {
             assistvoxflow::audio::DenoiserTail tail;
             size_t count = 0;
-            const auto status = assistvoxflow::audio::finish_denoiser_pcm(*denoiser, tail, count);
+            const auto status = avf_denoiser_flush_pcm(denoiser, tail.data(), tail.size(), &count);
             report_error(status);
             if (status == AVF_OK) {
                 queue_denoised_pcm(tail.data(), count, true);
@@ -439,7 +447,6 @@ struct avf_session {
         last_vad_prob.store(0, std::memory_order_relaxed);
         if (vad) avf_vad_reset(vad);
         if (denoiser) avf_denoiser_reset(denoiser);
-        denoiser_primed = false;
         if (audio_proc) avf_audio_proc_reset(audio_proc);
         if (post_agc_proc) avf_audio_proc_reset(post_agc_proc);
         if (aec_ref_resampler) avf_resampler_reset(aec_ref_resampler);
@@ -573,12 +580,7 @@ struct avf_session {
                 report_error(status);
                 return;
             }
-            // The public streaming denoiser emits an initial preroll hop.
-            // Session queues use input sample zero as their shared origin.
-            const size_t preroll = !denoiser_primed && written != 0
-                ? assistvoxflow::audio::denoiser_hop_samples : 0;
-            denoiser_primed |= written != 0;
-            queue_denoised_pcm(denoise_scratch.data() + preroll, written - preroll);
+            queue_denoised_pcm(denoise_scratch.data(), written);
             if (cfg.denoise_mode == AVF_DENOISE_STT_ONLY) vad_fifo.push(cur, valid_samples);
             if (cfg.denoise_mode == AVF_DENOISE_VAD_ONLY) stt_fifo.push(cur, valid_samples);
         } else {
@@ -740,7 +742,8 @@ struct avf_session {
                     if (last_hint_utterance == capture_context.utterance) hint_copy = last_partial_hint;
                 }
                 if (ends_with_continuation_hint(hint_copy)) {
-                    eff_end_silence_ms = std::min(cfg.end_silence_ms + 350, eff_end_silence_ms + 250);
+                    eff_end_silence_ms = static_cast<int32_t>(std::min<int64_t>(
+                        static_cast<int64_t>(eff_end_silence_ms) + 250, (std::numeric_limits<int32_t>::max)()));
                 }
             }
 
@@ -926,6 +929,12 @@ avf_status_t avf_session_create(const avf_session_config_t * config,
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_session_config_t");
     }
     *out_session = nullptr;
+    if (config->max_utterance_ms <= 0 || config->max_utterance_ms > avf_session::max_utterance_limit_ms) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Session utterance limit must be in [1, 30000] ms");
+    }
+    if (config->pre_roll_ms > avf_session::max_pre_roll_ms) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Session pre-roll must be at most 2000 ms");
+    }
     if (config->denoise_mode < AVF_DENOISE_OFF || config->denoise_mode > AVF_DENOISE_FULL) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid session denoise mode");
     }

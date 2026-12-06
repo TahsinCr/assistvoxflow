@@ -152,6 +152,7 @@ export class Denoiser {
   private constructor();
   static create(opts?: DenoiserOptions): Promise<Denoiser>;
   processPcm(samples16k: Float32Array): Float32Array;
+  flushPcm(): Float32Array;
   denoiseOffline(samples16k: Float32Array): Float32Array;
   reset(): void;
   readonly closed: boolean;

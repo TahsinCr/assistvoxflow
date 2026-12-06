@@ -35,6 +35,8 @@ struct avf_denoiser {
     std::array<float, kGtcrnHop> overlap_buf{};
     std::vector<float> in_fifo;
     size_t in_fifo_head = 0;
+    enum class StreamMode { Idle, Pcm, Stft };
+    StreamMode mode = StreamMode::Idle;
     bool has_previous_hop = false;
     bool streaming_faulted = false;
     std::array<float, kGtcrnFft> windowed{};
@@ -55,6 +57,7 @@ struct avf_denoiser {
         in_fifo.clear();
         in_fifo_head = 0;
         has_previous_hop = false;
+        mode = StreamMode::Idle;
     }
 
     void process_hop(
@@ -92,6 +95,27 @@ struct avf_denoiser {
             overlap[i] = ifft_out[kGtcrnHop + i] * window[kGtcrnHop + i];
         }
     }
+
+    void drain_full_hops(float * out, size_t capacity, size_t & written) {
+        while (in_fifo.size() - in_fifo_head >= kGtcrnHop) {
+            if (has_previous_hop && capacity - written < kGtcrnHop) break;
+            process_hop(*session, in_fifo.data() + in_fifo_head, previous_hop, overlap_buf,
+                        has_previous_hop ? out + written : nullptr);
+            if (has_previous_hop) written += kGtcrnHop;
+            has_previous_hop = true;
+            in_fifo_head += kGtcrnHop;
+        }
+        if (in_fifo_head == in_fifo.size()) {
+            in_fifo.clear();
+            in_fifo_head = 0;
+        } else if (in_fifo_head >= 16384) {
+            const size_t remaining = in_fifo.size() - in_fifo_head;
+            std::memmove(in_fifo.data(), in_fifo.data() + in_fifo_head, remaining * sizeof(float));
+            in_fifo.resize(remaining);
+            in_fifo_head = 0;
+        }
+    }
+
 };
 
 extern "C" {
@@ -160,6 +184,10 @@ avf_status_t avf_denoiser_process_stft_frame(avf_denoiser_t * denoiser,
     if (!assistvoxflow::core::valid_signal(spec_frame_257x2, 2 * kGtcrnBins, 16.0f * kGtcrnFft)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid GTCRN STFT sample magnitude");
     }
+    if (denoiser->mode == avf_denoiser::StreamMode::Pcm) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Reset GTCRN before switching to STFT");
+    }
+    denoiser->mode = avf_denoiser::StreamMode::Stft;
     try {
         denoiser->session->process_stft_frame(spec_frame_257x2, out_spec_frame_257x2);
         assistvoxflow::core::clear_last_error();
@@ -184,6 +212,9 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
     if (denoiser->streaming_faulted) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
     }
+    if (denoiser->mode == avf_denoiser::StreamMode::Stft) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Reset GTCRN before switching to PCM");
+    }
     constexpr size_t max_pending = 2 * 16000;
     constexpr size_t max_batch = 16 * 16000;
     const size_t pending = denoiser->in_fifo.size() - denoiser->in_fifo_head;
@@ -200,34 +231,55 @@ avf_status_t avf_denoiser_process_pcm(avf_denoiser_t * denoiser,
             denoiser->in_fifo.insert(denoiser->in_fifo.end(), in_16k_f32, in_16k_f32 + n_samples);
         }
 
-        size_t consumed = denoiser->in_fifo_head;
-        size_t written = 0;
-        while (denoiser->in_fifo.size() - consumed >= kGtcrnHop &&
-               out_capacity - written >= kGtcrnHop) {
-            denoiser->process_hop(
-                *denoiser->session,
-                denoiser->in_fifo.data() + consumed,
-                denoiser->previous_hop,
-                denoiser->overlap_buf,
-                out_16k_f32 + written);
-            denoiser->has_previous_hop = true;
-            consumed += kGtcrnHop;
-            written += kGtcrnHop;
-            denoiser->in_fifo_head = consumed;
-            *out_written = written;
-        }
+        if (n_samples != 0) denoiser->mode = avf_denoiser::StreamMode::Pcm;
+        denoiser->drain_full_hops(out_16k_f32, out_capacity, *out_written);
+        assistvoxflow::core::clear_last_error();
+        return AVF_OK;
+    } catch (...) {
+        denoiser->streaming_faulted = true;
+        return assistvoxflow::core::exception_status();
+    }
+}
 
-        denoiser->in_fifo_head = consumed;
-        if (denoiser->in_fifo_head == denoiser->in_fifo.size()) {
-            denoiser->in_fifo.clear();
-            denoiser->in_fifo_head = 0;
-        } else if (denoiser->in_fifo_head >= 16384) {
-            const size_t rem = denoiser->in_fifo.size() - denoiser->in_fifo_head;
-            std::memmove(denoiser->in_fifo.data(), denoiser->in_fifo.data() + denoiser->in_fifo_head, rem * sizeof(float));
-            denoiser->in_fifo.resize(rem);
-            denoiser->in_fifo_head = 0;
+avf_status_t avf_denoiser_flush_pcm(avf_denoiser_t * denoiser, float * out_pcm,
+                                   size_t out_capacity, size_t * out_written) {
+    if (out_written) *out_written = 0;
+    if (!denoiser || !denoiser->session || !out_written || (!out_pcm && out_capacity != 0)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid GTCRN flush arguments");
+    }
+    if (denoiser->streaming_faulted) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
+    }
+    if (denoiser->mode == avf_denoiser::StreamMode::Stft) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "GTCRN PCM flush requires a PCM stream");
+    }
+    const size_t pending = denoiser->in_fifo.size() - denoiser->in_fifo_head;
+    const size_t remaining = pending + (denoiser->has_previous_hop ? kGtcrnHop : 0);
+    if (remaining > out_capacity) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Insufficient GTCRN PCM flush capacity");
+    }
+    try {
+        size_t written = 0;
+        if (remaining != 0) {
+            denoiser->drain_full_hops(out_pcm, out_capacity, written);
+            const size_t tail = denoiser->in_fifo.size() - denoiser->in_fifo_head;
+            auto & session = *denoiser->session;
+            std::array<float, kGtcrnHop> hop, output;
+            if (tail != 0) {
+                std::copy_n(denoiser->in_fifo.data() + denoiser->in_fifo_head, tail, hop.begin());
+                std::fill(hop.begin() + tail, hop.end(), 0.0f);
+                denoiser->process_hop(session, hop.data(), denoiser->previous_hop, denoiser->overlap_buf,
+                                      denoiser->has_previous_hop ? out_pcm + written : nullptr);
+                if (denoiser->has_previous_hop) written += kGtcrnHop;
+            }
+            hop.fill(0.0f);
+            denoiser->process_hop(session, hop.data(), denoiser->previous_hop, denoiser->overlap_buf, output.data());
+            const size_t emit = remaining - written;
+            std::copy_n(output.data(), emit, out_pcm + written);
+            session.reset();
+            denoiser->reset_streaming_pcm();
         }
-        *out_written = written;
+        *out_written = remaining;
         assistvoxflow::core::clear_last_error();
         return AVF_OK;
     } catch (...) {
@@ -295,37 +347,3 @@ avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
 }
 
 } // extern "C"
-
-namespace assistvoxflow::audio {
-
-avf_status_t finish_denoiser_pcm(avf_denoiser_t & denoiser, DenoiserTail & out, size_t & written) {
-    written = 0;
-    if (denoiser.streaming_faulted) {
-        return core::fail(AVF_ERR_RUNTIME, "Reset the denoiser before continuing streaming inference");
-    }
-    const size_t pending = denoiser.in_fifo.size() - denoiser.in_fifo_head;
-    if (!denoiser.has_previous_hop && pending == 0) return AVF_OK;
-    if (pending >= kGtcrnHop) {
-        return core::fail(AVF_ERR_RUNTIME, "Denoiser has unprocessed full hops at session stop");
-    }
-    try {
-        std::array<float, kGtcrnHop> hop{};
-        auto & sess = *denoiser.session;
-        if (pending != 0) {
-            std::copy_n(denoiser.in_fifo.data() + denoiser.in_fifo_head, pending, hop.data());
-            denoiser.process_hop(sess, hop.data(), denoiser.previous_hop, denoiser.overlap_buf,
-                                 denoiser.has_previous_hop ? out.data() : nullptr);
-            if (denoiser.has_previous_hop) written = kGtcrnHop;
-            hop.fill(0.0f);
-        }
-        denoiser.process_hop(sess, hop.data(), denoiser.previous_hop, denoiser.overlap_buf, out.data() + written);
-        written += pending == 0 ? kGtcrnHop : pending;
-        return AVF_OK;
-    } catch (const std::exception & e) {
-        denoiser.streaming_faulted = true;
-        written = 0;
-        return core::fail(AVF_ERR_RUNTIME, e.what());
-    }
-}
-
-} // namespace assistvoxflow::audio

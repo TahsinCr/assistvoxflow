@@ -23,21 +23,24 @@ public:
         Context context{};
     };
 
-    explicit SttWorkQueue(size_t sample_limit) : sample_limit_(sample_limit) {}
+    explicit SttWorkQueue(size_t sample_limit, size_t item_limit = 128)
+        : sample_limit_(sample_limit), item_limit_(item_limit) {}
 
     bool push_partial(const float * pcm, size_t size, Context context) {
         if (replay_) return false;
-        if (size > sample_limit_ - queued_samples_) {
+        if (size == 0) return true;
+        const bool extend = !work_.empty() && work_.back().kind == Kind::Partial;
+        if (size > sample_limit_ - queued_samples_ || (!extend && work_.size() >= item_limit_)) {
             // Free the queued suffix of this utterance. The capture thread
             // still owns the complete final PCM and can submit it for replay.
-            if (!work_.empty() && work_.back().kind == Kind::Partial) {
+            if (extend) {
                 queued_samples_ -= work_.back().pcm.size();
                 work_.pop_back();
             }
             replay_ = true;
             return false;
         }
-        if (work_.empty() || work_.back().kind != Kind::Partial) {
+        if (!extend) {
             work_.push_back({Kind::Partial, {}, false, context});
         }
         auto & pending = work_.back().pcm;
@@ -48,12 +51,13 @@ public:
 
     bool push_final(std::vector<float> pcm, Context context) {
         if (!work_.empty() && work_.back().kind == Kind::Partial &&
-            pcm.size() > sample_limit_ - queued_samples_) {
+            (pcm.size() > sample_limit_ - queued_samples_ || work_.size() >= item_limit_)) {
             queued_samples_ -= work_.back().pcm.size();
             work_.pop_back();
             replay_ = true;
         }
-        if (pcm.size() > sample_limit_ - queued_samples_) {
+        if (pcm.size() > sample_limit_ - queued_samples_ || work_.size() >= item_limit_) {
+            // One extra marker can signal overload even if the item budget is full.
             if (work_.empty() || work_.back().kind != Kind::Reset) {
                 work_.push_back({Kind::Reset, {}, false});
             }
@@ -85,6 +89,7 @@ public:
 private:
     std::deque<Work> work_;
     size_t sample_limit_;
+    size_t item_limit_;
     size_t queued_samples_ = 0;
     bool replay_ = false;
 };
