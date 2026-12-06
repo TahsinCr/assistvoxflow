@@ -23,7 +23,7 @@ extern "C" {
 #  define AVF_API
 #endif
 
-#define AVF_VERSION_STRING "1.3.0-beta"
+#define AVF_VERSION_STRING "1.3.0"
 
 #define AVF_ABI_VERSION_MAJOR 1
 #define AVF_ABI_VERSION_MINOR 3

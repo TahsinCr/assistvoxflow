@@ -20,11 +20,11 @@ AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işlem
 | Konuşma tanıma | Whisper ve iki dilli Türkçe/İngilizce Balbal. Toplu ve akış halinde tanıma. |
 | Konuşma sentezi | Supertonic 3. Uyarlanabilir metin bölümleme ile toplu ve akış halinde PCM çıktısı. |
 | Ses işleme | Silero VAD, GTCRN gürültü azaltma, WebRTC AEC3/AGC2, yüksek geçiren filtre ve yeniden örnekleme. |
-| Canlı oturumlar | Çift yönlü ses alma ve oynatma, yapılandırılabilir konuşarak kesme (barge-in) ve konuşma olayları. Çift yönlü çalışma ve barge-in bu beta sürümünde deneyseldir. |
+| Canlı oturumlar | Çift yönlü ses alma ve oynatma, yapılandırılabilir konuşarak kesme (barge-in) ve konuşma olayları. Çift yönlü çalışma ve barge-in deneysel durumdadır. |
 
-## Beta sürümünü kurma
+## AssistVoxFlow 1.3.0 kurulumu
 
-Beta yayımlandığında platformunuza ait yerel arşivi [GitHub sürüm sayfasından][version-url] indirip açın. Arşivde komut satırı aracı, C/C++ başlıkları, paylaşılan çalışma zamanı ve Node-API eklentisi bulunur. PyPI ve npm paketleri SDK ile model kataloğunu içerir. İlgili SDK’yı kurup arşivdeki çalışma zamanının veya eklentinin yolunu aşağıdaki gibi ayarlayın. Yayından önce betayı kaynak koddan derleyerek deneyebilirsiniz.
+1.3.0 yayımlandığında platformunuza ait yerel arşivi [GitHub sürüm sayfasından][version-url] indirip açın. Arşivde komut satırı aracı, C/C++ başlıkları, paylaşılan çalışma zamanı ve Node-API eklentisi bulunur. PyPI ve npm paketleri SDK ile model kataloğunu içerir. İlgili SDK’yı kurup arşivdeki çalışma zamanının veya eklentinin yolunu aşağıdaki gibi ayarlayın. Yayından önce 1.3.0 sürümünü kaynak koddan derleyebilirsiniz.
 
 | Platform | `ASSISTVOXFLOW_LIB` için çalışma zamanı | `ASSISTVOXFLOW_NODE_ADDON` için eklenti |
 | --- | --- | --- |
@@ -33,8 +33,8 @@ Beta yayımlandığında platformunuza ait yerel arşivi [GitHub sürüm sayfas�
 | Windows x86-64 | `bin/assistvoxflow.dll` | `bin/assistvoxflow_node.node` |
 
 ```sh
-python -m pip install --pre assistvoxflow
-npm install assistvoxflow@beta
+python -m pip install assistvoxflow==1.3.0
+npm install assistvoxflow@1.3.0
 assistvoxflow --version
 ```
 
@@ -95,7 +95,7 @@ cmake --build --preset release-cpu --parallel
 npm pack
 ```
 
-Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.3.0-beta.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
+Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.3.0.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
 
 ```ts
 import { STT } from 'assistvoxflow/stt';
@@ -132,15 +132,15 @@ AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenler
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.2.0-beta
+[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.3.0
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
 [pypi-shield]: https://img.shields.io/pypi/v/assistvoxflow?style=for-the-badge&label=PyPI%20release&logo=pypi&logoColor=white&color=3775A9
-[pypi-url]: https://pypi.org/project/assistvoxflow/1.2.0b0/
-[npm-shield]: https://img.shields.io/npm/v/assistvoxflow/beta?style=for-the-badge&label=npm%20release&logo=npm&logoColor=white&color=CB3837
-[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.2.0-beta
+[pypi-url]: https://pypi.org/project/assistvoxflow/1.3.0/
+[npm-shield]: https://img.shields.io/npm/v/assistvoxflow/latest?style=for-the-badge&label=npm%20release&logo=npm&logoColor=white&color=CB3837
+[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.3.0
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge

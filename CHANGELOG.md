@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-06
+
 ### Added
 
 - Add GTCRN PCM flush to C, C++, Python and Node.js to drain the streaming tail.
@@ -16,13 +18,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Require ABI 1.3.0 with matched native libraries and SDKs. Use `avf_session_destroy(&session)` for terminal C cleanup and `await session.close()` in Node.js. DSP reset functions report their status.
 - Name Whisper's streaming commit mode `token_timestamps` across the native API, SDKs and Workbench.
 - Validate speech sample magnitudes at standalone VAD, denoising, resampling and audio-processing boundaries.
-
 - Run Workbench browser synthesis on a dedicated worker so capture can continue during inference.
 - Pin catalog artifacts and verify SHA-256 on each cache resolution. Record source hashes, converter source identity and source precision in converted Balbal GGUF files.
 - Reduce redundant work in the Balbal mel frontend while preserving whole-window normalization.
 - Reuse stable Balbal log-mel frames across streaming updates while recomputing the current window's normalization.
 - Resample decoded audio in blocks and reuse the playback resampling buffer across chunks of a synthesis.
-- Skip unused stereo sinc interpolation at exact phases and retain only the latest callback result during Python streaming STT calls.
+- Skip unused sinc interpolation at exact phases and process both stereo channels together at fractional phases.
+- Retain only the latest callback result during Python streaming STT calls.
 
 ### Fixed
 
@@ -36,11 +38,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Retain session handles until workers stop and report cleanup errors through the SDKs.
 - Contain native VAD, audio and TTS exceptions at the public C boundary. Reset streaming STT after inference failures.
 - Match browser duplex PCM and completion messages to their synthesis request.
-
 - Preserve stream state when an STT transcript callback attempts a reentrant operation.
 - Keep the session STT queue's sample count and replay state consistent when queuing a final utterance fails.
 - Keep the first streaming STT deadline when a step arrives before the model's minimum audio window.
-- Drain final utterances and retain accepted transcripts during Node.js `VoiceSession.closeAsync()`.
+- Drain final utterances and retain accepted transcripts during Node.js `VoiceSession.close()`.
 - Skip unused phase interpolation for mono sinc output at exact phases and decode directly into available PCM storage when sample rates match.
 - Match the Balbal ONNX frontend's mel-frame normalization and preserve headroom while rejecting invalid STT and session PCM before neural processing.
 - Report terminal session cleanup failures through the SDKs and contain exceptions at native speech and audio entry points.
@@ -61,6 +62,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Replay failed streaming recognition from the retained final PCM and give the final callback the same trimmed utterance sent for recognition.
 - Preserve playback errors, use the actual device stream rate for synthesis and AEC, and downmix render taps using their channel count. Reject decoder failures and truncated RIFF audio.
 - Validate Balbal exporter weights and architecture. Pin Hugging Face Whisper inputs, support indexed safetensors shards and reject incompatible output projections.
+
+### Known limitations
+
+- Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target audio routing and devices.
 
 ## [1.2.0-beta] - 2026-12-03
 
@@ -184,7 +189,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target microphone, playback device, and audio routing before relying on it.
 
-[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.2.0-beta...main
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.3.0...main
+[1.3.0]: https://github.com/TahsinCr/assistvoxflow/compare/v1.2.0-beta...v1.3.0
 [1.2.0-beta]: https://github.com/TahsinCr/assistvoxflow/compare/v1.1.0-beta...v1.2.0-beta
 [1.1.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.1.0-beta
 [1.0.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.0.0-beta
