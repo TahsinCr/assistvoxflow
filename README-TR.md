@@ -4,7 +4,7 @@
 [![Python 3.10+][python-shield]][python-url]
 [![Node.js 18+][node-shield]][node-url]
 [![PyPI][pypi-shield]][pypi-url]
-[![NPM][npm-shield]][npm-url]
+[![npm][npm-shield]][npm-url]
 [![C99 / C++17][native-shield]][api-url]
 [![TypeScript tanımları][typescript-shield]][api-url]
 [![GPL-3.0-only][license-shield]][license-url]
@@ -137,9 +137,9 @@ AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenler
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
-[pypi-shield]: https://img.shields.io/pypi/v/assistvoxflow?style=for-the-badge&label=PyPI%20release&logo=pypi&logoColor=white&color=3775A9
+[pypi-shield]: https://img.shields.io/badge/PyPI-1.3.0-3775A9?style=for-the-badge&logo=pypi&logoColor=white
 [pypi-url]: https://pypi.org/project/assistvoxflow/1.3.0/
-[npm-shield]: https://img.shields.io/npm/v/assistvoxflow/latest?style=for-the-badge&label=npm%20release&logo=npm&logoColor=white&color=CB3837
+[npm-shield]: https://img.shields.io/badge/npm-1.3.0-CB3837?style=for-the-badge&logo=npm&logoColor=white
 [npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.3.0
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
