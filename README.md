@@ -11,7 +11,7 @@
 
 **English** | [Türkçe][readme-tr]
 
-[API guide][api-url] · [Build and release guide][build-url] · [Changelog][changelog-url] · [Benchmarks][benchmarks-url] · [Fork][fork-url] · [Issues][issues-url]
+[API guide][api-url] · [Build and release guide][build-url] · [Changelog][changelog-url] · [Fork][fork-url] · [Issues][issues-url]
 
 AssistVoxFlow is a native runtime for local speech recognition, speech synthesis, and real-time audio processing. It provides a C99 API, a C++17 RAII wrapper, typed Python and Node.js SDKs, a CLI, and a browser Workbench. Inference runs locally once model files are available.
 
@@ -145,6 +145,5 @@ AssistVoxFlow is [GPL-3.0-only](https://github.com/TahsinCr/assistvoxflow/blob/m
 [api-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/API.md
 [build-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/BUILDING.md
 [changelog-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/CHANGELOG.md
-[benchmarks-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/benchmarks/README.md
 [fork-url]: https://github.com/TahsinCr/assistvoxflow/fork
 [issues-url]: https://github.com/TahsinCr/assistvoxflow/issues

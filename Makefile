@@ -78,10 +78,6 @@ e2e: ## Run pure functional E2E suite (Python + Node.js + CLI)
 	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
 		python3 tools/e2e/run_e2e.py
 
-benchmark: ## Run configurable hardware/model benchmark suite (ARGS="--suite tts,stt --runs 5 ...")
-	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
-		python3 benchmarks/run_benchmark.py $(ARGS)
-
 install: ## Install AssistVoxFlow headers, libraries, CMake config, and CLI to $(PREFIX)
 	cmake --install $(BUILD_DIR) --prefix $(PREFIX)
 

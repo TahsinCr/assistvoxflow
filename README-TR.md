@@ -11,7 +11,7 @@
 
 [English][readme-en] | **Türkçe**
 
-[API rehberi][api-url] · [Derleme ve yayın rehberi][build-url] · [Değişiklik günlüğü][changelog-url] · [Performans ölçümleri][benchmarks-url] · [Fork][fork-url] · [Sorun bildirimi][issues-url]
+[API rehberi][api-url] · [Derleme ve yayın rehberi][build-url] · [Değişiklik günlüğü][changelog-url] · [Fork][fork-url] · [Sorun bildirimi][issues-url]
 
 AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işleme için yerel bir çalışma zamanı sunar. C99 API’si, C++17 RAII sarmalayıcısı, tip tanımlı Python ve Node.js SDK’ları, komut satırı aracı ve tarayıcıdan erişilen Workbench içerir. Model dosyaları hazır olduğunda çıkarım yerelde çalışır.
 
@@ -145,7 +145,6 @@ AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenler
 [api-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/API.md
 [build-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/docs/BUILDING.md
 [changelog-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/CHANGELOG.md
-[benchmarks-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/benchmarks/README.md
 [fork-url]: https://github.com/TahsinCr/assistvoxflow/fork
 [issues-url]: https://github.com/TahsinCr/assistvoxflow/issues
 [models-url]: https://github.com/TahsinCr/assistvoxflow/blob/main/manifests/models.catalog.json

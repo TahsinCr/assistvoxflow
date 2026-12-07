@@ -1,4 +1,3 @@
 include CHANGELOG.md CONTRIBUTING.md README-TR.md SECURITY.md
-include benchmarks/README.md
 recursive-include docs *.md
 include manifests/models.catalog.json

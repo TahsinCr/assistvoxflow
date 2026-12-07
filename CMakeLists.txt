@@ -440,6 +440,5 @@ install(FILES LICENSE NOTICE COPYRIGHT README.md CHANGELOG.md CONTRIBUTING.md SE
     DESTINATION "${AVF_INSTALL_DATA_DIR}"
 )
 install(DIRECTORY docs DESTINATION "${AVF_INSTALL_DATA_DIR}")
-install(FILES benchmarks/README.md DESTINATION "${AVF_INSTALL_DATA_DIR}/benchmarks")
 install(FILES manifests/models.catalog.json DESTINATION "${AVF_INSTALL_DATA_DIR}/manifests")
 install(DIRECTORY manifests/licenses DESTINATION "${AVF_INSTALL_DATA_DIR}/manifests")

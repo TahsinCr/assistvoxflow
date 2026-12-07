@@ -49,7 +49,6 @@
     "README-TR.md",
     "COPYRIGHT",
     "docs/*.md",
-    "benchmarks/README.md",
     "manifests/licenses/*"
   ],
   "repository": {
