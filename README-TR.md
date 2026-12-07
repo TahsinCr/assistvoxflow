@@ -122,10 +122,6 @@ int main() {
 }
 ```
 
-## Workbench
-
-`make workbench` model yönetimi, canlı konuşma tanıma ve sentez, ses işleme, kaynak kullanımı ve performans ölçümleri için yerel tarayıcı arayüzünü başlatır. Yerel Node eklentisi ile Workbench sunucusunun ve web uygulamasının bağımlılıkları gerekir. Kurulum ve doğrulama adımları [derleme rehberinde][build-url] bulunur.
-
 ## Lisans
 
 AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenlere ilişkin atıflar için [NOTICE][notice-url] ve [üçüncü taraf lisanslarına][third-party-url] bakın. Proje politikaları [katkı rehberinde][contributing-url] ve [güvenlik politikasında][security-url] yer alır.

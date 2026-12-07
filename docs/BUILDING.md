@@ -123,21 +123,9 @@ A [vcpkg overlay port](https://learn.microsoft.com/en-us/vcpkg/concepts/overlay-
 
 [Conan Center](https://github.com/conan-io/conan-center-index/tree/master/docs/adding_packages) also accepts recipes through pull requests and builds packages for supported compiler and platform profiles. A vcpkg overlay is a smaller first step for this repository because it can use the existing CMake install rules.
 
-## Workbench and model-backed tests
-
-The Workbench frontend requires Node.js 20.19 or newer on the 20.x line, or Node.js 22.12 and newer. CI tests the Workbench with Node.js 22.
-
-```sh
-npm ci --prefix tools/workbench/server
-npm ci --prefix tools/workbench/web
-make workbench
-```
+## Model-backed tests
 
 Run `make test`, `make test-python`, and `make test-node` for the local suites. Run `make e2e` for real-model Python, Node, and CLI checks after the quick model set is available. Some native engine tests use optional local model and audio fixtures.
-
-With the Workbench server built, set `ASSISTVOXFLOW_NODE_ADDON` to the local addon and run
-`node --test tools/workbench/server/test/duplex-lifecycle.test.mjs` to exercise browser
-duplex reconnects with the Balbal Manas Q8_0, Supertonic Q8_0, and Silero models in `data/models`.
 
 ### Local model conversion
 

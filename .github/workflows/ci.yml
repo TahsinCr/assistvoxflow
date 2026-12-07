@@ -121,15 +121,6 @@ jobs:
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
-      - name: Test real-model Workbench duplex
-        if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
-        shell: bash
-        run: |
-          npm ci --prefix tools/workbench/server
-          npm run build --prefix tools/workbench/server
-          addon="$(find "$PWD/build-ci/installed" -name assistvoxflow_node.node -print -quit)"
-          test -n "$addon"
-          ASSISTVOXFLOW_NODE_ADDON="$addon" node --test tools/workbench/server/test/duplex-lifecycle.test.mjs
       - uses: actions/upload-artifact@v7
         if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:
@@ -220,28 +211,3 @@ jobs:
       - run: python -m pip install numpy pyright
       - run: pyright
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
-
-  workbench:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: tools/workbench/*/package-lock.json
-      - name: Build Workbench
-        run: |
-          npm ci --prefix tools/workbench/web
-          npm run build --prefix tools/workbench/web
-          npm ci --prefix tools/workbench/server
-          npm run build --prefix tools/workbench/server
-      - name: Test server and SPA routing
-        run: |
-          PORT=8765 node tools/workbench/server/dist/index.js &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8765/ -o "$RUNNER_TEMP/workbench-index.html"
-          curl --fail --silent --show-error http://127.0.0.1:8765/workbench/test -o "$RUNNER_TEMP/workbench-route.html"
-          cmp "$RUNNER_TEMP/workbench-index.html" "$RUNNER_TEMP/workbench-route.html"
-          curl --fail --silent --show-error http://127.0.0.1:8765/api/config -o /dev/null

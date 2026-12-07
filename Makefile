@@ -22,7 +22,7 @@ CMAKE_COMMON_FLAGS := \
 	-DAVF_ENABLE_TESTS=ON
 
 .PHONY: help all build shared static cpu debug cli node \
-        test test-python test-node validate download-models e2e workbench install \
+        test test-python test-node validate download-models e2e install \
         check-updates clean distclean
 
 help: ## Show available build, test, and maintenance targets
@@ -81,9 +81,6 @@ e2e: ## Run pure functional E2E suite (Python + Node.js + CLI)
 benchmark: ## Run configurable hardware/model benchmark suite (ARGS="--suite tts,stt --runs 5 ...")
 	env -u VK_LOADER_DRIVERS_DISABLE ASSISTVOXFLOW_LIB="$(CURDIR)/$(BUILD_DIR)/libassistvoxflow.so" \
 		python3 benchmarks/run_benchmark.py $(ARGS)
-
-workbench: ## Launch AssistVoxFlow Engineering Workbench UI on http://127.0.0.1:8765
-	./tools/workbench.sh
 
 install: ## Install AssistVoxFlow headers, libraries, CMake config, and CLI to $(PREFIX)
 	cmake --install $(BUILD_DIR) --prefix $(PREFIX)

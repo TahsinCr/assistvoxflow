@@ -122,10 +122,6 @@ int main() {
 }
 ```
 
-## Workbench
-
-`make workbench` starts the local browser interface for model management, live STT/TTS, audio processing, resource telemetry, and benchmarks. It requires the native Node addon and the Workbench server and web dependencies. The build guide covers setup and local verification.
-
 ## License
 
 AssistVoxFlow is [GPL-3.0-only](https://github.com/TahsinCr/assistvoxflow/blob/main/LICENSE). See [NOTICE](https://github.com/TahsinCr/assistvoxflow/blob/main/NOTICE) and [third-party licenses](https://github.com/TahsinCr/assistvoxflow/tree/main/manifests/licenses) for component attribution. See [Contributing](https://github.com/TahsinCr/assistvoxflow/blob/main/CONTRIBUTING.md) and [Security](https://github.com/TahsinCr/assistvoxflow/blob/main/SECURITY.md) for project policies.

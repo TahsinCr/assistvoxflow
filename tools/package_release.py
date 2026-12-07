@@ -57,14 +57,7 @@ def version(*, published: bool = False) -> str:
         versions[f"{readme} release link"] = (
             read_match(readme, r"^\[version-url\]: \S+/releases/tag/v(\S+)$"), latest
         )
-    for directory in ("", "tools/workbench/server/", "tools/workbench/web/"):
-        metadata = directory + "package.json"
-        versions[metadata] = (json.loads((ROOT / metadata).read_text(encoding="utf-8"))["version"], release)
-        if directory:
-            lock = directory + "package-lock.json"
-            contents = json.loads((ROOT / lock).read_text(encoding="utf-8"))
-            versions[lock] = (contents["version"], release)
-            versions[f"{lock} root package"] = (contents["packages"][""]["version"], release)
+    versions["package.json"] = (json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"], release)
     mismatches = {path: (actual, expected) for path, (actual, expected) in versions.items() if actual != expected}
     if mismatches:
         raise RuntimeError(f"Version mismatch (actual, expected): {mismatches}")
