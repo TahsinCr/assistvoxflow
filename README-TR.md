@@ -13,7 +13,7 @@
 
 [API rehberi][api-url] · [Derleme ve yayın rehberi][build-url] · [Değişiklik günlüğü][changelog-url] · [Fork][fork-url] · [Sorun bildirimi][issues-url]
 
-AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işleme için yerel bir çalışma zamanı sunar. C99 API’si, C++17 RAII sarmalayıcısı, tip tanımlı Python ve Node.js SDK’ları, komut satırı aracı ve tarayıcıdan erişilen Workbench içerir. Model dosyaları hazır olduğunda çıkarım yerelde çalışır.
+AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işleme için yerel bir çalışma zamanı sunar. C99 API’si, C++17 RAII sarmalayıcısı, tip tanımlı Python ve Node.js SDK’ları ve bir komut satırı aracı içerir. Model dosyaları hazır olduğunda çıkarım yerelde çalışır.
 
 | Kullanım alanı | Bileşenler |
 | --- | --- |

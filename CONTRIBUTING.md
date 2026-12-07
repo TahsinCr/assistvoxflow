@@ -16,9 +16,6 @@ make test-python
 
 # Run Node.js N-API binding tests
 make test-node
-
-# Build Workbench Web UI
-cd tools/workbench/web && npm ci && npm run build
 ```
 
 ## Code Standards
