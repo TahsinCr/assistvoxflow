@@ -27,7 +27,6 @@ __pycache__/
 
 # Node.js
 node_modules/
-tools/workbench/server/dist/
 
 # IDE & OS
 .vscode/
