@@ -50,9 +50,11 @@ else()
     set(GGML_NATIVE ${AVF_NATIVE_CPU} CACHE BOOL "" FORCE)
 endif()
 
-add_subdirectory(third_party/qvac-ggml EXCLUDE_FROM_ALL)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Deps.cmake")
+avf_fetch_source_only(qvac_ggml AVF_QVAC_GGML_SRC)
+add_subdirectory("${AVF_QVAC_GGML_SRC}/ggml" "${CMAKE_BINARY_DIR}/_deps/qvac_ggml-build" EXCLUDE_FROM_ALL)
 if (TARGET ggml-vulkan)
-    target_include_directories(ggml-vulkan PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qvac-ggml/vendor")
+    target_include_directories(ggml-vulkan PRIVATE "${AVF_QVAC_GGML_SRC}/vendor")
 endif()
 
 # ----------------------------------------------------------------------------
@@ -146,7 +148,6 @@ target_include_directories(assistvoxflow
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 target_link_libraries(assistvoxflow PRIVATE ggml)
 if(WIN32)
@@ -177,7 +178,9 @@ if (AVF_ENABLE_GTCRN)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_GTCRN)
 endif()
 if (AVF_ENABLE_AEC3 OR AVF_ENABLE_AGC2)
-    add_subdirectory(third_party/webrtc-ap EXCLUDE_FROM_ALL)
+    avf_fetch_source_only(avf_webrtc_ap_src AVF_WEBRTC_AP_SRC)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/webrtc-ap.cmake")
+    avf_add_webrtc_ap("${AVF_WEBRTC_AP_SRC}/webrtc")
     if (WIN32)
         # Keep Windows.h from pulling in WinSock 1 before WebRTC's WinSock 2 headers.
         target_compile_definitions(avf_webrtc_ap PUBLIC WIN32_LEAN_AND_MEAN)
@@ -195,6 +198,8 @@ if (AVF_ENABLE_AEC3 OR AVF_ENABLE_AGC2)
     endif()
 endif()
 if (AVF_ENABLE_AUDIO_IO)
+    avf_fetch_source_only(miniaudio_src AVF_MINIAUDIO_SRC)
+    target_include_directories(assistvoxflow PRIVATE "${AVF_MINIAUDIO_SRC}")
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_AUDIO_IO)
     if (UNIX AND NOT APPLE)
         find_package(Threads REQUIRED)
@@ -400,7 +405,7 @@ foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda gg
             if(backend_headers)
                 set(absolute_backend_headers)
                 foreach(backend_header IN LISTS backend_headers)
-                    cmake_path(ABSOLUTE_PATH backend_header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/qvac-ggml")
+                    cmake_path(ABSOLUTE_PATH backend_header BASE_DIRECTORY "${AVF_QVAC_GGML_SRC}/ggml")
                     list(APPEND absolute_backend_headers "${backend_header}")
                 endforeach()
                 set_property(TARGET ${backend_target} PROPERTY PUBLIC_HEADER "${absolute_backend_headers}")
