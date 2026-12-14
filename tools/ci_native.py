@@ -103,6 +103,7 @@ def main() -> None:
     run("cmake", "--install", str(build), "--config", "Release", "--prefix", str(stage))
     cli = stage / "bin" / ("assistvoxflow.exe" if system == "windows" else "assistvoxflow")
     env = installed_env(stage)
+    env["GGML_BACKEND_PATH"] = str(stage / "bin" if system == "windows" else stage / "lib")
     if system == "windows":
         extra_paths = [str(stage / "bin"), str(build / "bin" / "Release"), str(build / "Release")]
         if args.dependency_prefix:
