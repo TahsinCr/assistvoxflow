@@ -209,8 +209,10 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
             candidates.append(item)
 
     def _sort_key(p: Path) -> tuple[int, str]:
-        if re.search(r"\.so\.\d+(?:\.\d+)?$", p.name) and p.name.count(".") <= 2:
+        if re.search(r"(\.so\.\d+|[^.\d]\.\d+\.dylib)$", p.name):
             return (0, p.name)
+        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+\.dylib)$", p.name):
+            return (2, p.name)
         if p.name.endswith(".so") or p.name.endswith(".dylib") or p.name.endswith(".dll"):
             return (1, p.name)
         return (2, p.name)
@@ -219,7 +221,7 @@ def _collect_shared_libs(stage: Path, *, include_cuda: bool, exclude_cuda: bool)
         resolved = item.resolve()
         if resolved in seen_targets and not item.name.startswith("libassistvoxflow."):
             continue
-        if re.search(r"\.so\.\d+\.\d+\.\d+$", item.name) and resolved in seen_targets:
+        if re.search(r"(\.so\.\d+\.\d+|\.\d+\.\d+)", item.name) and resolved in seen_targets:
             continue
         if item.name not in seen_names:
             seen_names.add(item.name)
