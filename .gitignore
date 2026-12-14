@@ -38,7 +38,7 @@ node_modules/
 *.tsbuildinfo
 
 # Downloaded models & test artifacts
-data/
+/data/
 hf_release/
 models/*.bin
 models/*.gguf
