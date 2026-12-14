@@ -1,9 +1,6 @@
 #include "models/balbal/balbal_internal.hpp"
+#include "backend/device_policy.hpp"
 #include "core/error.hpp"
-
-#ifdef GGML_USE_VULKAN
-#include <ggml-vulkan.h>
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -107,20 +104,28 @@ bool load_balbal_gguf(avf_balbal & b,
         return load_fail("Balbal token table is smaller than vocab_size");
     }
 
-    b.cpu_backend = ggml_backend_cpu_init();
+    assistvoxflow::backend::ensure_ggml_loaded();
+    b.cpu_backend = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     if (!b.cpu_backend) return load_fail("Failed to initialize GGML CPU backend for Balbal");
-    ggml_backend_cpu_set_n_threads(b.cpu_backend, b.threads);
+    if (ggml_backend_dev_t cpu_dev = ggml_backend_get_device(b.cpu_backend)) {
+        if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(cpu_dev)) {
+            auto fn = reinterpret_cast<ggml_backend_set_n_threads_t>(
+                ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
+            if (fn) fn(b.cpu_backend, b.threads);
+        }
+    }
 
     if (dev.use_gpu) {
         const bool vk_compatible = dev.vulkan_index >= 0;
-        if (vk_compatible) {
-#ifdef GGML_USE_VULKAN
-            const int vk_idx = dev.vulkan_index;
-            b.backend = ggml_backend_vk_init(static_cast<size_t>(vk_idx));
-            if (b.backend) {
-                b.active_backend = std::string("Vulkan") + std::to_string(vk_idx) + " (GGML)";
+        if (vk_compatible && dev.ggml_index >= 0 &&
+            static_cast<size_t>(dev.ggml_index) < ggml_backend_dev_count()) {
+            ggml_backend_dev_t vk_dev = ggml_backend_dev_get(static_cast<size_t>(dev.ggml_index));
+            if (vk_dev) {
+                b.backend = ggml_backend_dev_init(vk_dev, nullptr);
+                if (b.backend) {
+                    b.active_backend = std::string("Vulkan") + std::to_string(dev.vulkan_index) + " (GGML)";
+                }
             }
-#endif
         }
         if (!b.backend && requested_mode != AVF_BACKEND_AUTO && requested_mode != AVF_BACKEND_CPU) {
             return load_fail("Balbal engine does not support or failed to initialize requested backend: " +

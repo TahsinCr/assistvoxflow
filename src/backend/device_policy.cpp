@@ -7,6 +7,15 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <filesystem>
+#ifdef _WIN32
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <dlfcn.h>
+#endif
 
 namespace assistvoxflow::backend {
 
@@ -65,9 +74,51 @@ int score_device(const avf_device_info_t & d) {
 
 } // namespace
 
+std::string current_module_dir() {
+#ifdef _WIN32
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(&current_module_dir),
+            &mod) && mod) {
+        char buf[MAX_PATH];
+        DWORD n = GetModuleFileNameA(mod, buf, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            std::error_code ec;
+            return std::filesystem::path(buf).parent_path().string();
+        }
+    }
+    return {};
+#else
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void *>(&current_module_dir), &info) && info.dli_fname) {
+        std::error_code ec;
+        return std::filesystem::path(info.dli_fname).parent_path().string();
+    }
+    return {};
+#endif
+}
+
 void ensure_ggml_loaded() {
     std::call_once(g_load_once, []() {
+#ifdef GGML_BACKEND_DL
+        const std::string dir = current_module_dir();
+        if (!dir.empty()) {
+            ggml_backend_load_all_from_path(dir.c_str());
+            if (ggml_backend_dev_count() == 0) {
+                std::error_code ec;
+                const std::filesystem::path bin_dir = std::filesystem::path(dir) / "bin";
+                if (std::filesystem::is_directory(bin_dir, ec)) {
+                    ggml_backend_load_all_from_path(bin_dir.string().c_str());
+                }
+            }
+        }
+        if (ggml_backend_dev_count() == 0) {
+            ggml_backend_load_all();
+        }
+#else
         ggml_backend_load_all();
+#endif
     });
 }
 

@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "backend/device_policy.hpp"
 #include "core/error.hpp"
 #include "core/pcm_validation.hpp"
 
@@ -38,6 +39,8 @@ avf_status_t avf_vad_create(const avf_vad_config_t * config, avf_vad_t ** out_va
     auto vparams = whisper_vad_default_context_params();
     vparams.n_threads = config->threads > 0 ? config->threads : 1;
     vparams.use_gpu = false; // Lightweight Silero VAD defaults to CPU
+
+    assistvoxflow::backend::ensure_ggml_loaded();
 
     std::unique_ptr<whisper_vad_context, decltype(&whisper_vad_free)> vctx(
         whisper_vad_init_from_file_with_params(config->model_path, vparams), whisper_vad_free);

@@ -1,6 +1,7 @@
 // Supertonic 3 GGUF Loader & Backend Setup (AssistVoxFlow)
 
 #include "models/supertonic/supertonic_internal.hpp"
+#include "backend/device_policy.hpp"
 #include "core/mapped_file.hpp"
 
 // === Source: backend_selection.cpp ===
@@ -323,7 +324,8 @@ ggml_backend_t init_requested_backend(const std::string & requested,
         std::tolower(static_cast<unsigned char>(requested[0])) == 'c' &&
         std::tolower(static_cast<unsigned char>(requested[1])) == 'p' &&
         std::tolower(static_cast<unsigned char>(requested[2])) == 'u') {
-        ggml_backend_t cpu = ggml_backend_cpu_init();
+        assistvoxflow::backend::ensure_ggml_loaded();
+        ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
         if (cpu) {
             if (verbose) {
                 fprintf(stderr, "%s: using requested backend cpu (direct)\n", log_prefix);
@@ -942,9 +944,7 @@ ggml_backend_t init_gpu_backend(int n_gpu_layers,
 }
 
 ggml_backend_t init_cpu_backend() {
-    if (ggml_backend_t cpu = ggml_backend_cpu_init()) {
-        return cpu;
-    }
+    assistvoxflow::backend::ensure_ggml_loaded();
     ensure_backends_loaded();
     return ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
 }

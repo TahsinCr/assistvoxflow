@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(assistvoxflow VERSION 1.3.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
+include(FetchContent)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,11 +28,20 @@ option(AVF_ENABLE_AGC2     "Enable WebRTC AGC2 (Phase 5)"                       
 option(AVF_ENABLE_AUDIO_IO "Enable Miniaudio device I/O (Phase 4)"              ON)
 option(AVF_ENABLE_VULKAN   "Enable Vulkan GPU backend in QVAC GGML"             ON)
 option(AVF_ENABLE_CUDA     "Enable CUDA GPU backend in QVAC GGML"               OFF)
+option(AVF_BACKEND_DL      "Build QVAC GGML backends as dynamically loaded plugins" OFF)
 option(AVF_BUILD_SHARED    "Build assistvoxflow as a shared library"            OFF)
 option(AVF_ENABLE_CLI      "Build assistvoxflow native CLI binary"              ON)
 option(AVF_ENABLE_NODE_BINDING "Build Node.js N-API native addon"              OFF)
 option(AVF_NATIVE_CPU "Tune CPU code for the build machine"                    ON)
 option(AVF_ENABLE_TESTS    "Build AssistVoxFlow tests"                          ON)
+
+if (AVF_BACKEND_DL)
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+    set(AVF_BUILD_SHARED  ON CACHE BOOL "" FORCE)
+    set(GGML_BACKEND_DL   ON CACHE BOOL "" FORCE)
+    set(AVF_NATIVE_CPU    OFF CACHE BOOL "" FORCE)
+    set(GGML_BACKEND_DIR  "" CACHE PATH "" FORCE)
+endif()
 
 # ----------------------------------------------------------------------------
 # 1. Single QVAC GGML Infrastructure (v0.27.0)
@@ -44,6 +54,33 @@ set(GGML_VULKAN         ${AVF_ENABLE_VULKAN} CACHE BOOL "" FORCE)
 set(GGML_BLAS           OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE      ON  CACHE BOOL "" FORCE)
 
+if (AVF_ENABLE_VULKAN)
+    find_package(SPIRV-Headers CONFIG QUIET)
+    if (NOT SPIRV-Headers_FOUND)
+        FetchContent_Declare(
+            spirv_headers
+            URL https://github.com/KhronosGroup/SPIRV-Headers/archive/ad9184e76a66b1001c29db9b0a3e87f646c64de0.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_GetProperties(spirv_headers)
+        if (NOT spirv_headers_POPULATED)
+            if (POLICY CMP0169)
+                cmake_policy(SET CMP0169 OLD)
+            endif()
+            FetchContent_Populate(spirv_headers)
+        endif()
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_spirv_headers_cfg/SPIRV-HeadersConfig.cmake"
+            "if(NOT TARGET SPIRV-Headers::SPIRV-Headers)\n"
+            "    add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\n"
+            "    set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${spirv_headers_SOURCE_DIR}/include\")\n"
+            "endif()\n"
+            "set(SPIRV-Headers_FOUND TRUE)\n"
+        )
+        set(SPIRV-Headers_DIR "${CMAKE_CURRENT_BINARY_DIR}/_spirv_headers_cfg" CACHE PATH "" FORCE)
+        set(GGML_VULKAN_SPIRV_INCLUDE_DIR "${spirv_headers_SOURCE_DIR}/include" CACHE PATH "" FORCE)
+    endif()
+endif()
+
 if (CMAKE_CROSSCOMPILING)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 else()
@@ -55,6 +92,11 @@ avf_fetch_source_only(qvac_ggml AVF_QVAC_GGML_SRC)
 add_subdirectory("${AVF_QVAC_GGML_SRC}/ggml" "${CMAKE_BINARY_DIR}/_deps/qvac_ggml-build" EXCLUDE_FROM_ALL)
 if (TARGET ggml-vulkan)
     target_include_directories(ggml-vulkan PRIVATE "${AVF_QVAC_GGML_SRC}/vendor")
+    if (TARGET SPIRV-Headers::SPIRV-Headers)
+        target_link_libraries(ggml-vulkan PRIVATE SPIRV-Headers::SPIRV-Headers)
+    elseif (DEFINED GGML_VULKAN_SPIRV_INCLUDE_DIR AND NOT "${GGML_VULKAN_SPIRV_INCLUDE_DIR}" STREQUAL "")
+        target_include_directories(ggml-vulkan PRIVATE "${GGML_VULKAN_SPIRV_INCLUDE_DIR}")
+    endif()
 endif()
 
 # ----------------------------------------------------------------------------
@@ -215,6 +257,9 @@ endif()
 if (AVF_ENABLE_CUDA)
     target_compile_definitions(assistvoxflow PRIVATE AVF_HAS_CUDA)
 endif()
+if (AVF_BACKEND_DL)
+    target_compile_definitions(assistvoxflow PRIVATE GGML_BACKEND_DL)
+endif()
 
 # ----------------------------------------------------------------------------
 # 5. Tests
@@ -360,7 +405,7 @@ elseif(UNIX)
     set(AVF_INSTALL_ORIGIN "$ORIGIN")
 endif()
 if(DEFINED AVF_INSTALL_ORIGIN)
-    set_target_properties(assistvoxflow PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}")
+    set_target_properties(assistvoxflow PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN};${AVF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR};${AVF_INSTALL_ORIGIN}/../_libs")
 endif()
 
 set(AVF_EXPORT_ARGS)
@@ -397,6 +442,9 @@ foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda gg
     if(TARGET ${backend_target})
         get_target_property(backend_type ${backend_target} TYPE)
         if(backend_type MATCHES "^(SHARED|MODULE)_LIBRARY$")
+            if(AVF_BACKEND_DL AND NOT backend_target MATCHES "^(ggml|ggml-base)$")
+                add_dependencies(assistvoxflow ${backend_target})
+            endif()
             if(DEFINED AVF_INSTALL_ORIGIN)
                 set_target_properties(${backend_target} PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}")
             endif()
@@ -421,7 +469,7 @@ endforeach()
 if(AVF_ENABLE_CLI)
     if(DEFINED AVF_INSTALL_ORIGIN)
         set_target_properties(assistvoxflow_cli PROPERTIES
-            INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR}")
+            INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/../${CMAKE_INSTALL_LIBDIR};${AVF_INSTALL_ORIGIN}/../_libs")
     endif()
     install(TARGETS assistvoxflow_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
@@ -431,7 +479,7 @@ if(TARGET assistvoxflow_node)
     else()
         set(AVF_NODE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/assistvoxflow")
         if(DEFINED AVF_INSTALL_ORIGIN)
-            set_target_properties(assistvoxflow_node PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/..")
+            set_target_properties(assistvoxflow_node PROPERTIES INSTALL_RPATH "${AVF_INSTALL_ORIGIN}/..;${AVF_INSTALL_ORIGIN}")
         endif()
     endif()
     install(TARGETS assistvoxflow_node

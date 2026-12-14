@@ -3,6 +3,7 @@ build/
 build-cpu/
 build-debug/
 build-package/
+build-package-*/
 compile_commands.json
 out/
 dist/

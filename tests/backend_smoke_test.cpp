@@ -8,7 +8,8 @@
 #include "assistvoxflow/assistvoxflow.h"
 
 int main() {
-    ggml_backend_load_all();
+    size_t avf_dev_count = 0;
+    (void)avf_list_devices(nullptr, 0, &avf_dev_count);
     const size_t dev_count = ggml_backend_dev_count();
     std::printf("QVAC GGML backend devices: %zu\n", dev_count);
     for (size_t i = 0; i < dev_count; ++i) {

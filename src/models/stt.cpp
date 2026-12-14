@@ -105,6 +105,8 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         cparams.gpu_device = dev.vulkan_index >= 0 ? dev.vulkan_index : dev.ggml_index;
     }
 
+    assistvoxflow::backend::ensure_ggml_loaded();
+
     struct whisper_context * ctx = whisper_init_from_file_with_params(config->model_path, cparams);
     if (!ctx) {
         return assistvoxflow::core::fail(AVF_ERR_LOAD_FAILED,

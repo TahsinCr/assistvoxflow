@@ -5,7 +5,6 @@
 #include "engine/framework/core/module.h"
 
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 #include <ggml.h>
 
 #include <algorithm>
@@ -387,19 +386,24 @@ ggml_backend_t init_backend(const BackendConfig & config) {
     return b;
 }
 
+bool is_host_backend(ggml_backend_t backend) {
+    if (!backend) return false;
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    return dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+}
+
 void set_backend_threads(ggml_backend_t backend, int threads) {
-    if (!backend || threads <= 0) return;
-    if (ggml_backend_is_cpu(backend)) {
-        ggml_backend_cpu_set_n_threads(backend, threads);
-    }
+    if (!backend || threads <= 0 || !is_host_backend(backend)) return;
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    if (!reg) return;
+    auto fn = reinterpret_cast<ggml_backend_set_n_threads_t>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
+    if (fn) fn(backend, threads);
 }
 
 BackendType backend_type(ggml_backend_t) {
     return BackendType::Cpu;
-}
-
-bool is_host_backend(ggml_backend_t backend) {
-    return backend && ggml_backend_is_cpu(backend);
 }
 
 std::vector<ggml_backend_buffer_type_t> cpu_extra_buffer_types(ggml_backend_t) {

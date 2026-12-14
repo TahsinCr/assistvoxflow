@@ -74,6 +74,58 @@
         "AVF_ENABLE_NODE_BINDING": "ON",
         "AVF_ENABLE_TESTS": "ON"
       }
+    },
+    {
+      "name": "package-vulkan",
+      "displayName": "Portable shared CPU + Vulkan dynamic backends",
+      "binaryDir": "${sourceDir}/build-package-vulkan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "ON",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_BACKEND_DL": "ON",
+        "AVF_NATIVE_CPU": "OFF",
+        "AVF_ENABLE_VULKAN": "ON",
+        "AVF_ENABLE_CUDA": "OFF",
+        "AVF_ENABLE_CLI": "ON",
+        "AVF_ENABLE_NODE_BINDING": "ON",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    },
+    {
+      "name": "package-cuda",
+      "displayName": "Portable shared CPU + Vulkan + CUDA dynamic backends",
+      "binaryDir": "${sourceDir}/build-package-cuda",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "ON",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_BACKEND_DL": "ON",
+        "AVF_NATIVE_CPU": "OFF",
+        "AVF_ENABLE_VULKAN": "ON",
+        "AVF_ENABLE_CUDA": "ON",
+        "AVF_ENABLE_CLI": "ON",
+        "AVF_ENABLE_NODE_BINDING": "ON",
+        "AVF_ENABLE_TESTS": "ON"
+      }
+    },
+    {
+      "name": "package-metal",
+      "displayName": "Portable shared macOS CPU + Metal dynamic backends",
+      "binaryDir": "${sourceDir}/build-package-metal",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "ON",
+        "AVF_BUILD_SHARED": "ON",
+        "AVF_BACKEND_DL": "ON",
+        "AVF_NATIVE_CPU": "OFF",
+        "AVF_ENABLE_VULKAN": "OFF",
+        "AVF_ENABLE_CUDA": "OFF",
+        "GGML_METAL": "ON",
+        "AVF_ENABLE_CLI": "ON",
+        "AVF_ENABLE_NODE_BINDING": "ON",
+        "AVF_ENABLE_TESTS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -96,6 +148,21 @@
     {
       "name": "package-linux-cpu",
       "configurePreset": "package-linux-cpu"
+    },
+    {
+      "name": "package-vulkan",
+      "configurePreset": "package-vulkan"
+    },
+    {
+      "name": "package-cuda",
+      "configurePreset": "package-cuda",
+      "targets": [
+        "ggml-cuda"
+      ]
+    },
+    {
+      "name": "package-metal",
+      "configurePreset": "package-metal"
     }
   ],
   "testPresets": [
