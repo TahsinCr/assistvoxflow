@@ -14,7 +14,7 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-from package_release import ROOT, version
+from package_release import ROOT, normalized_machine, package, version
 
 
 def run(*args: str, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None:
@@ -60,14 +60,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build-ci")
     parser.add_argument("--dependency-prefix", type=Path)
+    parser.add_argument("--backend-dl", action="store_true")
     parser.add_argument("--vulkan", action="store_true")
+    parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--metal", action="store_true")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--node-include", type=Path, help="Use local Node headers on Unix")
     parser.add_argument("--test-models", action="store_true")
     args = parser.parse_args()
     build = args.build_dir.resolve()
     system = platform.system().lower()
-    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    machine = normalized_machine()
     if args.node_include and system != "windows":
         flags = [f"-DNODE_API_INCLUDE_DIR={args.node_include.resolve()}"]
     else:
@@ -85,11 +88,16 @@ def main() -> None:
             flags += ["-G", "Ninja"]
         if os.environ.get("CCACHE_DIR"):
             flags += ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"]
-    run("cmake", "-S", str(ROOT), "-B", str(build), *flags, "-DBUILD_SHARED_LIBS=OFF",
-        "-DAVF_BUILD_SHARED=ON", "-DAVF_NATIVE_CPU=OFF", "-DAVF_ENABLE_NODE_BINDING=ON",
-        "-DAVF_ENABLE_TESTS=ON", "-DGGML_METAL=OFF",
+    run("cmake", "-S", str(ROOT), "-B", str(build), *flags,
+        f"-DBUILD_SHARED_LIBS={'ON' if args.backend_dl else 'OFF'}",
+        "-DAVF_BUILD_SHARED=ON", "-DAVF_NATIVE_CPU=OFF",
+        f"-DAVF_BACKEND_DL={'ON' if args.backend_dl else 'OFF'}",
+        "-DAVF_ENABLE_NODE_BINDING=ON",
+        "-DAVF_ENABLE_TESTS=ON",
+        f"-DGGML_METAL={'ON' if args.metal else 'OFF'}",
+        f"-DAVF_ENABLE_CUDA={'ON' if args.cuda else 'OFF'}",
         f"-DAVF_ENABLE_VULKAN={'ON' if args.vulkan else 'OFF'}")
-    jobs = str(min(6, os.cpu_count() or 2))
+    jobs = str(min(4, os.cpu_count() or 2))
     run("cmake", "--build", str(build), "--config", "Release", "--parallel", jobs)
     stage = build / "installed"
     run("cmake", "--install", str(build), "--config", "Release", "--prefix", str(stage))
@@ -107,13 +115,11 @@ def main() -> None:
                 "-t", phrase, "-o", str(test_audio / f"{lang}.wav"))
     run("ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure", "--parallel", jobs)
     run(sys.executable, "bindings/python/tests/test_python_api.py", env=env)
-    run("node", "bindings/node/tests/test_node_api.mjs", env=env)
+    node_cmd = "node.exe" if system == "windows" else "node"
+    run(node_cmd, "--test", "bindings/node/tests/test_node_api.mjs", env=env)
     if args.archive_dir:
-        args.archive_dir.mkdir(parents=True, exist_ok=True)
-        backend = "vulkan" if args.vulkan else "cpu"
-        name = f"assistvoxflow-{version()}-native-{system}-{machine}-{backend}.tar.gz"
-        with tarfile.open(args.archive_dir / name, "w:gz", compresslevel=6) as archive:
-            archive.add(stage, arcname=f"assistvoxflow-{version()}")
+        backend = "cuda" if args.cuda else ("metal" if args.metal else ("vulkan" if args.vulkan else "cpu"))
+        package(build, args.archive_dir.resolve(), sdk_only=False, backend_label=backend)
 
 
 if __name__ == "__main__":

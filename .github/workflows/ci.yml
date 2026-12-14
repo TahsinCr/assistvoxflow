@@ -26,10 +26,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: linux-cpu, os: ubuntu-24.04, args: '--dependency-prefix .ci-deps/install'}
-          - {name: linux-vulkan, os: ubuntu-24.04, args: '--dependency-prefix .ci-deps/install --vulkan'}
-          - {name: macos-cpu, os: macos-15, args: '--dependency-prefix .ci-deps/install'}
-          - {name: windows-cpu, os: windows-2022, args: '--dependency-prefix .ci-deps/install'}
+          - {name: linux-vulkan, os: ubuntu-24.04, args: '--dependency-prefix .ci-deps/install --backend-dl --vulkan'}
+          - {name: macos-metal, os: macos-15, args: '--dependency-prefix .ci-deps/install --backend-dl --metal'}
+          - {name: windows-vulkan, os: windows-2022, args: '--dependency-prefix .ci-deps/install --backend-dl --vulkan'}
     runs-on: ${{ matrix.os }}
     env:
       ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
@@ -48,6 +47,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build ccache pulseaudio pulseaudio-utils $VULKAN_PACKAGES
+      - name: Install Windows Vulkan SDK
+        if: runner.os == 'Windows'
+        run: choco install vulkan-sdk -y --no-progress
       - name: Configure virtual duplex audio
         if: runner.os == 'Linux'
         run: |
@@ -100,32 +102,31 @@ jobs:
           path: .ci-ccache
           key: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: ccache-v1-${{ matrix.name }}-${{ runner.arch }}-
-      - uses: actions/cache@v6
-        if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
+      - if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-vulkan'
+        uses: actions/cache@v6
         with:
           path: data/models
           key: release-models-v2-${{ hashFiles('manifests/models.catalog.json') }}
       - name: Download regression test models
-        if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu'
+        if: (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-vulkan'
         run: |
           python tools/models/download.py --only ggml-tiny.bin balbal-v2-manas-q8_0.gguf supertonic-3-q8_0.gguf gtcrn_dns3.safetensors ggml-silero-v6.2.0.bin
       - name: Test native runtime and SDKs
         shell: bash
         env:
           NATIVE_ARGS: ${{ matrix.args }}
-          ARCHIVE_ARGS: ${{ (inputs.package-native || matrix.name != 'linux-vulkan') && '--archive-dir native-dist' || '' }}
-          MODEL_ARGS: ${{ (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-cpu' && '--test-models' || '' }}
+          ARCHIVE_ARGS: --archive-dir native-dist
+          MODEL_ARGS: ${{ (inputs.package-native || github.event_name == 'push') && matrix.name == 'linux-vulkan' && '--test-models' || '' }}
         run: |
-          python -m pip install numpy
+          python -m pip install numpy build wheel twine
           if [ "$RUNNER_OS" != Windows ]; then
             export CCACHE_DIR="$PWD/.ci-ccache" CCACHE_MAXSIZE=400M CCACHE_BASEDIR="$PWD"
           fi
           python tools/ci_native.py $NATIVE_ARGS $ARCHIVE_ARGS $MODEL_ARGS
       - uses: actions/upload-artifact@v7
-        if: inputs.package-native || matrix.name != 'linux-vulkan'
         with:
           name: native-${{ matrix.name }}
-          path: native-dist/*.tar.gz
+          path: native-dist/*
           if-no-files-found: error
           compression-level: 0
 
@@ -161,9 +162,9 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - {name: linux-cpu, os: ubuntu-24.04}
-          - {name: macos-cpu, os: macos-15}
-          - {name: windows-cpu, os: windows-2022}
+          - {name: linux-vulkan, os: ubuntu-24.04}
+          - {name: macos-metal, os: macos-15}
+          - {name: windows-vulkan, os: windows-2022}
         runtime:
           - {python: '3.10', node: '18'}
           - {python: '3.11', node: '20'}
@@ -196,7 +197,7 @@ jobs:
       - shell: bash
         env:
           SDK_PYTHON: ${{ steps.sdk-python.outputs.python-path }}
-        run: python tools/ci_sdk.py native-dist sdk-dist --python "$SDK_PYTHON"
+        run: python tools/ci_sdk.py native-dist --python "$SDK_PYTHON"
 
   sdk-types:
     runs-on: ubuntu-24.04
