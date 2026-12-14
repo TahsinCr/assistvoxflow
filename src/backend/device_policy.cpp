@@ -103,7 +103,7 @@ std::string current_module_dir() {
 void ensure_ggml_loaded() {
     std::call_once(g_load_once, []() {
 #ifdef GGML_BACKEND_DL
-        if (const char * env_dir = std::getenv("GGML_BACKEND_PATH"); env_dir && env_dir[0] != '\0') {
+        if (const char * env_dir = std::getenv("AVF_BACKEND_DIR"); env_dir && env_dir[0] != '\0') {
             ggml_backend_load_all_from_path(env_dir);
         }
         const std::string dir = current_module_dir();

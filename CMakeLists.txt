@@ -458,11 +458,18 @@ foreach(backend_target IN ITEMS ggml ggml-base ggml-cpu ggml-vulkan ggml-cuda gg
                 endforeach()
                 set_property(TARGET ${backend_target} PROPERTY PUBLIC_HEADER "${absolute_backend_headers}")
             endif()
-            install(TARGETS ${backend_target}
-                LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-                RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/assistvoxflow/ggml
-            )
+            if(WIN32 AND backend_type STREQUAL "MODULE_LIBRARY")
+                install(TARGETS ${backend_target}
+                    LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}
+                    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                )
+            else()
+                install(TARGETS ${backend_target}
+                    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+                    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                    PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/assistvoxflow/ggml
+                )
+            endif()
         endif()
     endif()
 endforeach()
