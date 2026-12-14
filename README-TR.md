@@ -24,7 +24,20 @@ AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işlem
 
 ## AssistVoxFlow 1.3.0 kurulumu
 
-1.3.0 yayımlandığında platformunuza ait yerel arşivi [GitHub sürüm sayfasından][version-url] indirip açın. Arşivde komut satırı aracı, C/C++ başlıkları, paylaşılan çalışma zamanı ve Node-API eklentisi bulunur. PyPI ve npm paketleri SDK ile model kataloğunu içerir. İlgili SDK’yı kurup arşivdeki çalışma zamanının veya eklentinin yolunu aşağıdaki gibi ayarlayın. Yayından önce 1.3.0 sürümünü kaynak koddan derleyebilirsiniz.
+Varsayılan Python ve Node.js paketleri sıfır-ayar çalışacak şekilde kurulur — platform wheel'leri ve `@tahsincr/assistvoxflow-*` paketleri `libassistvoxflow`, `assistvoxflow_node.node` ve dinamik CPU + Vulkan (macOS'ta Metal) arka uçlarını birlikte getirir:
+
+```sh
+# Python (Linux/Windows'ta CPU + Vulkan, macOS'ta CPU + Metal)
+python -m pip install assistvoxflow==1.3.0
+
+# Opsiyonel NVIDIA CUDA eklentisi ile (CPU + Vulkan yanında CUDA backend'i ekler)
+python -m pip install "assistvoxflow[cuda]==1.3.0"
+
+# Node.js 18+ (uygun @tahsincr/assistvoxflow-* platform paketini otomatik kurar)
+npm install assistvoxflow@1.3.0
+```
+
+[GitHub sürüm sayfasından][version-url] yerel arşiv indirdiyseniz veya kaynak koddan derlediyseniz sistem yolunda olmadığında SDK ortam değişkenlerini ayarlayın:
 
 | Platform | `ASSISTVOXFLOW_LIB` için çalışma zamanı | `ASSISTVOXFLOW_NODE_ADDON` için eklenti |
 | --- | --- | --- |
@@ -33,21 +46,11 @@ AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işlem
 | Windows x86-64 | `bin/assistvoxflow.dll` | `bin/assistvoxflow_node.node` |
 
 ```sh
-python -m pip install assistvoxflow==1.3.0
-npm install assistvoxflow@1.3.0
-assistvoxflow --version
-```
-
-Komut satırı aracını arşivin `bin` dizininden çalıştırın veya bu dizini `PATH` değişkeninize ekleyin. Kaynak koddan derleme ve platform bağımlılıkları [derleme rehberinde][build-url] yer alıyor.
-
-Uygulamanızı çalıştırmadan önce SDK ortam değişkenlerini ayarlayın. Linux’ta arşiv `/path/to/assistvoxflow` dizinine açıldıysa yollar şu şekilde olur.
-
-```sh
 export ASSISTVOXFLOW_LIB=/path/to/assistvoxflow/lib/libassistvoxflow.so
 export ASSISTVOXFLOW_NODE_ADDON=/path/to/assistvoxflow/lib/assistvoxflow/assistvoxflow_node.node
 ```
 
-macOS ve Windows için tablodaki yolları kullanın. PowerShell’de değişkenleri `$env:ASSISTVOXFLOW_LIB` ve `$env:ASSISTVOXFLOW_NODE_ADDON` ile ayarlayın.
+macOS ve Windows için tablodaki yolları kullanın; PowerShell'de `$env:ASSISTVOXFLOW_LIB` ve `$env:ASSISTVOXFLOW_NODE_ADDON` ile ayarlayın. Kaynak koddan derleme ve dinamik arka uç paketleme (`package-vulkan`, `package-cuda`, `package-metal`) ayrıntıları [derleme rehberinde][build-url] yer alır.
 
 ## Yerelde derleme ve çalıştırma
 

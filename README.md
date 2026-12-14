@@ -24,7 +24,20 @@ AssistVoxFlow is a native runtime for local speech recognition, speech synthesis
 
 ## Install AssistVoxFlow 1.3.0
 
-Once 1.3.0 is published, download the native archive for your platform from the [GitHub release page][version-url] and extract it. The archive contains the CLI, C/C++ headers, the shared runtime, and the Node-API addon. The PyPI and npm packages contain the SDK and model catalog. Install the matching SDK and set the path to the extracted runtime or addon as shown below. Use the source build instructions to build 1.3.0 before publication.
+Default Python and Node.js packages install ready to run zero-config — platform wheels and `@tahsincr/assistvoxflow-*` packages bundle `libassistvoxflow`, `assistvoxflow_node.node`, and dynamic CPU + Vulkan (macOS Metal) backends:
+
+```sh
+# Python (CPU + Vulkan on Linux/Windows, CPU + Metal on macOS)
+python -m pip install assistvoxflow==1.3.0
+
+# Python with optional NVIDIA CUDA backend plugin (adds CUDA alongside CPU + Vulkan)
+python -m pip install "assistvoxflow[cuda]==1.3.0"
+
+# Node.js 18+ (automatically installs the matching @tahsincr/assistvoxflow-* platform package)
+npm install assistvoxflow@1.3.0
+```
+
+For manual/offline native archive extraction from the [GitHub release page][version-url] or source builds, set `ASSISTVOXFLOW_LIB` and `ASSISTVOXFLOW_NODE_ADDON`:
 
 | Platform | Shared runtime for `ASSISTVOXFLOW_LIB` | Addon for `ASSISTVOXFLOW_NODE_ADDON` |
 | --- | --- | --- |
@@ -33,21 +46,11 @@ Once 1.3.0 is published, download the native archive for your platform from the 
 | Windows x86-64 | `bin/assistvoxflow.dll` | `bin/assistvoxflow_node.node` |
 
 ```sh
-python -m pip install assistvoxflow==1.3.0
-npm install assistvoxflow@1.3.0
-assistvoxflow --version
-```
-
-Run the CLI from the archive's `bin` directory or add it to your path. See the [build guide][build-url] for source builds and platform dependencies.
-
-Set the SDK environment variables before running your application. For an archive extracted to `/path/to/assistvoxflow` on Linux:
-
-```sh
 export ASSISTVOXFLOW_LIB=/path/to/assistvoxflow/lib/libassistvoxflow.so
 export ASSISTVOXFLOW_NODE_ADDON=/path/to/assistvoxflow/lib/assistvoxflow/assistvoxflow_node.node
 ```
 
-Use the paths from the table on macOS and Windows. In PowerShell, assign them with `$env:ASSISTVOXFLOW_LIB` and `$env:ASSISTVOXFLOW_NODE_ADDON`.
+Run `assistvoxflow --version` from your source build or archive `bin` directory, or see the [build guide][build-url] for dynamic backend packaging (`package-vulkan`, `package-cuda`, `package-metal`). Use `$env:ASSISTVOXFLOW_LIB` and `$env:ASSISTVOXFLOW_NODE_ADDON` in PowerShell.
 
 ## Build and run locally
 
