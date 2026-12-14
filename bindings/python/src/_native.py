@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import importlib.util
 import os
 import re
@@ -61,10 +62,9 @@ def configure_cuda_backend_env() -> None:
         except ModuleNotFoundError:
             spec = None
         if spec is not None:
-            import assistvoxflow_cuda
-
-            backend = assistvoxflow_cuda.backend_path()
-            if backend:
+            cuda_mod = importlib.import_module("assistvoxflow_cuda")
+            backend = cuda_mod.backend_path()
+            if isinstance(backend, str) and backend:
                 os.environ["GGML_BACKEND_PATH"] = backend
 
     lib_dirs: list[Path] = []
