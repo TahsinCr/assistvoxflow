@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import os
 import re
 import sys
@@ -33,20 +34,78 @@ def _lib_names() -> list[str]:
     return ["libassistvoxflow.so"]
 
 
+_DLL_DIR_HANDLES: list[object] = []
+
+
+def _register_dll_dir(path: Path) -> None:
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory") and path.is_dir():
+        _DLL_DIR_HANDLES.append(os.add_dll_directory(str(path)))
+
+
+def _prepend_ld_library_path(paths: list[Path]) -> None:
+    if sys.platform == "win32":
+        for p in paths:
+            _register_dll_dir(p)
+        return
+    var = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+    existing = [x for x in os.environ.get(var, "").split(os.pathsep) if x]
+    additions = [str(p) for p in paths if p.is_dir() and str(p) not in existing]
+    if additions:
+        os.environ[var] = os.pathsep.join([*additions, *existing])
+
+
+def configure_cuda_backend_env() -> None:
+    if not os.environ.get("GGML_BACKEND_PATH"):
+        try:
+            spec = importlib.util.find_spec("assistvoxflow_cuda")
+        except ModuleNotFoundError:
+            spec = None
+        if spec is not None:
+            import assistvoxflow_cuda
+
+            backend = assistvoxflow_cuda.backend_path()
+            if backend:
+                os.environ["GGML_BACKEND_PATH"] = backend
+
+    lib_dirs: list[Path] = []
+    subdir = "bin" if sys.platform == "win32" else "lib"
+    for pkg_name in ("nvidia.cublas", "nvidia.cuda_runtime"):
+        try:
+            spec = importlib.util.find_spec(pkg_name)
+        except ModuleNotFoundError:
+            spec = None
+        if spec and spec.submodule_search_locations:
+            for loc in spec.submodule_search_locations:
+                cand = Path(loc) / subdir
+                if cand.is_dir():
+                    lib_dirs.append(cand)
+    if lib_dirs:
+        _prepend_ld_library_path(lib_dirs)
+
+
 def _find_library() -> str:
     env_path = os.environ.get("ASSISTVOXFLOW_LIB")
     if env_path:
         candidate = Path(env_path).expanduser().resolve()
         if not candidate.is_file():
             raise FileNotFoundError(f"ASSISTVOXFLOW_LIB does not point to a file: {candidate}")
+        _register_dll_dir(candidate.parent)
         return str(candidate)
 
     here = Path(__file__).resolve()
+    root = here.parents[3]
     search_dirs = [
+        here.parent / "_libs",
+        here.parent / "_bin",
         here.parent,
-        here.parents[3] / "build",
-        here.parents[3] / "build" / "Release",
-        here.parents[3] / "install" / "lib",
+        root / "build-package-vulkan",
+        root / "build-package-cuda",
+        root / "build-package-metal",
+        root / "build-package",
+        root / "build-cpu",
+        root / "build",
+        root / "build" / "Release",
+        root / "install" / "lib",
         Path("/usr/local/lib"),
         Path("/usr/lib"),
     ]
@@ -54,6 +113,7 @@ def _find_library() -> str:
         for name in _lib_names():
             cand = d / name
             if cand.is_file():
+                _register_dll_dir(d)
                 return str(cand)
 
     installed = find_library("assistvoxflow")
@@ -612,6 +672,7 @@ _LIB: CDLL | None = None
 def get_lib() -> CDLL:
     global _LIB
     if _LIB is None:
+        configure_cuda_backend_env()
         _LIB = _bind_all(CDLL(_find_library()))
     return _LIB
 

@@ -26,6 +26,13 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
 ]
 
+[project.optional-dependencies]
+cuda = [
+    "assistvoxflow-cuda==1.3.0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cublas-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+    "nvidia-cuda-runtime-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
+]
+
 [project.urls]
 Homepage = "https://github.com/TahsinCr/assistvoxflow"
 Issues = "https://github.com/TahsinCr/assistvoxflow/issues"
@@ -38,7 +45,7 @@ packages = ["assistvoxflow"]
 assistvoxflow = "bindings/python/src"
 
 [tool.setuptools.package-data]
-assistvoxflow = ["py.typed"]
+assistvoxflow = ["py.typed", "_libs/*", "_bin/*"]
 
 [tool.pyright]
 include = ["bindings/python/src"]

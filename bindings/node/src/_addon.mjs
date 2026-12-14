@@ -7,11 +7,47 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const version = require('../../../package.json').version;
 
+function resolveOptionalPackageDir(pkgName) {
+  try {
+    return path.dirname(require.resolve(`${pkgName}/package.json`));
+  } catch {
+    return null;
+  }
+}
+
+function configureCudaBackendEnv() {
+  if (process.env.GGML_BACKEND_PATH) return;
+  const cudaDir = resolveOptionalPackageDir(`@tahsincr/assistvoxflow-cuda-${process.platform}-${process.arch}`);
+  if (!cudaDir) return;
+  const names = process.platform === 'win32'
+    ? ['qvac-ggml-cuda.dll', 'libqvac-ggml-cuda.dll', 'ggml-cuda.dll', 'libggml-cuda.dll']
+    : ['libqvac-ggml-cuda.so', 'libggml-cuda.so'];
+  const subdirs = process.platform === 'win32' ? ['bin', 'lib'] : ['lib', 'bin'];
+  for (const sub of subdirs) {
+    for (const name of names) {
+      const cand = path.join(cudaDir, sub, name);
+      if (existsSync(cand)) {
+        process.env.GGML_BACKEND_PATH = cand;
+        return;
+      }
+    }
+  }
+}
+
 function loadNativeAddon() {
+  configureCudaBackendEnv();
   const explicit = process.env.ASSISTVOXFLOW_NODE_ADDON;
   if (explicit && !existsSync(explicit)) throw new Error(`ASSISTVOXFLOW_NODE_ADDON does not exist: ${explicit}`);
+  const platformDir = resolveOptionalPackageDir(`@tahsincr/assistvoxflow-${process.platform}-${process.arch}`);
   const candidates = explicit ? [explicit] : [
+    platformDir ? path.join(platformDir, 'lib', 'assistvoxflow', 'assistvoxflow_node.node') : null,
+    platformDir ? path.join(platformDir, 'bin', 'assistvoxflow_node.node') : null,
+    platformDir ? path.join(platformDir, 'assistvoxflow_node.node') : null,
     path.resolve(__dirname, '../assistvoxflow_node.node'),
+    path.resolve(__dirname, '../../../build-package-vulkan/bindings/node/assistvoxflow_node.node'),
+    path.resolve(__dirname, '../../../build-package-cuda/bindings/node/assistvoxflow_node.node'),
+    path.resolve(__dirname, '../../../build-package-metal/bindings/node/assistvoxflow_node.node'),
+    path.resolve(__dirname, '../../../build-cpu/bindings/node/assistvoxflow_node.node'),
     path.resolve(__dirname, '../../../build/bindings/node/assistvoxflow_node.node'),
     path.resolve(__dirname, '../../../build/assistvoxflow_node.node'),
     path.resolve(__dirname, '../../../build/Release/assistvoxflow_node.node'),

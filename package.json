@@ -39,6 +39,11 @@
     "node": ">=18.0.0"
   },
   "license": "GPL-3.0-only",
+  "optionalDependencies": {
+    "@tahsincr/assistvoxflow-linux-x64": "1.3.0",
+    "@tahsincr/assistvoxflow-win32-x64": "1.3.0",
+    "@tahsincr/assistvoxflow-darwin-arm64": "1.3.0"
+  },
   "files": [
     "bindings/node/src/*.mjs",
     "bindings/node/src/*.d.mts",
