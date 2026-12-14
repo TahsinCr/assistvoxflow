@@ -49,7 +49,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends ninja-build ccache pulseaudio pulseaudio-utils $VULKAN_PACKAGES
       - name: Install Windows Vulkan SDK
         if: runner.os == 'Windows'
-        run: choco install vulkan-sdk -y --no-progress
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          $vulkanSdk = [System.Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine')
+          if (-not $vulkanSdk -or -not (Test-Path $vulkanSdk)) {
+            $vulkanSdk = (Get-ChildItem 'C:\VulkanSDK' -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          }
+          if (-not $vulkanSdk -or -not (Test-Path "$vulkanSdk\Bin\glslc.exe")) {
+            throw "Vulkan SDK installation not found under C:\VulkanSDK"
+          }
+          "VULKAN_SDK=$vulkanSdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$vulkanSdk\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Configured VULKAN_SDK=$vulkanSdk"
       - name: Configure virtual duplex audio
         if: runner.os == 'Linux'
         run: |
@@ -209,6 +221,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: python -m pip install numpy pyright
+      - run: python -m pip install --no-deps --no-build-isolation .
+      - run: python -m pip install numpy pyright typing-extensions
       - run: pyright
+      - run: pyright --pythonversion 3.10 bindings/python/tests/typecheck_api.py
+      - run: pyright --verifytypes assistvoxflow --ignoreexternal
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
