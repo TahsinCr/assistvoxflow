@@ -7,7 +7,7 @@ include(FetchContent)
 # ----------------------------------------------------------------------------
 
 set(AVF_QVAC_GGML_REVISION "9bc53fb4203230f13fa240012c955cde5f33ff15")
-set(AVF_QVAC_GGML_SHA256   "08e9d9d409d548d06be5c677a1eb0bf17f966964dc80fb88a8b598d9b9d5aa60")
+set(AVF_QVAC_GGML_SHA256   "fb2d3b1be08b55596ef0605ce008aa570f56bb679f3bb04f9824f72ff62291d0")
 set(AVF_QVAC_GGML_ARCHIVE  "" CACHE FILEPATH "Optional local copy of the pinned qvac-fabric-llm.cpp archive")
 
 set(AVF_WEBRTC_AP_VERSION  "d0569cfa50c1858ee279d77b3fc8870be6902441")
