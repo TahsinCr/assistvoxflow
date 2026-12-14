@@ -103,17 +103,22 @@ def main() -> None:
     run("cmake", "--install", str(build), "--config", "Release", "--prefix", str(stage))
     cli = stage / "bin" / ("assistvoxflow.exe" if system == "windows" else "assistvoxflow")
     env = installed_env(stage)
-    if subprocess.check_output([str(cli), "--version"], cwd=build, text=True).strip() != version():
+    if system == "windows":
+        extra_paths = [str(stage / "bin"), str(build / "bin" / "Release"), str(build / "Release")]
+        if args.dependency_prefix:
+            extra_paths.append(str(args.dependency_prefix.resolve() / "bin"))
+        env["PATH"] = os.pathsep.join(extra_paths + [env.get("PATH", "")])
+    if subprocess.check_output([str(cli), "--version"], cwd=build, env=env, text=True).strip() != version():
         raise RuntimeError("Installed CLI version does not match release metadata")
-    run(str(cli), "info", cwd=build)
+    run(str(cli), "info", cwd=build, env=env)
     if args.test_models:
         test_audio.mkdir(parents=True, exist_ok=True)
         model = ROOT / "data/models/supertonic-3-q8_0.gguf"
         for lang, phrase in (("tr", "Merhaba, bugün yerel ses motorunu deniyoruz."),
                              ("en", "This is a local voice runtime for speech recognition.")):
             run(str(cli), "tts", "-m", str(model), "--lang", lang, "--backend", "cpu",
-                "-t", phrase, "-o", str(test_audio / f"{lang}.wav"))
-    run("ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure", "--parallel", jobs)
+                "-t", phrase, "-o", str(test_audio / f"{lang}.wav"), env=env)
+    run("ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure", "--parallel", jobs, env=env)
     run(sys.executable, "bindings/python/tests/test_python_api.py", env=env)
     node_cmd = "node.exe" if system == "windows" else "node"
     run(node_cmd, "--test", "bindings/node/tests/test_node_api.mjs", env=env)
