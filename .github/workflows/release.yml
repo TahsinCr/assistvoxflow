@@ -97,12 +97,14 @@ jobs:
           path: release-assets/
           if-no-files-found: error
           compression-level: 0
+      - name: Stage Python distributions
+        run: |
+          mkdir -p python-dist
+          cp -f release-assets/*.whl sdk-dist/*.tar.gz python-dist/
       - uses: actions/upload-artifact@v7
         with:
           name: python-distributions
-          path: |
-            release-assets/*.whl
-            sdk-dist/*.tar.gz
+          path: python-dist/
           if-no-files-found: error
           compression-level: 0
 
