@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import importlib.util
 import math
-import os
 import sys
 import threading
 from tempfile import TemporaryDirectory

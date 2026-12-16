@@ -5,11 +5,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 echo "=== 1/4 Building C/C++, CLI, and Node.js N-API targets ==="
-if [ -d /tmp/qvac_spike/spirv-install/include ]; then
-  export CPATH="/tmp/qvac_spike/spirv-install/include${CPATH:+:$CPATH}"
-  export CMAKE_PREFIX_PATH="/tmp/qvac_spike/spirv-install${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
-fi
-
 cmake -B build \
   -Wno-deprecated \
   -DCMAKE_BUILD_TYPE=Release \

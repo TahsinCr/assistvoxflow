@@ -39,7 +39,6 @@
       "target_path": "src/models/gtcrn",
       "status": "integrated",
       "modifications": [
-        "src/models/gtcrn/include/avf_ggml_compat.h",
         "src/models/gtcrn/gtcrn_shim.cpp"
       ]
     },

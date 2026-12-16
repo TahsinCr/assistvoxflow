@@ -16,7 +16,7 @@ fetched at configure time with pinned SHA-256 verification via `cmake/Deps.cmake
    - Version / Pin: v1.9.4 (`927cfce3`, QVAC `PATCHES.md` preserved)
    - License: MIT (`manifests/licenses/whisper.cpp.LICENSE`)
 
-3. QVAC Speech — Supertonic 3 TTS & GPU Picker (`third_party/qvac-speech`)
+3. QVAC Speech — Supertonic 3 TTS & GPU Picker (`src/models/supertonic`)
    - Upstream: https://github.com/tetherto/qvac-fabric-speech.cpp
    - Commit: `931b63be72e825671e3adc996139dd3a755d39a6`
    - License: MIT (`manifests/licenses/qvac-speech.LICENSE`)
@@ -28,7 +28,6 @@ fetched at configure time with pinned SHA-256 verification via `cmake/Deps.cmake
    - Modification Notice (Apache-2.0 Section 4(b)):
      Selected GTCRN model, STFT, and SafeTensors headers/sources were extracted
      and adapted to compile against QVAC GGML v0.27.0 via
-     `src/models/gtcrn/include/avf_ggml_compat.h` and
      `src/models/gtcrn/gtcrn_shim.cpp`.
 
 5. miniaudio (FetchContent via `cmake/Deps.cmake`)
