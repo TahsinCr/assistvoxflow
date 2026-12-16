@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-16
+
 ### Added
 
 - Support dynamically loaded GGML backend plugins (`AVF_BACKEND_DL=ON`) via registry dispatch, `GGML_BACKEND_PATH` / `AVF_BACKEND_DIR` plugin resolution, and `package-vulkan`, `package-cuda`, and `package-metal` CMake presets.
@@ -14,7 +16,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Move `qvac-ggml`, `miniaudio`, and `webrtc-audio-processing` dependencies from vendored trees to pinned SHA-256 CMake `FetchContent` (`cmake/Deps.cmake`, `cmake/webrtc-ap.cmake`), and update `NOTICE`, `manifests/upstream.lock.json`, and `qvac-fabric-llm.cpp` archive hashes accordingly.
 - Extract the Workbench UI into the standalone `assistflow-studio` repository while hosting the portable `benchmarks/` suite and fixtures inside the runtime repository.
-- Update `README.md`, `README-TR.md`, and package badges for zero-config installs and `v1.3.0` release links.
+- Update `README.md`, `README-TR.md`, and package badges for zero-config installs and `v1.4.0` release links.
 - Remove dead upstream Supertonic CoreML, memory-fit, trace, and scalar CPU reference paths, unused capability/profile test seams, and unused Python imports (`test_python_api.py`, `convert-supertonic3-to-gguf.py`).
 
 ### Removed
@@ -212,7 +214,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Full-duplex sessions and barge-in remain experimental. Validate interruption behavior with the target microphone, playback device, and audio routing before relying on it.
 
-[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.3.0...main
+[Unreleased]: https://github.com/TahsinCr/assistvoxflow/compare/v1.4.0...main
+[1.4.0]: https://github.com/TahsinCr/assistvoxflow/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/TahsinCr/assistvoxflow/compare/v1.2.0-beta...v1.3.0
 [1.2.0-beta]: https://github.com/TahsinCr/assistvoxflow/compare/v1.1.0-beta...v1.2.0-beta
 [1.1.0-beta]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.1.0-beta

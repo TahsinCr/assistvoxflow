@@ -55,7 +55,7 @@ Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select 
 
 In C, use `avf_session_stop()` when the session may be restarted. For terminal cleanup call `avf_session_destroy(&session)` with no concurrent operations. A null handle on return means that ownership was consumed. If the handle remains valid, retry cleanup. C++, Python and Node.js surface cleanup errors. Node.js uses `await session.close()` for terminal cleanup, including from an async resource scope. Match the runtime, headers and SDK ABI.
 
-Rebuild C and C++ applications against ABI 1.3.0. Dynamic loaders should compare `avf_abi_version()` with `AVF_ABI_VERSION` before resolving other functions. Terminal destruction uses a version-specific contract with its own symbol, `avf_session_destroy`. C++ destructors and Node.js finalizers attempt cleanup once. If a worker cannot be joined, resources it can still access are retained. Use explicit close to observe the outcome.
+Rebuild C and C++ applications against ABI 1.4.0. Dynamic loaders should compare `avf_abi_version()` with `AVF_ABI_VERSION` before resolving other functions. Terminal destruction uses a version-specific contract with its own symbol, `avf_session_destroy`. C++ destructors and Node.js finalizers attempt cleanup once. If a worker cannot be joined, resources it can still access are retained. Use explicit close to observe the outcome.
 
 ## Models and versions
 

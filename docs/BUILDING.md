@@ -23,7 +23,7 @@ Set `AVF_ENABLE_NODE_BINDING=OFF` when Node development headers are unavailable.
 For CMake consumers of an installed shared runtime:
 
 ```cmake
-find_package(AssistVoxFlow 1.3.0 EXACT CONFIG REQUIRED)
+find_package(AssistVoxFlow 1.4.0 EXACT CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE avf::assistvoxflow)
 ```
 
@@ -42,7 +42,7 @@ The Python wheel and npm tarball are typed SDK distributions for the matching na
 
 Verify SDKs by installing them outside the source tree against the installed native runtime. Run `python tools/package_release.py --check-version` to check the native header, CMake, both SDKs, and the published release links. Before tagging, add `--release-tag` to require a matching release entry in the changelog.
 
-The source and npm release version use SemVer. The Python distribution uses PEP 440, and CMake and the native ABI use the numeric release core. For `v1.3.0`, the Python distribution is `1.3.0` and the numeric version is `1.3.0`.
+The source and npm release version use SemVer. The Python distribution uses PEP 440, and CMake and the native ABI use the numeric release core. For `v1.4.0`, the Python distribution is `1.4.0` and the numeric version is `1.4.0`.
 
 Run the Release workflow manually with **Publish** disabled to validate and collect artifacts. A matching `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix such as `-beta`, runs the same checks on a commit reachable from `main` before publishing.
 
@@ -52,7 +52,7 @@ CI compiles and tests C and C++ on Linux x86-64 (CPU and Vulkan), macOS arm64, a
 
 ### Configure PyPI
 
-Sign in to [PyPI's account Publishing page](https://pypi.org/manage/account/publishing/) and add a GitHub Actions publisher under **Add a new pending publisher**. A pending publisher creates the project on its first successful upload. PyPI accepts this release as `1.3.0`. [PyPI pending publisher documentation](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+Sign in to [PyPI's account Publishing page](https://pypi.org/manage/account/publishing/) and add a GitHub Actions publisher under **Add a new pending publisher**. A pending publisher creates the project on its first successful upload. PyPI accepts this release as `1.4.0`. [PyPI pending publisher documentation](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
 
 | PyPI field | Value |
 | --- | --- |
@@ -69,7 +69,7 @@ The GitHub workflow already references the `pypi` environment and requests `id-t
 Use this procedure only if the package does not exist on npm.
 
 1. Run the [Release workflow](https://github.com/TahsinCr/assistvoxflow/actions/workflows/release.yml) manually on `main`. Open the successful run for the exact commit you intend to tag. Under **Artifacts**, download **verified-release**.
-2. Extract the ZIP and open a terminal in the folder containing `assistvoxflow-1.3.0.tgz` and `SHA256SUMS`. Run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Check that each file reports `OK`.
+2. Extract the ZIP and open a terminal in the folder containing `assistvoxflow-1.4.0.tgz` and `SHA256SUMS`. Run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS. Check that each file reports `OK`.
 3. Sign in with your npm account. Follow the browser login prompt, then use `npm whoami` to check the account in the terminal.
 
    ```sh
@@ -77,10 +77,10 @@ Use this procedure only if the package does not exist on npm.
    npm whoami --registry=https://registry.npmjs.org
    ```
 
-4. In the same folder, publish the verified file under the `latest` dist-tag. Complete npm's two-factor authentication prompt if requested. The last command should return `1.3.0`.
+4. In the same folder, publish the verified file under the `latest` dist-tag. Complete npm's two-factor authentication prompt if requested. The last command should return `1.4.0`.
 
    ```sh
-   npm publish ./assistvoxflow-1.3.0.tgz --access public --tag latest --registry=https://registry.npmjs.org
+   npm publish ./assistvoxflow-1.4.0.tgz --access public --tag latest --registry=https://registry.npmjs.org
    npm view assistvoxflow@latest version --registry=https://registry.npmjs.org
    ```
 
@@ -105,15 +105,15 @@ Configure the publisher when a new version is ready to publish through OIDC. npm
 After confirming registry setup, tag the same commit used for the verified artifact. Replace `RELEASE_COMMIT_SHA` in the command with the successful run's commit SHA.
 
 ```sh
-git tag -s v1.3.0 RELEASE_COMMIT_SHA -m "Release v1.3.0"
-git push origin refs/tags/v1.3.0
+git tag -s v1.4.0 RELEASE_COMMIT_SHA -m "Release v1.4.0"
+git push origin refs/tags/v1.4.0
 ```
 
 Successful checks produce the Python wheel and source package, the npm tarball, and the native platform archives. The workflow publishes the verified SDK distributions to PyPI and npm. The stable release publishes on npm’s `latest` channel. The release workflow keeps registry credentials out of build and test jobs. Registry publications are separate operations, so a failed publishing job can require a rerun after another registry has already accepted the version.
 
 ### Publish the GitHub Release manually
 
-After the tag workflow succeeds, download its **verified-release** artifact and validate it with `sha256sum --check SHA256SUMS`. Create the GitHub Release for the existing tag, copy the matching entry from [the changelog](../CHANGELOG.md), and attach the verified packages, native archives, and `SHA256SUMS`. Create 1.3.0 as a stable GitHub Release.
+After the tag workflow succeeds, download its **verified-release** artifact and validate it with `sha256sum --check SHA256SUMS`. Create the GitHub Release for the existing tag, copy the matching entry from [the changelog](../CHANGELOG.md), and attach the verified packages, native archives, and `SHA256SUMS`. Create 1.4.0 as a stable GitHub Release.
 
 ## Native distribution options
 
