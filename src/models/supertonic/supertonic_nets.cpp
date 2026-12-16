@@ -75,7 +75,6 @@ f32_tensor_s17 cached_read_f32(const supertonic_model & m, const std::string & s
 }
 
 inline float relu_s17(float x) { return x > 0.0f ? x : 0.0f; }
-inline float gelu_s17(float x) { return 0.5f * x * (1.0f + std::erff(x * 0.7071067811865475f)); }
 
 void linear1x1_s17(const std::vector<float> & x, int L, int IC,
                const f32_tensor_s17 & w, const f32_tensor_s17 * b,
@@ -235,34 +234,6 @@ std::vector<float> pack_time_channel_for_ggml_s17(const std::vector<float> & x, 
     return out;
 }
 
-void push_trace_s17(std::vector<supertonic_trace_tensor> & trace,
-                const std::string & name,
-                int L,
-                int C,
-                const std::vector<float> & data) {
-    trace.push_back({name, {L, C}, data});
-}
-
-void depthwise_conv1d_same_s17(const std::vector<float> & x, int L, int C,
-                           const f32_tensor_s17 & w, const f32_tensor_s17 & b,
-                           int K, int dilation, std::vector<float> & y) {
-    y.assign((size_t) L * C, 0.0f);
-    const int total_pad = (K - 1) * dilation;
-    const int pad_left = total_pad / 2;
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            float sum = b.data[c];
-            const size_t wbase = (size_t) c * K;
-            for (int k = 0; k < K; ++k) {
-                int src_t = t + k * dilation - pad_left;
-                src_t = std::max(0, std::min(L - 1, src_t)); // replicate pad
-                sum += w.data[wbase + k] * x[(size_t) src_t * C + c];
-            }
-            y[(size_t) t * C + c] = sum;
-        }
-    }
-}
-
 void layer_norm_channel_s17(std::vector<float> & x, int L, int C,
                         const f32_tensor_s17 & gamma, const f32_tensor_s17 & beta,
                         float eps = 1e-6f) {
@@ -279,37 +250,6 @@ void layer_norm_channel_s17(std::vector<float> & x, int L, int C,
         for (int c = 0; c < C; ++c) {
             float v = (x[(size_t) t * C + c] - mean) * inv;
             x[(size_t) t * C + c] = v * gamma.data[c] + beta.data[c];
-        }
-    }
-}
-
-void convnext_block_s17(const supertonic_model & m, const std::string & p,
-                    std::vector<float> & x, int L, int C, int dilation = 1) {
-    f32_tensor_s17 dw_w = read_f32_s17(m, p + ".dwconv.weight");
-    f32_tensor_s17 dw_b = read_f32_s17(m, p + ".dwconv.bias");
-    f32_tensor_s17 ln_g = read_f32_s17(m, p + ".norm.norm.weight");
-    f32_tensor_s17 ln_b = read_f32_s17(m, p + ".norm.norm.bias");
-    f32_tensor_s17 pw1_w = read_f32_s17(m, p + ".pwconv1.weight");
-    f32_tensor_s17 pw1_b = read_f32_s17(m, p + ".pwconv1.bias");
-    f32_tensor_s17 pw2_w = read_f32_s17(m, p + ".pwconv2.weight");
-    f32_tensor_s17 pw2_b = read_f32_s17(m, p + ".pwconv2.bias");
-    f32_tensor_s17 gamma = read_f32_s17(m, p + ".gamma");
-
-    std::vector<float> residual = x;
-    std::vector<float> y;
-    depthwise_conv1d_same_s17(x, L, C, dw_w, dw_b, (int) dw_w.ne[0], dilation, y);
-    layer_norm_channel_s17(y, L, C, ln_g, ln_b);
-
-    std::vector<float> z;
-    int hidden = (int) pw1_w.ne[2];
-    linear1x1_s17(y, L, C, pw1_w, &pw1_b, hidden, z);
-    for (float & v : z) v = gelu_s17(v);
-    linear1x1_s17(z, L, hidden, pw2_w, &pw2_b, C, y);
-
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            x[(size_t) t * C + c] = residual[(size_t) t * C + c] +
-                                    gamma.data[c] * y[(size_t) t * C + c];
         }
     }
 }
@@ -639,100 +579,14 @@ bool use_duration_one_graph(const supertonic_model & model) {
 
 } // namespace
 
-bool supertonic_duration_forward_cpu(const supertonic_model & model,
-                                     const int64_t * text_ids,
-                                     int text_len,
-                                     const float * style_dp,
-                                     float & duration_out,
-                                     std::string * error) {
-    try {
-        const int C = 64;
-        const int L = text_len + 1;
-        f32_tensor_s17 emb = read_f32_s17(model, "duration:tts.dp.sentence_encoder.text_embedder.char_embedder.weight");
-        f32_tensor_s17 sentence = read_f32_s17(model, "duration:tts.dp.sentence_encoder.sentence_token");
-
-        std::vector<float> x((size_t) L * C, 0.0f);
-        for (int c = 0; c < C; ++c) x[c] = sentence.data[c];
-        for (int t = 0; t < text_len; ++t) {
-            int64_t id = text_ids[t];
-            if (id < 0 || id >= emb.ne[1]) throw std::runtime_error("text id out of range");
-            for (int c = 0; c < C; ++c) {
-                x[(size_t) (t + 1) * C + c] = emb.data[(size_t) id * C + c];
-            }
-        }
-
-        for (int i = 0; i < 6; ++i) {
-            const std::string p = "duration:tts.dp.sentence_encoder.convnext.convnext." + std::to_string(i);
-            convnext_block_s17(model, p, x, L, C);
-        }
-        std::vector<float> convnext_out = x;
-
-        for (int i = 0; i < 2; ++i) {
-            std::vector<float> residual = x;
-            self_attention(model, i, x, L, C);
-            for (size_t j = 0; j < x.size(); ++j) x[j] += residual[j];
-            layer_norm_channel_s17(
-                x, L, C,
-                read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1." + std::to_string(i) + ".norm.weight"),
-                read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1." + std::to_string(i) + ".norm.bias"));
-
-            residual = x;
-            ffn_block_s17(model, i, x, L, C);
-            for (size_t j = 0; j < x.size(); ++j) x[j] += residual[j];
-            layer_norm_channel_s17(
-                x, L, C,
-                read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2." + std::to_string(i) + ".norm.weight"),
-                read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2." + std::to_string(i) + ".norm.bias"));
-        }
-
-        for (size_t i = 0; i < x.size(); ++i) x[i] += convnext_out[i];
-
-        std::vector<float> sentence_repr(C);
-        for (int c = 0; c < C; ++c) sentence_repr[c] = x[c];
-        std::vector<float> projected;
-        f32_tensor_s17 proj_w = read_f32_s17(model, "duration:tts.dp.sentence_encoder.proj_out.net.weight");
-        linear1x1_s17(sentence_repr, 1, C, proj_w, nullptr, C, projected);
-
-        std::vector<float> combined(192);
-        for (int c = 0; c < C; ++c) combined[c] = projected[c];
-        for (int i = 0; i < 128; ++i) combined[C + i] = style_dp[i];
-
-        std::vector<float> h;
-        dense_s17(combined,
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.0.weight"),
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.0.bias"),
-              192, 128, h);
-        float prelu = read_f32_s17(model, "duration:tts.dp.predictor.activation.weight").data[0];
-        for (float & v : h) if (v < 0.0f) v *= prelu;
-        std::vector<float> out;
-        dense_s17(h,
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.1.weight"),
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.1.bias"),
-              128, 1, out);
-        duration_out = std::exp(out[0]);
-        if (error) error->clear();
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
 static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
                                              const int64_t * text_ids,
                                              int text_len,
-                                             std::vector<supertonic_trace_tensor> * scalar_trace,
-                                             std::vector<supertonic_trace_tensor> * ggml_trace,
                                              std::string * error,
-                                             bool include_scalar_trace,
-                                             bool include_ggml_trace,
                                              std::vector<float> * sentence_proj_out) {
     try {
-        if (scalar_trace) scalar_trace->clear();
-        if (ggml_trace) ggml_trace->clear();
         const int C = 64;
         const int L = text_len + 1;
-#define PUSH_DURATION_GGML(...) do { if (include_ggml_trace && ggml_trace) ggml_trace->push_back(supertonic_trace_tensor __VA_ARGS__); } while (0)
         f32_tensor_s17 emb = read_f32_s17(model, "duration:tts.dp.sentence_encoder.text_embedder.char_embedder.weight");
         f32_tensor_s17 sentence = read_f32_s17(model, "duration:tts.dp.sentence_encoder.sentence_token");
 
@@ -742,88 +596,6 @@ static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
             int64_t id = text_ids[t];
             if (id < 0 || id >= emb.ne[1]) throw std::runtime_error("text id out of range");
             for (int c = 0; c < C; ++c) x[(size_t)(t + 1)*C + c] = emb.data[(size_t)id*C + c];
-        }
-        if (include_scalar_trace && scalar_trace) {
-        push_trace_s17(*scalar_trace, "duration_embed", L, C, x);
-
-        std::vector<float> cur = x;
-        for (int i = 0; i < 6; ++i) {
-            const std::string p = "duration:tts.dp.sentence_encoder.convnext.convnext." + std::to_string(i);
-            convnext_block_s17(model, p, cur, L, C);
-            push_trace_s17(*scalar_trace, "duration_convnext" + std::to_string(i), L, C, cur);
-        }
-        std::vector<float> q0, k0, v0;
-        f32_tensor_s17 q0_w = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_q.weight");
-        f32_tensor_s17 q0_b = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_q.bias");
-        f32_tensor_s17 k0_w = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_k.weight");
-        f32_tensor_s17 k0_b = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_k.bias");
-        f32_tensor_s17 v0_w = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_v.weight");
-        f32_tensor_s17 v0_b = read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_v.bias");
-        linear1x1_s17(cur, L, C, q0_w, &q0_b, C, q0);
-        linear1x1_s17(cur, L, C, k0_w, &k0_b, C, k0);
-        linear1x1_s17(cur, L, C, v0_w, &v0_b, C, v0);
-        push_trace_s17(*scalar_trace, "duration_attn0_q", L, C, q0);
-        push_trace_s17(*scalar_trace, "duration_attn0_k", L, C, k0);
-        push_trace_s17(*scalar_trace, "duration_attn0_v", L, C, v0);
-        std::vector<float> attn0_out = cur;
-        self_attention(model, 0, attn0_out, L, C);
-        push_trace_s17(*scalar_trace, "duration_attn0_out", L, C, attn0_out);
-        for (size_t i = 0; i < attn0_out.size(); ++i) attn0_out[i] += cur[i];
-        push_trace_s17(*scalar_trace, "duration_attn0_residual", L, C, attn0_out);
-        layer_norm_channel_s17(
-            attn0_out, L, C,
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.0.norm.weight"),
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.0.norm.bias"));
-        push_trace_s17(*scalar_trace, "duration_attn0_norm", L, C, attn0_out);
-        std::vector<float> ffn0 = attn0_out;
-        ffn_block_s17(model, 0, ffn0, L, C);
-        push_trace_s17(*scalar_trace, "duration_ffn0_out", L, C, ffn0);
-        for (size_t i = 0; i < ffn0.size(); ++i) ffn0[i] += attn0_out[i];
-        push_trace_s17(*scalar_trace, "duration_ffn0_residual", L, C, ffn0);
-        layer_norm_channel_s17(
-            ffn0, L, C,
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.0.norm.weight"),
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.0.norm.bias"));
-        push_trace_s17(*scalar_trace, "duration_ffn0_norm", L, C, ffn0);
-
-        std::vector<float> attn1_out = ffn0;
-        self_attention(model, 1, attn1_out, L, C);
-        push_trace_s17(*scalar_trace, "duration_attn1_out", L, C, attn1_out);
-        for (size_t i = 0; i < attn1_out.size(); ++i) attn1_out[i] += ffn0[i];
-        push_trace_s17(*scalar_trace, "duration_attn1_residual", L, C, attn1_out);
-        layer_norm_channel_s17(
-            attn1_out, L, C,
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.1.norm.weight"),
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.1.norm.bias"));
-        push_trace_s17(*scalar_trace, "duration_attn1_norm", L, C, attn1_out);
-        std::vector<float> ffn1 = attn1_out;
-        ffn_block_s17(model, 1, ffn1, L, C);
-        push_trace_s17(*scalar_trace, "duration_ffn1_out", L, C, ffn1);
-        for (size_t i = 0; i < ffn1.size(); ++i) ffn1[i] += attn1_out[i];
-        push_trace_s17(*scalar_trace, "duration_ffn1_residual", L, C, ffn1);
-        layer_norm_channel_s17(
-            ffn1, L, C,
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.1.norm.weight"),
-            read_f32_s17(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.1.norm.bias"));
-        push_trace_s17(*scalar_trace, "duration_ffn1_norm", L, C, ffn1);
-        for (size_t i = 0; i < ffn1.size(); ++i) ffn1[i] += cur[i];
-        push_trace_s17(*scalar_trace, "duration_encoder_out", L, C, ffn1);
-        std::vector<float> sentence_repr(C);
-        for (int c = 0; c < C; ++c) sentence_repr[c] = ffn1[c];
-        std::vector<float> projected;
-        linear1x1_s17(sentence_repr, 1, C,
-                  read_f32_s17(model, "duration:tts.dp.sentence_encoder.proj_out.net.weight"),
-                  nullptr, C, projected);
-        push_trace_s17(*scalar_trace, "duration_sentence_proj", 1, C, projected);
-        std::vector<float> combined(192);
-        for (int c = 0; c < C; ++c) combined[c] = projected[c];
-        for (int i = 0; i < 128; ++i) combined[C + i] = 0.0f;
-        std::vector<float> h;
-        dense_s17(combined,
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.0.weight"),
-              read_f32_s17(model, "duration:tts.dp.predictor.layers.0.bias"),
-              192, 128, h);
-        push_trace_s17(*scalar_trace, "duration_pred0_no_style", 1, 128, h);
         }
 
         // F11 — cached duration graph.  Key is (model, generation_id, L);
@@ -889,15 +661,6 @@ static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
         ggml_backend_tensor_set(cache.in, x_raw.data(), 0, x_raw.size()*sizeof(float));
         supertonic_graph_compute(model, gf);
 
-        PUSH_DURATION_GGML({"duration_embed", {L, C}, x});
-        for (int i = 0; i < 6; ++i) {
-            const std::string name = "duration_convnext" + std::to_string(i);
-            PUSH_DURATION_GGML({name, {L, C}, tensor_to_time_channel_s17(ggml_graph_get_tensor(gf, name.c_str()))});
-        }
-        PUSH_DURATION_GGML({"duration_attn0_q", {L, C}, tensor_to_time_channel_s17(ggml_graph_get_tensor(gf, "duration_attn0_q"))});
-        PUSH_DURATION_GGML({"duration_attn0_k", {L, C}, tensor_to_time_channel_s17(ggml_graph_get_tensor(gf, "duration_attn0_k"))});
-        PUSH_DURATION_GGML({"duration_attn0_v", {L, C}, tensor_to_time_channel_s17(ggml_graph_get_tensor(gf, "duration_attn0_v"))});
-
         // Relative-position attention is not plain flash attention because it
         // adds learned relative key scores and relative value outputs. Keep it
         // in a scalar continuation for now while the surrounding Conv/Linear
@@ -950,53 +713,40 @@ static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
         f32_tensor_s17 o_b = cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.attn_layers.0.conv_o.bias");
         std::vector<float> proj;
         linear1x1_s17(out, L, C, o_w, &o_b, C, proj);
-        PUSH_DURATION_GGML({"duration_attn0_out", {L, C}, proj});
         std::vector<float> conv_out = tensor_to_time_channel_s17(ggml_graph_get_tensor(gf, "duration_convnext5"));
         std::vector<float> attn_res = proj;
         for (size_t i = 0; i < attn_res.size(); ++i) attn_res[i] += conv_out[i];
-        PUSH_DURATION_GGML({"duration_attn0_residual", {L, C}, attn_res});
         // F17 — host-cached LN weights.
         layer_norm_channel_s17(
             attn_res, L, C,
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.0.norm.weight"),
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.0.norm.bias"));
-        PUSH_DURATION_GGML({"duration_attn0_norm", {L, C}, attn_res});
         std::vector<float> ffn0_g = attn_res;
         ffn_block_s17(model, 0, ffn0_g, L, C);
-        PUSH_DURATION_GGML({"duration_ffn0_out", {L, C}, ffn0_g});
         for (size_t i = 0; i < ffn0_g.size(); ++i) ffn0_g[i] += attn_res[i];
-        PUSH_DURATION_GGML({"duration_ffn0_residual", {L, C}, ffn0_g});
         // F17 — host-cached.
         layer_norm_channel_s17(
             ffn0_g, L, C,
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.0.norm.weight"),
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.0.norm.bias"));
-        PUSH_DURATION_GGML({"duration_ffn0_norm", {L, C}, ffn0_g});
 
         std::vector<float> attn1_g = ffn0_g;
         self_attention(model, 1, attn1_g, L, C);
-        PUSH_DURATION_GGML({"duration_attn1_out", {L, C}, attn1_g});
         for (size_t i = 0; i < attn1_g.size(); ++i) attn1_g[i] += ffn0_g[i];
-        PUSH_DURATION_GGML({"duration_attn1_residual", {L, C}, attn1_g});
         // F17 — host-cached.
         layer_norm_channel_s17(
             attn1_g, L, C,
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.1.norm.weight"),
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_1.1.norm.bias"));
-        PUSH_DURATION_GGML({"duration_attn1_norm", {L, C}, attn1_g});
         std::vector<float> ffn1_g = attn1_g;
         ffn_block_s17(model, 1, ffn1_g, L, C);
-        PUSH_DURATION_GGML({"duration_ffn1_out", {L, C}, ffn1_g});
         for (size_t i = 0; i < ffn1_g.size(); ++i) ffn1_g[i] += attn1_g[i];
-        PUSH_DURATION_GGML({"duration_ffn1_residual", {L, C}, ffn1_g});
         // F17 — host-cached.
         layer_norm_channel_s17(
             ffn1_g, L, C,
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.1.norm.weight"),
             cached_read_f32(model, "duration:tts.dp.sentence_encoder.attn_encoder.norm_layers_2.1.norm.bias"));
-        PUSH_DURATION_GGML({"duration_ffn1_norm", {L, C}, ffn1_g});
         for (size_t i = 0; i < ffn1_g.size(); ++i) ffn1_g[i] += conv_out[i];
-        PUSH_DURATION_GGML({"duration_encoder_out", {L, C}, ffn1_g});
         std::vector<float> sentence_repr_g(C);
         for (int c = 0; c < C; ++c) sentence_repr_g[c] = ffn1_g[c];
         std::vector<float> projected_g;
@@ -1005,40 +755,13 @@ static bool duration_sentence_proj_ggml_impl(const supertonic_model & model,
                   cached_read_f32(model, "duration:tts.dp.sentence_encoder.proj_out.net.weight"),
                   nullptr, C, projected_g);
         if (sentence_proj_out) *sentence_proj_out = projected_g;
-        PUSH_DURATION_GGML({"duration_sentence_proj", {1, C}, projected_g});
-        std::vector<float> combined_g(192);
-        for (int c = 0; c < C; ++c) combined_g[c] = projected_g[c];
-        for (int i = 0; i < 128; ++i) combined_g[C + i] = 0.0f;
-        std::vector<float> h_g;
-        // F17 — host-cached.
-        dense_s17(combined_g,
-              cached_read_f32(model, "duration:tts.dp.predictor.layers.0.weight"),
-              cached_read_f32(model, "duration:tts.dp.predictor.layers.0.bias"),
-              192, 128, h_g);
-        PUSH_DURATION_GGML({"duration_pred0_no_style", {1, 128}, h_g});
         // F11: ctx + allocr live in `cache` and survive across synths.
         if (error) error->clear();
-#undef PUSH_DURATION_GGML
         return true;
     } catch (const std::exception & e) {
         if (error) *error = e.what();
         return false;
     }
-}
-
-bool supertonic_duration_trace_ggml(const supertonic_model & model,
-                                    const int64_t * text_ids,
-                                    int text_len,
-                                    std::vector<supertonic_trace_tensor> & scalar_trace,
-                                    std::vector<supertonic_trace_tensor> & ggml_trace,
-                                    std::string * error,
-                                    bool include_scalar_trace,
-                                    bool include_ggml_trace,
-                                    std::vector<float> * sentence_proj_out) {
-    supertonic_op_dispatch_scope dispatch(model);
-    return duration_sentence_proj_ggml_impl(model, text_ids, text_len, &scalar_trace, &ggml_trace,
-                                           error, include_scalar_trace, include_ggml_trace,
-                                           sentence_proj_out);
 }
 
 bool supertonic_duration_forward_hybrid_ggml(const supertonic_model & model,
@@ -1051,8 +774,7 @@ bool supertonic_duration_forward_hybrid_ggml(const supertonic_model & model,
     supertonic_op_dispatch_scope dispatch(model);
     try {
         std::vector<float> projected;
-        if (!duration_sentence_proj_ggml_impl(model, text_ids, text_len, nullptr, nullptr, error,
-                                              false, false, &projected)) return false;
+        if (!duration_sentence_proj_ggml_impl(model, text_ids, text_len, error, &projected)) return false;
         duration_out = duration_predictor_host(model, projected, style_dp);
         if (sentence_proj_out) *sentence_proj_out = projected;
         if (error) error->clear();
@@ -1104,42 +826,6 @@ bool supertonic_duration_forward_ggml(const supertonic_model & model,
     return supertonic_duration_forward_hybrid_ggml(model, text_ids, text_len, style_dp, duration_out, error);
 }
 
-// ---- memory-fit measure (supertonic_internal.h) -----------------------------
-// Sizes the duration stage's resident arena at sentence length L (= text_len
-// + 1) on the non-CPU dispatch path -- the ONE-GRAPH sentence encoder
-// (embedding + convnext chain + attn encoder + sentence projection in a single
-// graph compute), through the exact builder the runtime uses
-// (supertonic_duration_forward_one_graph_ggml), so the priced graph is the
-// executed graph by construction.  In measure mode (real_alloc=false, the fit
-// path) nothing is allocated and nothing runs; the parity probe
-// (real_alloc=true, test-only) builds + allocates the same graph for real to
-// anchor the size.  The hybrid fallback (one-graph disabled by env) is not
-// modelled; the caller must refuse it rather than misprice it.
-static bool duration_fit_impl(const supertonic_model & m, int L,
-                              uint64_t & bytes, std::string * error, bool real_alloc) {
-    bytes = 0;
-    if (std::getenv("SUPERTONIC_DISABLE_DURATION_ONE_GRAPH") != nullptr) {
-        if (error) {
-            *error = "duration dispatch path not modelled "
-                     "(one-graph disabled by env)";
-        }
-        return false;
-    }
-    try {
-        supertonic_op_dispatch_scope dispatch(m);
-        duration_one_graph_cache cache;
-        size_t sz = 0;
-        build_duration_one_graph(cache, m, /*text_len=*/L - 1, real_alloc ? nullptr : &sz);
-        if (real_alloc && cache.allocr) sz = ggml_gallocr_get_buffer_size(cache.allocr, 0);
-        free_duration_one_graph_cache(cache);
-        bytes = sz;
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
 } // namespace tts_cpp::supertonic::detail
 
 // === Source: supertonic_text_encoder.cpp ===
@@ -1172,9 +858,6 @@ f32_tensor_s18 read_f32_s18(const supertonic_model & m, const std::string & sour
     ggml_backend_tensor_get(t, out.data.data(), 0, ggml_nbytes(t));
     return out;
 }
-
-inline float gelu_s18(float x) { return 0.5f * x * (1.0f + std::erff(x * 0.7071067811865475f)); }
-inline float relu_s18(float x) { return x > 0.0f ? x : 0.0f; }
 
 bool text_profile_enabled() {
     static const bool enabled = std::getenv("SUPERTONIC_TEXT_PROFILE") != nullptr;
@@ -1240,20 +923,6 @@ void profile_text_end() {
     const auto now = std::chrono::steady_clock::now();
     const double total_ms = std::chrono::duration<double, std::milli>(now - state.start).count();
     std::fprintf(stderr, "supertonic_text_profile island=total total_ms=%.3f\n", total_ms);
-}
-
-void linear1x1_s18(const std::vector<float> & x, int L, int IC,
-               const f32_tensor_s18 & w, const f32_tensor_s18 * b,
-               int OC, std::vector<float> & y) {
-    y.assign((size_t) L * OC, 0.0f);
-    for (int t = 0; t < L; ++t) {
-        for (int oc = 0; oc < OC; ++oc) {
-            float sum = b ? b->data[oc] : 0.0f;
-            const size_t woff = (size_t) oc * IC;
-            for (int ic = 0; ic < IC; ++ic) sum += w.data[woff + ic] * x[(size_t) t * IC + ic];
-            y[(size_t) t * OC + oc] = sum;
-        }
-    }
 }
 
 ggml_tensor * repeat_like_s18(ggml_context * ctx, ggml_tensor * v, ggml_tensor * like) {
@@ -1414,62 +1083,6 @@ std::vector<float> pack_time_channel_for_ggml_s18(const std::vector<float> & x, 
     return out;
 }
 
-void push_trace_s18(std::vector<supertonic_trace_tensor> & trace,
-                const std::string & name,
-                int L,
-                int C,
-                const std::vector<float> & data) {
-    trace.push_back({name, {L, C}, data});
-}
-
-void dense_time(const std::vector<float> & x, int L, int IC,
-                const f32_tensor_s18 & w, const f32_tensor_s18 & b,
-                int OC, std::vector<float> & y) {
-    y.assign((size_t) L * OC, 0.0f);
-    for (int t = 0; t < L; ++t) {
-        for (int oc = 0; oc < OC; ++oc) {
-            float sum = b.data[oc];
-            for (int ic = 0; ic < IC; ++ic) sum += w.data[(size_t) oc * IC + ic] * x[(size_t) t * IC + ic];
-            y[(size_t) t * OC + oc] = sum;
-        }
-    }
-}
-
-void dense_time_matmul(const std::vector<float> & x, int L, int IC,
-                       const f32_tensor_s18 & w, const f32_tensor_s18 & b,
-                       int OC, std::vector<float> & y) {
-    y.assign((size_t) L * OC, 0.0f);
-    // ONNX MatMul constants are row-major [IC, OC]; PyTorch Linear weights
-    // transposed these at load time, but here we consume the raw ONNX tensor.
-    for (int t = 0; t < L; ++t) {
-        for (int oc = 0; oc < OC; ++oc) {
-            float sum = b.data[oc];
-            for (int ic = 0; ic < IC; ++ic) sum += x[(size_t) t * IC + ic] * w.data[(size_t) ic * OC + oc];
-            y[(size_t) t * OC + oc] = sum;
-        }
-    }
-}
-
-void depthwise_conv1d_same_s18(const std::vector<float> & x, int L, int C,
-                           const f32_tensor_s18 & w, const f32_tensor_s18 & b,
-                           int K, int dilation, std::vector<float> & y) {
-    y.assign((size_t) L * C, 0.0f);
-    const int total_pad = (K - 1) * dilation;
-    const int pad_left = total_pad / 2;
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            float sum = b.data[c];
-            const size_t wbase = (size_t) c * K;
-            for (int k = 0; k < K; ++k) {
-                int src_t = t + k * dilation - pad_left;
-                src_t = std::max(0, std::min(L - 1, src_t));
-                sum += w.data[wbase + k] * x[(size_t) src_t * C + c];
-            }
-            y[(size_t) t * C + c] = sum;
-        }
-    }
-}
-
 void layer_norm_channel_s18(std::vector<float> & x, int L, int C,
                         const f32_tensor_s18 & gamma, const f32_tensor_s18 & beta,
                         float eps = 1e-6f) {
@@ -1488,95 +1101,6 @@ void layer_norm_channel_s18(std::vector<float> & x, int L, int C,
             x[(size_t) t * C + c] = v * gamma.data[c] + beta.data[c];
         }
     }
-}
-
-void convnext_block_s18(const supertonic_model & m, const std::string & p,
-                    std::vector<float> & x, int L, int C, int dilation) {
-    f32_tensor_s18 dw_w = read_f32_s18(m, p + ".dwconv.weight");
-    f32_tensor_s18 dw_b = read_f32_s18(m, p + ".dwconv.bias");
-    f32_tensor_s18 ln_g = read_f32_s18(m, p + ".norm.norm.weight");
-    f32_tensor_s18 ln_b = read_f32_s18(m, p + ".norm.norm.bias");
-    f32_tensor_s18 pw1_w = read_f32_s18(m, p + ".pwconv1.weight");
-    f32_tensor_s18 pw1_b = read_f32_s18(m, p + ".pwconv1.bias");
-    f32_tensor_s18 pw2_w = read_f32_s18(m, p + ".pwconv2.weight");
-    f32_tensor_s18 pw2_b = read_f32_s18(m, p + ".pwconv2.bias");
-    f32_tensor_s18 gamma = read_f32_s18(m, p + ".gamma");
-    std::vector<float> residual = x;
-    std::vector<float> y, z;
-    depthwise_conv1d_same_s18(x, L, C, dw_w, dw_b, (int) dw_w.ne[0], dilation, y);
-    layer_norm_channel_s18(y, L, C, ln_g, ln_b);
-    linear1x1_s18(y, L, C, pw1_w, &pw1_b, (int) pw1_w.ne[2], z);
-    for (float & v : z) v = gelu_s18(v);
-    linear1x1_s18(z, L, (int) pw1_w.ne[2], pw2_w, &pw2_b, C, y);
-    for (size_t i = 0; i < x.size(); ++i) {
-        int c = (int) (i % C);
-        x[i] = residual[i] + gamma.data[c] * y[i];
-    }
-}
-
-void relpos_attention(const supertonic_model & m, int idx, std::vector<float> & x, int L, int C) {
-    const int H = 4;
-    const int D = C / H;
-    const float scale = 1.0f / std::sqrt((float) D);
-    const std::string p = "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers." + std::to_string(idx);
-    f32_tensor_s18 q_w = read_f32_s18(m, p + ".conv_q.weight");
-    f32_tensor_s18 q_b = read_f32_s18(m, p + ".conv_q.bias");
-    f32_tensor_s18 k_w = read_f32_s18(m, p + ".conv_k.weight");
-    f32_tensor_s18 k_b = read_f32_s18(m, p + ".conv_k.bias");
-    f32_tensor_s18 v_w = read_f32_s18(m, p + ".conv_v.weight");
-    f32_tensor_s18 v_b = read_f32_s18(m, p + ".conv_v.bias");
-    f32_tensor_s18 o_w = read_f32_s18(m, p + ".conv_o.weight");
-    f32_tensor_s18 o_b = read_f32_s18(m, p + ".conv_o.bias");
-    f32_tensor_s18 rel_k = read_f32_s18(m, p + ".emb_rel_k");
-    f32_tensor_s18 rel_v = read_f32_s18(m, p + ".emb_rel_v");
-    std::vector<float> q, k, v;
-    linear1x1_s18(x, L, C, q_w, &q_b, C, q);
-    linear1x1_s18(x, L, C, k_w, &k_b, C, k);
-    linear1x1_s18(x, L, C, v_w, &v_b, C, v);
-    std::vector<float> out((size_t) L * C, 0.0f);
-    std::vector<float> scores(L), probs(L);
-    const int half_window = 4;
-    for (int h = 0; h < H; ++h) {
-        for (int qi = 0; qi < L; ++qi) {
-            float max_score = -INFINITY;
-            for (int kj = 0; kj < L; ++kj) {
-                float s = 0.0f;
-                for (int d = 0; d < D; ++d) {
-                    s += q[(size_t) qi * C + h * D + d] * scale * k[(size_t) kj * C + h * D + d];
-                }
-                int rel_pos = kj - qi;
-                if (rel_pos >= -half_window && rel_pos <= half_window) {
-                    int ridx = rel_pos + half_window;
-                    for (int d = 0; d < D; ++d) {
-                        s += q[(size_t) qi * C + h * D + d] * scale * rel_k.data[(size_t) ridx * D + d];
-                    }
-                }
-                scores[kj] = s;
-                max_score = std::max(max_score, s);
-            }
-            float denom = 0.0f;
-            for (int kj = 0; kj < L; ++kj) {
-                probs[kj] = std::exp(scores[kj] - max_score);
-                denom += probs[kj];
-            }
-            for (int kj = 0; kj < L; ++kj) probs[kj] /= denom;
-            for (int d = 0; d < D; ++d) {
-                float sum = 0.0f;
-                for (int kj = 0; kj < L; ++kj) {
-                    sum += probs[kj] * v[(size_t) kj * C + h * D + d];
-                    int rel_pos = kj - qi;
-                    if (rel_pos >= -half_window && rel_pos <= half_window) {
-                        int ridx = rel_pos + half_window;
-                        sum += probs[kj] * rel_v.data[(size_t) ridx * D + d];
-                    }
-                }
-                out[(size_t) qi * C + h * D + d] = sum;
-            }
-        }
-    }
-    std::vector<float> proj;
-    linear1x1_s18(out, L, C, o_w, &o_b, C, proj);
-    x.swap(proj);
 }
 
 constexpr int kTextChannels = 256;
@@ -1768,18 +1292,6 @@ void relpos_attention_ggml(const supertonic_model & m, int idx,
     out_lc = tensor_to_time_channel_s18(ggml_graph_get_tensor(cache.gf, "relpos_out"));
 }
 
-void ffn_block_s18(const supertonic_model & m, int idx, std::vector<float> & x, int L, int C) {
-    const std::string p = "text_encoder:tts.ttl.text_encoder.attn_encoder.ffn_layers." + std::to_string(idx);
-    f32_tensor_s18 w1 = read_f32_s18(m, p + ".conv_1.weight");
-    f32_tensor_s18 b1 = read_f32_s18(m, p + ".conv_1.bias");
-    f32_tensor_s18 w2 = read_f32_s18(m, p + ".conv_2.weight");
-    f32_tensor_s18 b2 = read_f32_s18(m, p + ".conv_2.bias");
-    std::vector<float> y;
-    linear1x1_s18(x, L, C, w1, &b1, (int) w1.ne[2], y);
-    for (float & v : y) v = relu_s18(v);
-    linear1x1_s18(y, L, (int) w1.ne[2], w2, &b2, C, x);
-}
-
 std::string ffn_layer_prefix(int idx) {
     return "text_encoder:tts.ttl.text_encoder.attn_encoder.ffn_layers." + std::to_string(idx);
 }
@@ -1858,75 +1370,6 @@ void ffn_block_ggml(const supertonic_model & m, int idx, std::vector<float> & x,
     std::string island = "ffn" + std::to_string(idx);
     profile_text_compute(m, cache.gf, island.c_str());
     x = tensor_to_time_channel_s18(ggml_graph_get_tensor(cache.gf, "text_ffn_out"));
-}
-
-void speech_prompted_attention(const supertonic_model & m, int idx,
-                               std::vector<float> & x_lc, int L,
-                               const float * style_ttl,
-                               std::vector<float> & out_lc) {
-    const int C = 256;
-    const int half = 128;
-    const int Lctx = 50;
-    const float scale = 1.0f / 16.0f;
-    const int attn_num = idx + 1;
-    const std::string p = "text_encoder:tts.ttl.speech_prompted_text_encoder.attention" + std::to_string(attn_num);
-    f32_tensor_s18 q_w = read_f32_s18(m, p + ".W_query.linear.weight");
-    f32_tensor_s18 q_b = read_f32_s18(m, p + ".W_query.linear.bias");
-    f32_tensor_s18 kv_w = read_f32_s18(m, p + ".W_value.linear.weight");
-    f32_tensor_s18 kv_b = read_f32_s18(m, p + ".W_value.linear.bias");
-    f32_tensor_s18 out_w = read_f32_s18(m, p + ".out_fc.linear.weight");
-    f32_tensor_s18 out_b = read_f32_s18(m, p + ".out_fc.linear.bias");
-    f32_tensor_s18 tanh_k = read_f32_s18(m, "text_encoder:/speech_prompted_text_encoder/attention" + std::to_string(attn_num) + "/tanh/Tanh_output_0");
-
-    std::vector<float> q;
-    dense_time_matmul(x_lc, L, C, q_w, q_b, C, q);
-
-    std::vector<float> style((size_t) Lctx * C);
-    // style_ttl is NumPy row-major [1, 50, 256].
-    for (int t = 0; t < Lctx; ++t) {
-        for (int c = 0; c < C; ++c) style[(size_t) t * C + c] = style_ttl[(size_t) t * C + c];
-    }
-    std::vector<float> kv;
-    dense_time_matmul(style, Lctx, C, kv_w, kv_b, C, kv);
-
-    std::vector<float> attn((size_t) 2 * L * Lctx);
-    std::vector<float> scores(Lctx);
-    for (int part = 0; part < 2; ++part) {
-        for (int t = 0; t < L; ++t) {
-            float max_score = -INFINITY;
-            for (int j = 0; j < Lctx; ++j) {
-                float s = 0.0f;
-                for (int d = 0; d < half; ++d) {
-                    // tanh_k shape [2, 1, 128, 50] row-major.
-                    float k = tanh_k.data[((size_t) part * half + d) * Lctx + j];
-                    s += q[(size_t) t * C + part * half + d] * k * scale;
-                }
-                scores[j] = s;
-                max_score = std::max(max_score, s);
-            }
-            float denom = 0.0f;
-            for (int j = 0; j < Lctx; ++j) {
-                scores[j] = std::exp(scores[j] - max_score);
-                denom += scores[j];
-            }
-            for (int j = 0; j < Lctx; ++j) attn[((size_t) part * L + t) * Lctx + j] = scores[j] / denom;
-        }
-    }
-
-    std::vector<float> merged((size_t) L * C, 0.0f);
-    for (int part = 0; part < 2; ++part) {
-        for (int t = 0; t < L; ++t) {
-            for (int d = 0; d < half; ++d) {
-                float sum = 0.0f;
-                for (int j = 0; j < Lctx; ++j) {
-                    // kv_stacked = [k, v]; part 0 uses k split, part 1 uses v split.
-                    sum += attn[((size_t) part * L + t) * Lctx + j] * kv[(size_t) j * C + part * half + d];
-                }
-                merged[(size_t) t * C + part * half + d] = sum;
-            }
-        }
-    }
-    dense_time_matmul(merged, L, C, out_w, out_b, C, out_lc);
 }
 
 // `speech_attention_cache` + `build_speech_attention_cache` own the
@@ -2596,72 +2039,6 @@ bool use_text_encoder_one_graph(const supertonic_model & model) {
 
 } // namespace
 
-bool supertonic_text_encoder_forward_cpu(const supertonic_model & model,
-                                         const int64_t * text_ids,
-                                         int text_len,
-                                         const float * style_ttl,
-                                         std::vector<float> & text_emb_out,
-                                         std::string * error) {
-    try {
-        const int C = 256;
-        const int L = text_len;
-        f32_tensor_s18 emb = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.text_embedder.char_embedder.weight");
-        std::vector<float> x((size_t) L * C);
-        for (int t = 0; t < L; ++t) {
-            int64_t id = text_ids[t];
-            if (id < 0 || id >= emb.ne[1]) throw std::runtime_error("text id out of range");
-            for (int c = 0; c < C; ++c) x[(size_t) t * C + c] = emb.data[(size_t) id * C + c];
-        }
-
-        for (int i = 0; i < 6; ++i) {
-            convnext_block_s18(model, "text_encoder:tts.ttl.text_encoder.convnext.convnext." + std::to_string(i),
-                           x, L, C, model.hparams.text_convnext_dilation((size_t) i));
-        }
-        std::vector<float> convnext_out = x;
-
-        for (int i = 0; i < 4; ++i) {
-            std::vector<float> residual = x;
-            relpos_attention(model, i, x, L, C);
-            for (size_t j = 0; j < x.size(); ++j) x[j] += residual[j];
-            layer_norm_channel_s18(
-                x, L, C,
-                read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.norm_layers_1." + std::to_string(i) + ".norm.weight"),
-                read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.norm_layers_1." + std::to_string(i) + ".norm.bias"));
-            residual = x;
-            ffn_block_s18(model, i, x, L, C);
-            for (size_t j = 0; j < x.size(); ++j) x[j] += residual[j];
-            layer_norm_channel_s18(
-                x, L, C,
-                read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.norm_layers_2." + std::to_string(i) + ".norm.weight"),
-                read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.norm_layers_2." + std::to_string(i) + ".norm.bias"));
-        }
-        for (size_t i = 0; i < x.size(); ++i) x[i] += convnext_out[i];
-
-        std::vector<float> shared_residual = x; // [L, C]
-        std::vector<float> attn_out;
-        speech_prompted_attention(model, 0, x, L, style_ttl, attn_out);
-        for (size_t i = 0; i < x.size(); ++i) x[i] = shared_residual[i] + attn_out[i];
-        speech_prompted_attention(model, 1, x, L, style_ttl, attn_out);
-        for (size_t i = 0; i < x.size(); ++i) x[i] = shared_residual[i] + attn_out[i];
-
-        layer_norm_channel_s18(
-            x, L, C,
-            read_f32_s18(model, "text_encoder:tts.ttl.speech_prompted_text_encoder.norm.norm.weight"),
-            read_f32_s18(model, "text_encoder:tts.ttl.speech_prompted_text_encoder.norm.norm.bias"));
-
-        // Return in ONNX/PyTorch shape [1, 256, L] row-major.
-        text_emb_out.assign((size_t) C * L, 0.0f);
-        for (int c = 0; c < C; ++c) {
-            for (int t = 0; t < L; ++t) text_emb_out[(size_t) c * L + t] = x[(size_t) t * C + c];
-        }
-        if (error) error->clear();
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
 bool supertonic_text_encoder_forward_one_graph_ggml(const supertonic_model & model,
                                                     const int64_t * text_ids,
                                                     int text_len,
@@ -2697,22 +2074,6 @@ bool supertonic_text_encoder_forward_ggml(const supertonic_model & model,
                                           std::string * error,
                                           std::string * backend_used) {
     if (backend_used) *backend_used = "ggml";
-#ifdef TTS_CPP_USE_COREML
-    if (model.coreml_encoder) {
-        const auto start = std::chrono::steady_clock::now();
-        if (supertonic_coreml_encoder_encode(model.coreml_encoder, text_ids, text_len, style_ttl, text_emb_out)) {
-            if (backend_used) *backend_used = supertonic_coreml_encoder_backend_label(model.coreml_encoder);
-            if (error) error->clear();
-            if (supertonic_profile_csv_enabled()) supertonic_profile_csv_record("text", "coreml", -1,
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-            return true;
-        }
-    }
-    if (std::getenv("SUPERTONIC_COREML_ENCODER_STRICT")) {
-        if (error) *error = "Core ML text encoder unavailable, input exceeds capacity, or prediction failed";
-        return false;
-    }
-#endif
     if (use_text_encoder_one_graph(model)) {
         return supertonic_text_encoder_forward_one_graph_ggml(model, text_ids, text_len, style_ttl, text_emb_out, error);
     }
@@ -2890,160 +2251,6 @@ bool supertonic_text_encoder_forward_islands_ggml(const supertonic_model & model
         }
         profile_text_end();
         if (error) error->clear();
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
-bool supertonic_text_encoder_trace_ggml(const supertonic_model & model,
-                                        const int64_t * text_ids,
-                                        int text_len,
-                                        std::vector<supertonic_trace_tensor> & scalar_trace,
-                                        std::vector<supertonic_trace_tensor> & ggml_trace,
-                                        std::string * error) {
-    supertonic_op_dispatch_scope dispatch(model);
-    try {
-        scalar_trace.clear();
-        ggml_trace.clear();
-        const int C = 256;
-        const int L = text_len;
-        f32_tensor_s18 emb = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.text_embedder.char_embedder.weight");
-        std::vector<float> x((size_t)L*C);
-        for (int t = 0; t < L; ++t) {
-            int64_t id = text_ids[t];
-            if (id < 0 || id >= emb.ne[1]) throw std::runtime_error("text id out of range");
-            for (int c = 0; c < C; ++c) x[(size_t)t*C+c] = emb.data[(size_t)id*C+c];
-        }
-        push_trace_s18(scalar_trace, "text_encoder_embed", L, C, x);
-        std::vector<float> cur = x;
-        for (int i = 0; i < 6; ++i) {
-            convnext_block_s18(model, "text_encoder:tts.ttl.text_encoder.convnext.convnext." + std::to_string(i),
-                           cur, L, C, model.hparams.text_convnext_dilation((size_t) i));
-            push_trace_s18(scalar_trace, "text_encoder_convnext" + std::to_string(i), L, C, cur);
-        }
-        std::vector<float> q0, k0, v0;
-        f32_tensor_s18 q_w = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_q.weight");
-        f32_tensor_s18 q_b = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_q.bias");
-        f32_tensor_s18 k_w = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_k.weight");
-        f32_tensor_s18 k_b = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_k.bias");
-        f32_tensor_s18 v_w = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_v.weight");
-        f32_tensor_s18 v_b = read_f32_s18(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_v.bias");
-        linear1x1_s18(cur, L, C, q_w, &q_b, C, q0);
-        linear1x1_s18(cur, L, C, k_w, &k_b, C, k0);
-        linear1x1_s18(cur, L, C, v_w, &v_b, C, v0);
-        push_trace_s18(scalar_trace, "text_encoder_attn0_q", L, C, q0);
-        push_trace_s18(scalar_trace, "text_encoder_attn0_k", L, C, k0);
-        push_trace_s18(scalar_trace, "text_encoder_attn0_v", L, C, v0);
-
-        constexpr int MAX_NODES = 768;
-        static size_t buf_size = ggml_tensor_overhead() * MAX_NODES + ggml_graph_overhead_custom(MAX_NODES, false);
-        std::vector<uint8_t> buf(buf_size);
-        ggml_init_params gp = { buf_size, buf.data(), true };
-        ggml_context * ctx = ggml_init(gp);
-        ggml_cgraph * gf = ggml_new_graph_custom(ctx, MAX_NODES, false);
-        ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, L, C);
-        ggml_set_name(in, "text_encoder_embed"); ggml_set_input(in);
-        ggml_tensor * y = in;
-        for (int i = 0; i < 6; ++i) {
-            y = text_convnext_ggml(ctx, model, "text_encoder:tts.ttl.text_encoder.convnext.convnext." + std::to_string(i), y,
-                                   model.hparams.text_convnext_dilation((size_t) i));
-            const std::string name = "text_encoder_convnext" + std::to_string(i);
-            ggml_set_name(y, name.c_str()); ggml_set_output(y);
-            ggml_build_forward_expand(gf, y);
-        }
-        ggml_tensor * q = conv1d_f32_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_q.weight"), y, 1, 0, 1);
-        q = ggml_add(ctx, q, repeat_like_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_q.bias"), q));
-        ggml_set_name(q, "text_encoder_attn0_q"); ggml_set_output(q); ggml_build_forward_expand(gf, q);
-        ggml_tensor * k = conv1d_f32_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_k.weight"), y, 1, 0, 1);
-        k = ggml_add(ctx, k, repeat_like_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_k.bias"), k));
-        ggml_set_name(k, "text_encoder_attn0_k"); ggml_set_output(k); ggml_build_forward_expand(gf, k);
-        ggml_tensor * v = conv1d_f32_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_v.weight"), y, 1, 0, 1);
-        v = ggml_add(ctx, v, repeat_like_s18(ctx, require_source_tensor(model, "text_encoder:tts.ttl.text_encoder.attn_encoder.attn_layers.0.conv_v.bias"), v));
-        ggml_set_name(v, "text_encoder_attn0_v"); ggml_set_output(v); ggml_build_forward_expand(gf, v);
-        ggml_gallocr_t allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend));
-        if (!allocr) {
-            ggml_free(ctx);
-            throw std::runtime_error("ggml_gallocr_new text encoder failed");
-        }
-        if (!ggml_gallocr_reserve(allocr, gf)) {
-            ggml_gallocr_free(allocr);
-            ggml_free(ctx);
-            throw std::runtime_error("ggml_gallocr_reserve text encoder failed");
-        }
-        ggml_gallocr_alloc_graph(allocr, gf);
-        std::vector<float> raw = pack_time_channel_for_ggml_s18(x, L, C);
-        ggml_backend_tensor_set(in, raw.data(), 0, raw.size()*sizeof(float));
-        supertonic_graph_compute(model, gf);
-        ggml_trace.push_back({"text_encoder_embed", {L, C}, x});
-        for (int i = 0; i < 6; ++i) {
-            const std::string name = "text_encoder_convnext" + std::to_string(i);
-            ggml_trace.push_back({name, {L, C}, tensor_to_time_channel_s18(ggml_graph_get_tensor(gf, name.c_str()))});
-        }
-        ggml_trace.push_back({"text_encoder_attn0_q", {L, C}, tensor_to_time_channel_s18(ggml_graph_get_tensor(gf, "text_encoder_attn0_q"))});
-        ggml_trace.push_back({"text_encoder_attn0_k", {L, C}, tensor_to_time_channel_s18(ggml_graph_get_tensor(gf, "text_encoder_attn0_k"))});
-        ggml_trace.push_back({"text_encoder_attn0_v", {L, C}, tensor_to_time_channel_s18(ggml_graph_get_tensor(gf, "text_encoder_attn0_v"))});
-        ggml_gallocr_free(allocr);
-        ggml_free(ctx);
-        auto vit = model.voices.find(model.hparams.default_voice);
-        if (vit != model.voices.end()) {
-            std::vector<float> style_ttl((size_t)ggml_nelements(vit->second.ttl));
-            ggml_backend_tensor_get(vit->second.ttl, style_ttl.data(), 0, ggml_nbytes(vit->second.ttl));
-            std::vector<float> scalar_final, ggml_final;
-            std::string nested_error;
-            if (supertonic_text_encoder_forward_cpu(model, text_ids, text_len, style_ttl.data(), scalar_final, &nested_error) &&
-                supertonic_text_encoder_forward_ggml(model, text_ids, text_len, style_ttl.data(), ggml_final, &nested_error) &&
-                scalar_final.size() == (size_t)C*L && ggml_final.size() == (size_t)C*L) {
-                std::vector<float> scalar_lc((size_t)L*C), ggml_lc((size_t)L*C);
-                for (int c = 0; c < C; ++c) {
-                    for (int t = 0; t < L; ++t) {
-                        scalar_lc[(size_t)t*C+c] = scalar_final[(size_t)c*L+t];
-                        ggml_lc[(size_t)t*C+c] = ggml_final[(size_t)c*L+t];
-                    }
-                }
-                scalar_trace.push_back({"text_encoder_final", {L, C}, scalar_lc});
-                ggml_trace.push_back({"text_encoder_final", {L, C}, ggml_lc});
-            }
-        }
-        if (error) error->clear();
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
-// ---- memory-fit measure (supertonic_internal.h) -----------------------------
-// Sizes the text encoder's resident thread_local arena at text length L on the
-// non-CPU dispatch path -- the ONE-GRAPH encoder (embedding + convnext chain +
-// relpos attn/ffn stack + speech-prompted tail in a single graph compute),
-// through the exact builder the runtime uses
-// (supertonic_text_encoder_forward_one_graph_ggml), so the priced graph is the
-// executed graph by construction.  In measure mode (real_alloc=false, the fit
-// path) nothing is allocated and nothing runs; the parity probe
-// (real_alloc=true, test-only) builds + allocates the same graph for real to
-// anchor the size.  The per-island fallback (one-graph disabled by env) is not
-// modelled; the caller must refuse it rather than misprice it.
-static bool text_encoder_fit_impl(const supertonic_model & m, int L,
-                                  uint64_t & bytes, std::string * error,
-                                  bool real_alloc) {
-    bytes = 0;
-    if (std::getenv("SUPERTONIC_DISABLE_TEXT_ONE_GRAPH") != nullptr) {
-        if (error) {
-            *error = "text-encoder dispatch path not modelled "
-                     "(one-graph disabled by env)";
-        }
-        return false;
-    }
-    try {
-        supertonic_op_dispatch_scope dispatch(m);
-        text_encoder_one_graph_cache cache;
-        size_t sz = 0;
-        build_text_encoder_one_graph(cache, m, L, real_alloc ? nullptr : &sz);
-        if (real_alloc && cache.allocr) sz = ggml_gallocr_get_buffer_size(cache.allocr, 0);
-        free_text_encoder_one_graph_cache(cache);
-        bytes = sz;
         return true;
     } catch (const std::exception & e) {
         if (error) *error = e.what();
@@ -4028,16 +3235,6 @@ std::vector<float> tensor_to_time_channel_s19(ggml_tensor * t) {
 std::vector<float> tensor_raw_f32(ggml_tensor * t) {
     std::vector<float> out((size_t) ggml_nelements(t));
     ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
-    return out;
-}
-
-std::vector<float> pack_time_channel_for_ggml_s19(const std::vector<float> & x, int L, int C) {
-    std::vector<float> out((size_t)L * C);
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            out[(size_t)c * L + t] = x[(size_t)t * C + c];
-        }
-    }
     return out;
 }
 
@@ -5810,144 +5007,7 @@ void apply_rope(const float * theta, std::vector<float> & x, int L, int H, int D
     }
 }
 
-void rope_attn(const supertonic_model & m, int group, std::vector<float> & x, int L,
-               const float * text_emb, int LT, std::vector<float> & out) {
-    static const int qids[4]={3101,3146,3191,3236}, kids[4]={3102,3147,3192,3237}, vids[4]={3103,3148,3193,3238}, oids[4]={3110,3155,3200,3245};
-    // Text cross-attention head count differs across families (v1/v2: 4 heads,
-    // v3: 8 heads); head_dim stays 64 so the internal width A = H*64 grows
-    // 256 -> 512 in v3.  Bound from GGUF metadata.
-    const int D=64;
-    const int H=m.hparams.vector_text_attn_heads;
-    int C=512, A=H*D;
-    std::string base="vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(group*6+3)+".attn.";
-    std::vector<float> q,k,v;
-    dense_matmul_time(x,L,C,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(qids[group])),read_f32_s19(m,base+"W_query.linear.bias"),A,q);
-    std::vector<float> text_lc((size_t)LT*256);
-    for(int t=0;t<LT;++t) for(int c=0;c<256;++c) text_lc[(size_t)t*256+c]=text_emb[(size_t)c*LT+t];
-    dense_matmul_time(text_lc,LT,256,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(kids[group])),read_f32_s19(m,base+"W_key.linear.bias"),A,k);
-    dense_matmul_time(text_lc,LT,256,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(vids[group])),read_f32_s19(m,base+"W_value.linear.bias"),A,v);
-    // F1: shared host-side cache; same data as
-    // `read_f32_s19(m, "...3.attn.theta")` but no per-call backend read.
-    const float * theta_t = m.vector_rope_theta.data();
-    apply_rope(theta_t,q,L,H,D); apply_rope(theta_t,k,LT,H,D);
-    std::vector<float> attn_out((size_t)L*A,0), scores(LT), probs(LT);
-    float scale=1.0f/16.0f;
-    for(int h=0;h<H;++h) for(int qi=0;qi<L;++qi){
-        float mx=-INFINITY;
-        for(int kj=0;kj<LT;++kj){ float s=0; for(int d=0;d<D;++d) s+=q[((size_t)qi*H+h)*D+d]*k[((size_t)kj*H+h)*D+d]*scale; scores[kj]=s; mx=std::max(mx,s); }
-        float den=0; for(int kj=0;kj<LT;++kj){ probs[kj]=std::exp(scores[kj]-mx); den+=probs[kj]; }
-        for(int d=0;d<D;++d){ float sum=0; for(int kj=0;kj<LT;++kj) sum+=(probs[kj]/den)*v[((size_t)kj*H+h)*D+d]; attn_out[(size_t)qi*A+h*D+d]=sum; }
-    }
-    dense_matmul_time(attn_out,L,A,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(oids[group])),read_f32_s19(m,base+"out_fc.linear.bias"),C,out);
-}
-
-// `style_ttl` is the style value input (V).  `style_key` overrides the key
-// input (K); when null the conditional path's `/Expand_output_0` constant is
-// used.  CFG's unconditional pass passes the learned `style_key_special_token`.
-void style_attn(const supertonic_model & m, int group, std::vector<float> & x, int L,
-                const float * style_ttl, const float * style_key, std::vector<float> & out) {
-    static const int qids[4]={3116,3161,3206,3251}, kids[4]={3117,3162,3207,3252}, vids[4]={3118,3163,3208,3253}, oids[4]={3119,3164,3209,3254};
-    int C=512,A=256,H=2,D=128,LC=50;
-    std::string base="vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(group*6+5)+".attention.";
-    std::vector<float> q,k,v,ctx((size_t)LC*256),kctx((size_t)LC*256);
-    for(int t=0;t<LC;++t) for(int c=0;c<256;++c) ctx[(size_t)t*256+c]=style_ttl[(size_t)t*256+c];
-    f32_tensor_s19 kconst;
-    if(!style_key) kconst=read_f32_s19(m,"vector_estimator:/Expand_output_0");
-    for(int t=0;t<LC;++t) for(int c=0;c<256;++c) kctx[(size_t)t*256+c]= style_key ? style_key[(size_t)t*256+c] : kconst.data[(size_t)t*256+c];
-    dense_matmul_time(x,L,C,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(qids[group])),read_f32_s19(m,base+"W_query.linear.bias"),A,q);
-    dense_matmul_time(kctx,LC,256,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(kids[group])),read_f32_s19(m,base+"W_key.linear.bias"),A,k);
-    for(float &vv:k) vv=std::tanh(vv);
-    dense_matmul_time(ctx,LC,256,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(vids[group])),read_f32_s19(m,base+"W_value.linear.bias"),A,v);
-    std::vector<float> merged((size_t)L*A,0), scores(LC), probs(LC); float scale=1.0f/16.0f;
-    for(int h=0;h<H;++h) for(int qi=0;qi<L;++qi){
-        float mx=-INFINITY;
-        for(int kj=0;kj<LC;++kj){ float s=0; for(int d=0;d<D;++d) s+=q[(size_t)qi*A+h*D+d]*k[(size_t)kj*A+h*D+d]*scale; scores[kj]=s; mx=std::max(mx,s); }
-        float den=0; for(int kj=0;kj<LC;++kj){ probs[kj]=std::exp(scores[kj]-mx); den+=probs[kj]; }
-        for(int d=0;d<D;++d){ float sum=0; for(int kj=0;kj<LC;++kj) sum+=(probs[kj]/den)*v[(size_t)kj*A+h*D+d]; merged[(size_t)qi*A+h*D+d]=sum; }
-    }
-    dense_matmul_time(merged,L,A,read_f32_s19(m,"vector_estimator:onnx::MatMul_"+std::to_string(oids[group])),read_f32_s19(m,base+"out_fc.linear.bias"),C,out);
-}
-
 } // namespace
-
-bool supertonic_vector_step_cpu(const supertonic_model & model, const float * noisy_latent,
-                                int latent_len, const float * text_emb, int text_len,
-                                const float * style_ttl, const float * latent_mask,
-                                int current_step, int total_steps,
-                                std::vector<float> & next_latent_out, std::string * error) {
-    try {
-        int L=latent_len,Cin=144,C=512;
-        std::vector<float> in((size_t)L*Cin);
-        for(int t=0;t<L;++t) for(int c=0;c<Cin;++c) in[(size_t)t*Cin+c]=noisy_latent[(size_t)c*L+t];
-        // F9: cached time-embedding (5 distinct keys per default schedule).
-        auto te_arr = cached_time_embedding(model, current_step, total_steps);
-        std::vector<float> te(te_arr.begin(), te_arr.end());
-        static const int time_ids[4]={3095,3140,3185,3230};
-
-        // One conditional/unconditional pass of the vector field.  `text_cond`
-        // is [256, text_len] channel-major; `style_v` is the [50,256] style
-        // value input; `style_k` overrides the style key input (null => the
-        // conditional `/Expand_output_0` constant).  Returns the per-step
-        // velocity-applied latent (channel-major [Cin, L]).
-        auto run_field = [&](const float * text_cond, const float * style_v,
-                             const float * style_k, std::vector<float> & out_cl) {
-            std::vector<float> xf;
-            conv1x1(in,L,Cin,read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.proj_in.net.weight"),nullptr,C,xf);
-            for(int t=0;t<L;++t) for(int c=0;c<C;++c) xf[(size_t)t*C+c]*=latent_mask[t];
-            for(int group=0;group<4;++group){
-                int ob=group*6;
-                int dils[4]={1,2,4,8};
-                for(int j=0;j<4;++j) convnext(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob)+".convnext."+std::to_string(j),xf,L,C,dils[j]);
-                std::vector<float> tb;
-                dense_matmul_vec(te,read_f32_s19(model,"vector_estimator:onnx::MatMul_"+std::to_string(time_ids[group])),
-                                 read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+1)+".linear.linear.bias"),64,C,tb);
-                for(int t=0;t<L;++t) for(int c=0;c<C;++c) xf[(size_t)t*C+c]+=tb[c];
-                convnext(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+2)+".convnext.0",xf,L,C,1);
-                std::vector<float> a; rope_attn(model,group,xf,L,text_cond,text_len,a);
-                for(size_t i=0;i<xf.size();++i) xf[i]+=a[i];
-                layer_norm(xf,L,C,read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+3)+".norm.norm.weight"),read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+3)+".norm.norm.bias"));
-                convnext(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+4)+".convnext.0",xf,L,C,1);
-                style_attn(model,group,xf,L,style_v,style_k,a);
-                for(size_t i=0;i<xf.size();++i) xf[i]+=a[i];
-                layer_norm(xf,L,C,read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+5)+".norm.norm.weight"),read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.main_blocks."+std::to_string(ob+5)+".norm.norm.bias"));
-            }
-            for(int j=0;j<4;++j) convnext(model,"vector_estimator:tts.ttl.vector_field.last_convnext.convnext."+std::to_string(j),xf,L,C,1);
-            conv1x1(xf,L,C,read_f32_s19(model,"vector_estimator:tts.ttl.vector_field.proj_out.net.weight"),nullptr,Cin,out_cl);
-        };
-
-        // Conditional pass (style value = style_ttl, key = /Expand_output_0).
-        std::vector<float> v_cond;
-        run_field(text_emb, style_ttl, nullptr, v_cond);
-
-        next_latent_out.assign((size_t)Cin*L,0.0f);
-        if (!model.hparams.cfg_enabled()) {
-            for(int c=0;c<Cin;++c) for(int t=0;t<L;++t) {
-                float vel=v_cond[(size_t)t*Cin+c]*latent_mask[t];
-                next_latent_out[(size_t)c*L+t]=noisy_latent[(size_t)c*L+t]+vel/(float)total_steps;
-            }
-            if(error) error->clear(); return true;
-        }
-
-        // Unconditional pass — learned null tokens replace text / style K+V.
-        // velocity = cond_scale*v_cond - uncond_scale*v_uncond; the noise term
-        // cancels under `next = noise + velocity/N`, so we combine `next`s with
-        // the same coefficients (cond_scale - uncond_scale == 1).
-        f32_tensor_s19 tst = read_f32_s19(model, "vector_estimator:tts.ttl.uncond_masker.text_special_token");  // [256]
-        f32_tensor_s19 skt = read_f32_s19(model, "vector_estimator:tts.ttl.uncond_masker.style_key_special_token");   // [50,256]
-        f32_tensor_s19 svt = read_f32_s19(model, "vector_estimator:tts.ttl.uncond_masker.style_value_special_token"); // [50,256]
-        std::vector<float> uncond_text((size_t)256*text_len);
-        for(int c=0;c<256;++c) for(int t=0;t<text_len;++t) uncond_text[(size_t)c*text_len+t]=tst.data[c];
-        std::vector<float> v_uncond;
-        run_field(uncond_text.data(), svt.data.data(), skt.data.data(), v_uncond);
-
-        const float cs = model.hparams.cfg_cond_scale, us = model.hparams.cfg_uncond_scale;
-        for(int c=0;c<Cin;++c) for(int t=0;t<L;++t) {
-            float vel=(cs*v_cond[(size_t)t*Cin+c] - us*v_uncond[(size_t)t*Cin+c])*latent_mask[t];
-            next_latent_out[(size_t)c*L+t]=noisy_latent[(size_t)c*L+t]+vel/(float)total_steps;
-        }
-        if(error) error->clear(); return true;
-    } catch(const std::exception &e){ if(error)*error=e.what(); return false; }
-}
 
 bool supertonic_vector_trace_proj_ggml(const supertonic_model & model,
                                        const float * noisy_latent,
@@ -8201,13 +7261,8 @@ bool supertonic_vector_step_one_graph_ggml(const supertonic_model & model,
     try {
         const int L = latent_len;
         const int Cin = model.hparams.latent_channels;  // typically 16
-        const int C = 512;
         const int text_C = 256;
-        const int H = model.hparams.vector_text_attn_heads;  // v1/v2=4, v3=8
         const int D = 64;       // text-attention head_dim
-        const int A = H * D;    // attention width: 256 (v1/v2) or 512 (v3)
-        const int SH = 2;       // style-attention heads
-        const int SD = 128;     // style-attention head_dim
         const int kv_style = 50; // style attention kv length (fixed by /Expand_output_0)
 
         thread_local vector_step_one_graph_cache cache;
@@ -8764,32 +7819,6 @@ bool supertonic_vector_loop_one_graph_ggml(const supertonic_model & model,
 // loop on CPU.  Gate the unrolled path off with
 // SUPERTONIC_DISABLE_LOOP_GRAPH=1 to A/B against the per-step path on
 // the same backend.
-#ifdef TTS_CPP_USE_COREML
-static bool try_coreml_vector(const supertonic_model & model, const float * latent, int length,
-        const float * text, int text_length, const float * style, const float * mask,
-        int begin, int total, int count, std::vector<float> & output, std::string * backend_used) {
-    if (!model.coreml_vector || model.vector_rope_theta.size() < 32 ||
-        begin < 0 || total <= 0 || count <= 0 || begin > total - count) return false;
-    try {
-        std::vector<float> time;
-        time.reserve((size_t) count * 64);
-        for (int i = 0; i < count; ++i) {
-            auto embedding = cached_time_embedding(model, begin + i, total);
-            time.insert(time.end(), embedding.begin(), embedding.end());
-        }
-        auto start = std::chrono::steady_clock::now();
-        if (!supertonic_coreml_vector_run(model.coreml_vector, latent, length, text, text_length,
-                style, mask, time.data(), model.vector_rope_theta.data(), total, count, output)) return false;
-        if (backend_used) *backend_used = supertonic_coreml_vector_backend_label(model.coreml_vector);
-        if (supertonic_profile_csv_enabled()) supertonic_profile_csv_record("vector", "coreml", count == 1 ? begin : -1,
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        return true;
-    } catch (const std::exception &) {
-        return false;
-    }
-}
-#endif
-
 bool supertonic_vector_loop_ggml(const supertonic_model & model,
                                   const float * initial_noisy_latent,
                                   int latent_len,
@@ -8803,17 +7832,6 @@ bool supertonic_vector_loop_ggml(const supertonic_model & model,
                                   std::string * backend_used,
                                   const std::function<bool()> & cancel) {
     if (backend_used) *backend_used = "ggml";
-#ifdef TTS_CPP_USE_COREML
-    if (try_coreml_vector(model, initial_noisy_latent, latent_len, text_emb, text_len,
-            style_ttl, latent_mask, 0, total_steps, total_steps, final_latent_out, backend_used)) {
-        if (error) error->clear();
-        return true;
-    }
-    if (std::getenv("SUPERTONIC_COREML_VECTOR_STRICT")) {
-        if (error) *error = "Core ML vector loop unavailable, unsupported shape/mask, or prediction failed";
-        return false;
-    }
-#endif
     const bool disable_loop =
         std::getenv("SUPERTONIC_DISABLE_LOOP_GRAPH") != nullptr;
     if (!disable_loop && !model_prefers_cpu_kernels(model)) {
@@ -8861,17 +7879,6 @@ bool supertonic_vector_step_ggml(const supertonic_model & model,
                                  std::string * error,
                                  std::string * backend_used) {
     if (backend_used) *backend_used = "ggml";
-#ifdef TTS_CPP_USE_COREML
-    if (try_coreml_vector(model, noisy_latent, latent_len, text_emb, text_len,
-            style_ttl, latent_mask, current_step, total_steps, 1, next_latent_out, backend_used)) {
-        if (error) error->clear();
-        return true;
-    }
-    if (std::getenv("SUPERTONIC_COREML_VECTOR_STRICT")) {
-        if (error) *error = "Core ML vector step unavailable, unsupported shape/mask, or prediction failed";
-        return false;
-    }
-#endif
     supertonic_op_dispatch_scope dispatch(model);
     // Metal / CUDA / Vulkan / OpenCL: use the consolidated one-graph path
     // (one ggml_backend_graph_compute call per CFM step instead of ~21).
@@ -9009,28 +8016,13 @@ f32_tensor_s20 read_f32_tensor(ggml_tensor * t) {
     return out;
 }
 
-f32_tensor_s20 read_f32_s20(const supertonic_model & m, const std::string & source_name) {
-    return read_f32_tensor(require_source_tensor(m, source_name));
-}
-
 float scalar_f32_tensor(ggml_tensor * tensor) {
     if (!tensor->buffer) {
-        // Metadata-only (memory-fit) model: there is no data to read.  Scalar
-        // weights only parameterise op VALUES (scales, PReLU slopes), never
-        // graph shapes, so the priced allocation is unchanged.
         return 0.0f;
     }
     f32_tensor_s20 t = read_f32_tensor(tensor);
     if (t.data.empty()) throw std::runtime_error("empty scalar tensor");
     return t.data[0];
-}
-
-float scalar_f32(const supertonic_model & m, const std::string & source_name) {
-    return scalar_f32_tensor(require_source_tensor(m, source_name));
-}
-
-inline float gelu_s20(float x) {
-    return 0.5f * x * (1.0f + std::erff(x * 0.7071067811865475f));
 }
 
 bool vocoder_profile_enabled() {
@@ -9668,143 +8660,6 @@ void build_supertonic_vocoder_cache(vocoder_graph_cache & cache,
     // the forward path), which routes GGML_OP_CUSTOM ops to CPU. No gallocr.
 }
 
-void linear1x1_s20(const std::vector<float> & x, int L, int IC,
-               const f32_tensor_s20 & w, const f32_tensor_s20 * b,
-               int OC, std::vector<float> & y) {
-    y.assign((size_t) L * OC, 0.0f);
-    // ONNX Conv weight is row-major [OC, IC, 1]; raw index ((oc*IC + ic)*1).
-    for (int t = 0; t < L; ++t) {
-        for (int oc = 0; oc < OC; ++oc) {
-            float sum = b ? b->data[oc] : 0.0f;
-            const size_t woff = (size_t) oc * IC;
-            for (int ic = 0; ic < IC; ++ic) {
-                sum += w.data[woff + ic] * x[(size_t) t * IC + ic];
-            }
-            y[(size_t) t * OC + oc] = sum;
-        }
-    }
-}
-
-void conv1d_causal(const std::vector<float> & x, int L, int IC,
-                   const f32_tensor_s20 & w, const f32_tensor_s20 * b,
-                   int K, int OC, std::vector<float> & y) {
-    y.assign((size_t) L * OC, 0.0f);
-    const int pad_left = K - 1;
-    for (int t = 0; t < L; ++t) {
-        for (int oc = 0; oc < OC; ++oc) {
-            float sum = b ? b->data[oc] : 0.0f;
-            for (int ic = 0; ic < IC; ++ic) {
-                const size_t wbase = ((size_t) oc * IC + ic) * K;
-                for (int k = 0; k < K; ++k) {
-                    int src_t = t + k - pad_left;
-                    if (src_t < 0) src_t = 0; // replicate pad
-                    sum += w.data[wbase + k] * x[(size_t) src_t * IC + ic];
-                }
-            }
-            y[(size_t) t * OC + oc] = sum;
-        }
-    }
-}
-
-void depthwise_conv1d_causal(const std::vector<float> & x, int L, int C,
-                             const f32_tensor_s20 & w, const f32_tensor_s20 & b,
-                             int K, int dilation, std::vector<float> & y) {
-    y.assign((size_t) L * C, 0.0f);
-    const int pad_left = (K - 1) * dilation;
-    // ONNX depthwise Conv weight is [C, 1, K].
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            float sum = b.data[c];
-            const size_t wbase = (size_t) c * K;
-            for (int k = 0; k < K; ++k) {
-                int src_t = t + k * dilation - pad_left;
-                if (src_t < 0) src_t = 0;
-                sum += w.data[wbase + k] * x[(size_t) src_t * C + c];
-            }
-            y[(size_t) t * C + c] = sum;
-        }
-    }
-}
-
-void layer_norm_channel_s20(std::vector<float> & x, int L, int C,
-                        const f32_tensor_s20 & gamma, const f32_tensor_s20 & beta,
-                        float eps = 1e-6f) {
-    for (int t = 0; t < L; ++t) {
-        float mean = 0.0f;
-        for (int c = 0; c < C; ++c) mean += x[(size_t) t * C + c];
-        mean /= (float) C;
-        float var = 0.0f;
-        for (int c = 0; c < C; ++c) {
-            float d = x[(size_t) t * C + c] - mean;
-            var += d * d;
-        }
-        float inv = 1.0f / std::sqrt(var / (float) C + eps);
-        for (int c = 0; c < C; ++c) {
-            float v = (x[(size_t) t * C + c] - mean) * inv;
-            x[(size_t) t * C + c] = v * gamma.data[c] + beta.data[c];
-        }
-    }
-}
-
-void batch_norm_channel(std::vector<float> & x, int L, int C,
-                        const f32_tensor_s20 & gamma, const f32_tensor_s20 & beta,
-                        const f32_tensor_s20 & running_mean, const f32_tensor_s20 & running_var,
-                        float eps = 1e-5f) {
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            float v = (x[(size_t) t * C + c] - running_mean.data[c]) /
-                      std::sqrt(running_var.data[c] + eps);
-            x[(size_t) t * C + c] = v * gamma.data[c] + beta.data[c];
-        }
-    }
-}
-
-void push_trace_s20(std::vector<supertonic_trace_tensor> & trace,
-                const std::string & name,
-                int L,
-                int C,
-                const std::vector<float> & data) {
-    trace.push_back({name, {L, C}, data});
-}
-
-std::vector<float> unpack_latent_scalar(const supertonic_model & model,
-                                        const float * latent,
-                                        int latent_len) {
-    const int C_latent = model.hparams.latent_dim;
-    const int factor = model.hparams.ttl_chunk_compress_factor;
-    const int T0 = latent_len * factor;
-    std::vector<float> x((size_t) T0 * C_latent);
-    for (int c = 0; c < C_latent; ++c) {
-        for (int t = 0; t < latent_len; ++t) {
-            for (int r = 0; r < factor; ++r) {
-                int src_c = c * factor + r;
-                x[(size_t) (t * factor + r) * C_latent + c] =
-                    latent[(size_t) src_c * latent_len + t];
-            }
-        }
-    }
-    return x;
-}
-
-std::vector<float> unpack_latent_ggml_layout(const supertonic_model & model,
-                                             const float * latent,
-                                             int latent_len) {
-    const int C_latent = model.hparams.latent_dim;
-    const int factor = model.hparams.ttl_chunk_compress_factor;
-    const int T0 = latent_len * factor;
-    std::vector<float> x((size_t) T0 * C_latent);
-    for (int c = 0; c < C_latent; ++c) {
-        for (int t = 0; t < latent_len; ++t) {
-            for (int r = 0; r < factor; ++r) {
-                int src_c = c * factor + r;
-                x[(size_t) c * T0 + (t * factor + r)] =
-                    latent[(size_t) src_c * latent_len + t];
-            }
-        }
-    }
-    return x;
-}
-
 std::vector<float> ggml_tensor_to_time_channel(ggml_tensor * t) {
     const int L = (int) t->ne[0];
     const int C = (int) t->ne[1];
@@ -9819,169 +8674,7 @@ std::vector<float> ggml_tensor_to_time_channel(ggml_tensor * t) {
     return out;
 }
 
-void convnext_block_s20(const supertonic_model & m, int idx,
-                    std::vector<float> & x, int L, int C) {
-    const auto & cw = m.vocoder.convnext[(size_t) idx];
-    f32_tensor_s20 dw_w = read_f32_tensor(cw.dw_w);
-    f32_tensor_s20 dw_b = read_f32_tensor(cw.dw_b);
-    f32_tensor_s20 ln_g = read_f32_tensor(cw.norm_g);
-    f32_tensor_s20 ln_b = read_f32_tensor(cw.norm_b);
-    f32_tensor_s20 pw1_w = read_f32_tensor(cw.pw1_w);
-    f32_tensor_s20 pw1_b = read_f32_tensor(cw.pw1_b);
-    f32_tensor_s20 pw2_w = read_f32_tensor(cw.pw2_w);
-    f32_tensor_s20 pw2_b = read_f32_tensor(cw.pw2_b);
-    f32_tensor_s20 gamma = read_f32_tensor(cw.gamma);
-
-    std::vector<float> residual = x;
-    std::vector<float> y;
-    const int K = (int) dw_w.ne[0];
-    depthwise_conv1d_causal(x, L, C, dw_w, dw_b, K, kVocoderDilations[idx], y);
-    layer_norm_channel_s20(y, L, C, ln_g, ln_b);
-
-    std::vector<float> z;
-    const int hidden = (int) pw1_w.ne[2];
-    linear1x1_s20(y, L, C, pw1_w, &pw1_b, hidden, z);
-    for (float & v : z) v = gelu_s20(v);
-    linear1x1_s20(z, L, hidden, pw2_w, &pw2_b, C, y);
-
-    for (int t = 0; t < L; ++t) {
-        for (int c = 0; c < C; ++c) {
-            x[(size_t) t * C + c] = residual[(size_t) t * C + c] +
-                                    gamma.data[c] * y[(size_t) t * C + c];
-        }
-    }
-}
-
 } // namespace
-
-bool supertonic_vocoder_forward_cpu(const supertonic_model & model,
-                                    const float * latent,
-                                    int latent_len,
-                                    std::vector<float> & wav_out,
-                                    std::string * error) {
-    try {
-        const int C_latent = model.hparams.latent_dim;       // 24
-        const int factor = model.hparams.ttl_chunk_compress_factor; // 6
-        const int latent_channels = model.hparams.latent_channels;  // 144
-        if (latent_len <= 0) throw std::runtime_error("latent_len must be positive");
-
-        // Input latent is NumPy/PyTorch row-major [1, 144, L].  Vocoder unpacks
-        // it as [1, 24, 6, L] -> [1, 24, L, 6] -> [1, 24, L*6].
-        const int T0 = latent_len * factor;
-        std::vector<float> x((size_t) T0 * C_latent);
-        for (int c = 0; c < C_latent; ++c) {
-            for (int t = 0; t < latent_len; ++t) {
-                for (int r = 0; r < factor; ++r) {
-                    int src_c = c * factor + r;
-                    x[(size_t) (t * factor + r) * C_latent + c] =
-                        latent[(size_t) src_c * latent_len + t];
-                }
-            }
-        }
-
-        float normalizer_scale = scalar_f32_tensor(model.vocoder.normalizer_scale);
-        f32_tensor_s20 mean = read_f32_tensor(model.vocoder.latent_mean);
-        f32_tensor_s20 std = read_f32_tensor(model.vocoder.latent_std);
-        for (int t = 0; t < T0; ++t) {
-            for (int c = 0; c < C_latent; ++c) {
-                float v = x[(size_t) t * C_latent + c] / normalizer_scale;
-                x[(size_t) t * C_latent + c] = v * std.data[c] + mean.data[c];
-            }
-        }
-
-        f32_tensor_s20 embed_w = read_f32_tensor(model.vocoder.embed_w);
-        f32_tensor_s20 embed_b = read_f32_tensor(model.vocoder.embed_b);
-        std::vector<float> y;
-        conv1d_causal(x, T0, C_latent, embed_w, &embed_b,
-                      (int) embed_w.ne[0], (int) embed_w.ne[2], y);
-        x.swap(y);
-        const int C = (int) embed_w.ne[2]; // 512
-
-        for (int i = 0; i < 10; ++i) {
-            convnext_block_s20(model, i, x, T0, C);
-        }
-
-        batch_norm_channel(
-            x, T0, C,
-            read_f32_tensor(model.vocoder.final_norm_g),
-            read_f32_tensor(model.vocoder.final_norm_b),
-            read_f32_tensor(model.vocoder.final_norm_running_mean),
-            read_f32_tensor(model.vocoder.final_norm_running_var));
-
-        f32_tensor_s20 h1_w = read_f32_tensor(model.vocoder.head1_w);
-        f32_tensor_s20 h1_b = read_f32_tensor(model.vocoder.head1_b);
-        conv1d_causal(x, T0, C, h1_w, &h1_b, (int) h1_w.ne[0], (int) h1_w.ne[2], y);
-        float prelu = scalar_f32_tensor(model.vocoder.head_prelu);
-        for (float & v : y) {
-            if (v < 0.0f) v *= prelu;
-        }
-
-        f32_tensor_s20 h2_w = read_f32_tensor(model.vocoder.head2_w);
-        std::vector<float> z;
-        linear1x1_s20(y, T0, (int) h1_w.ne[2], h2_w, nullptr, (int) h2_w.ne[2], z);
-
-        wav_out = std::move(z);
-        if (error) error->clear();
-        return true;
-    } catch (const std::exception & e) {
-        if (error) *error = e.what();
-        return false;
-    }
-}
-
-int supertonic_coreml_vocoder_context_frames(const supertonic_model & model) {
-    const supertonic_vocoder_weights & v = model.vocoder;
-    if (!v.embed_w || !v.head1_w || !v.head2_w) return 0;
-    int64_t receptive = v.embed_w->ne[0] - 1;
-    for (int i = 0; i < (int) std::size(kVocoderDilations); ++i) {
-        ggml_tensor * dw = v.convnext[(size_t) i].dw_w;
-        if (!dw) return 0;
-        receptive += (dw->ne[0] - 1) * kVocoderDilations[i];
-    }
-    receptive += (v.head1_w->ne[0] - 1) + (v.head2_w->ne[0] - 1);
-    const int factor = model.hparams.ttl_chunk_compress_factor;
-    if (factor <= 0) return 0;
-    return (int) ((receptive + factor - 1) / factor);
-}
-
-#ifdef TTS_CPP_USE_COREML
-namespace {
-
-// Test-only: fail instead of falling back to ggml.
-bool coreml_vocoder_strict() {
-    return std::getenv("SUPERTONIC_COREML_STRICT") != nullptr;
-}
-
-// Leaves wav_out empty on failure so the caller falls back to the ggml graph.
-// The sidecar gathers each window straight from the channel-major host latent
-// and decodes only the kept slice straight into wav_out (no staging buffers).
-bool run_vocoder_coreml(const supertonic_model & model, const float * latent,
-                        int latent_len, std::vector<float> & wav_out) {
-    wav_out.clear();
-    const int window = (int) supertonic_coreml_vocoder_window_frames(model.coreml_vocoder);
-    const int context = supertonic_coreml_vocoder_context_frames(model);
-    if (context <= 0) return false;
-    const std::vector<::tts_cpp::detail::coreml_window> plan =
-        ::tts_cpp::detail::plan_coreml_windows(latent_len, window, context);
-    if (plan.empty()) return false;
-
-    const size_t samples_per_frame =
-        (size_t) model.hparams.base_chunk_size * model.hparams.ttl_chunk_compress_factor;
-    wav_out.resize((size_t) latent_len * samples_per_frame);
-    for (const ::tts_cpp::detail::coreml_window & span : plan) {
-        if (supertonic_coreml_vocoder_synthesize(
-                model.coreml_vocoder, latent, latent_len, span.begin, span.filled,
-                span.core_begin - span.begin, span.core_end - span.core_begin,
-                wav_out.data() + (size_t) span.core_begin * samples_per_frame) != 0) {
-            wav_out.clear();
-            return false;
-        }
-    }
-    return true;
-}
-
-}  // namespace
-#endif
 
 bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
                                      const float * latent,
@@ -9990,39 +8683,6 @@ bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
                                      std::string * error,
                                      std::string * backend_used) {
     if (backend_used) *backend_used = "ggml";
-#ifdef TTS_CPP_USE_COREML
-    if (model.coreml_vocoder) {
-        auto profile_coreml = std::chrono::steady_clock::now();
-        if (latent_len > 0 && run_vocoder_coreml(model, latent, latent_len, wav_out)) {
-            profile_vocoder_checkpoint("coreml", profile_coreml);
-            if (backend_used) {
-                *backend_used = supertonic_coreml_vocoder_backend_label(model.coreml_vocoder);
-            }
-            if (error) error->clear();
-            return true;
-        }
-        if (coreml_vocoder_strict()) {
-            if (error) {
-                *error = "supertonic: Core ML vocoder unavailable for " +
-                         std::to_string(latent_len) +
-                         " latent frames and SUPERTONIC_COREML_STRICT is set; failing "
-                         "instead of the ggml fallback";
-            }
-            return false;
-        }
-        if (latent_len > 0) {
-            std::fprintf(stderr,
-                         "supertonic: Core ML vocoder failed for %d latent frames; "
-                         "falling back to the ggml graph\n", latent_len);
-        }
-    } else if (coreml_vocoder_strict()) {
-        if (error) {
-            *error = "supertonic: no Core ML vocoder sidecar loaded and "
-                     "SUPERTONIC_COREML_STRICT is set";
-        }
-        return false;
-    }
-#endif
     // Sets thread_local CPU-custom-op + F16-attn flags for the duration
     // of this call so the graph-build helpers below pick the backend-
     // appropriate dispatch path; RAII teardown handles exceptions.

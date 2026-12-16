@@ -786,10 +786,10 @@ struct avf_session {
 };
 
 struct SessionPlayback {
-    avf_session * session;
+    avf_session * session = nullptr;
     avf_status_t status = AVF_OK;
-    std::string detail;
-    std::vector<float> resampled_pcm;
+    std::string detail{};
+    std::vector<float> resampled_pcm{};
 
     void fail(avf_status_t error) {
         status = error;

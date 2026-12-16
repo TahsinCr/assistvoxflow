@@ -1887,18 +1887,6 @@ inline std::unordered_map<ggml_backend_dev_t, backend_capabilities> & capability
     static std::unordered_map<ggml_backend_dev_t, backend_capabilities> c;
     return c;
 }
-// Probe-call counter for the regression test in
-// test_supertonic_capability_cache.cpp: each cached_backend_supports_*
-// helper bumps the counter only when it actually invokes the
-// uncached probe (i.e. on a cold cache).  The test asserts that
-// the counter advances by exactly one across N consecutive
-// cached_backend_supports_native_leaky_relu(b) calls on the same
-// backend.
-std::atomic<uint64_t> & capability_probe_call_counter() {
-    static std::atomic<uint64_t> n{0};
-    return n;
-}
-
 // Returns a `const &` to the cached entry.  The reference outlives
 // the `lock_guard` because:
 //   - `std::unordered_map` element references are NOT invalidated by
@@ -1948,7 +1936,6 @@ const backend_capabilities & cached_backend_capabilities(ggml_backend_t backend)
     auto & c = capability_cache();
     auto it = c.find(dev);
     if (it != c.end()) return it->second;
-    capability_probe_call_counter().fetch_add(1, std::memory_order_relaxed);
     backend_capabilities caps;
     caps.native_leaky_relu   = backend_supports_native_leaky_relu(backend);
     caps.f16_kv_flash_attn   = backend_supports_f16_kv_flash_attn_uncached(backend);
@@ -1959,12 +1946,6 @@ const backend_capabilities & cached_backend_capabilities(ggml_backend_t backend)
     caps.pinned_host_buffer  = backend_supports_pinned_host_buffer_uncached(backend);
     caps.fused_supertonic_ops = backend_supports_fused_supertonic_ops(backend);
     return c.emplace(dev, caps).first->second;
-}
-
-// Backwards-compatible name kept for the in-tree callers that already
-// reference it; routes through the cache.
-bool backend_supports_f16_kv_flash_attn(ggml_backend_t backend) {
-    return cached_backend_capabilities(backend).f16_kv_flash_attn;
 }
 
 void set_env_if_unset(const char * name, const char * value) {
@@ -2187,20 +2168,6 @@ SupertonicSynthSlotLock::~SupertonicSynthSlotLock() {
 // backend.
 bool supertonic_backend_supports_f16_kv_flash_attn(ggml_backend_t backend) {
     return cached_backend_capabilities(backend).f16_kv_flash_attn;
-}
-
-// follow-up — public forwarder for the F16-weight
-// `mul_mat` probe.  Symmetric to the F16-K/V probe above; gates
-// the `use_f16_weights` auto-policy in engine.cpp + bench so a
-// backend that ships F16 storage but rejects F16 mul_mat for the
-// hot vector-estimator attention shape doesn't crash at first
-// synth call.  Cached.
-bool supertonic_backend_supports_f16_mul_mat(ggml_backend_t backend) {
-    return cached_backend_capabilities(backend).f16_mul_mat;
-}
-
-bool supertonic_backend_supports_f16_src1_mul_mat(ggml_backend_t backend) {
-    return cached_backend_capabilities(backend).f16_src1_mul_mat;
 }
 
 // follow-up — public forwarder for the Q8_0 K/V
@@ -2481,27 +2448,6 @@ int resolve_vulkan_device_index(int requested,
             std::to_string(dev_count) + ")");
     }
     return requested;
-}
-
-// Test seam — drops every cached entry so the regression test in
-// `test_supertonic_capability_cache.cpp` can verify the cache is
-// hit on the second call (the cold-cache call bumps the probe
-// counter; subsequent calls don't until the cache is cleared).
-// Not part of the supported public API; the symbol is exported
-// only for the in-process test harness and not declared in the
-// `supertonic_internal.h` header for external consumers.
-void supertonic_clear_capability_cache() {
-    std::lock_guard<std::mutex> lk(capability_cache_mu());
-    capability_cache().clear();
-}
-
-// Test seam — exposes the cold-cache probe call counter so the
-// regression test can assert the cache short-circuits the
-// uncached path on a hit.  Returns the counter's *current* value,
-// which the caller compares before / after `cached_backend_*`
-// calls to verify zero increments on a hot cache.
-uint64_t supertonic_capability_probe_call_count() {
-    return capability_probe_call_counter().load(std::memory_order_relaxed);
 }
 
 // round 7 — Vulkan env-var passthrough.
@@ -2891,14 +2837,6 @@ profile_csv_state & profile_csv() {
     return s;
 }
 
-void profile_csv_close_locked(profile_csv_state & s) {
-    if (s.fp) {
-        std::fclose(s.fp);
-        s.fp = nullptr;
-    }
-    s.path.clear();
-}
-
 void profile_csv_open_locked(profile_csv_state & s, const std::string & path) {
     // Append mode so multiple sessions can share one CSV.
     // We only write the header when the file is empty (fresh).
@@ -2979,25 +2917,6 @@ void supertonic_profile_csv_record(const char * stage, const char * island,
                  step,
                  wall_ms,
                  unix_us);
-}
-
-void supertonic_profile_csv_flush() {
-    profile_csv_state & s = profile_csv();
-    std::lock_guard<std::mutex> lk(s.mu);
-    if (s.fp) std::fflush(s.fp);
-}
-
-void supertonic_profile_csv_set_path(const char * path) {
-    profile_csv_state & s = profile_csv();
-    std::lock_guard<std::mutex> lk(s.mu);
-    profile_csv_close_locked(s);
-    // Latch the env probe even when the caller passes nullptr so
-    // that a subsequent enabled()/record() call doesn't accidentally
-    // re-pick-up the env var after the test asked us to disable.
-    s.env_checked = true;
-    if (path && *path) {
-        profile_csv_open_locked(s, path);
-    }
 }
 
 ggml_tensor * require_tensor(const supertonic_model & model, const std::string & name) {
@@ -3124,54 +3043,6 @@ void supertonic_sched_compute(const supertonic_model & model, ggml_cgraph * grap
 bool supertonic_use_sched(const supertonic_model & model, const ggml_cgraph * graph) {
     return ::tts_cpp::detail::sched_force_enabled() ||
            !::tts_cpp::detail::graph_fully_supported(model.backend, graph);
-}
-
-static bool coreml_vocoder_sidecar_enabled() {
-#ifdef TTS_CPP_USE_COREML
-    return std::getenv("SUPERTONIC_COREML_DISABLE") == nullptr;
-#else
-    return false;
-#endif
-}
-
-static bool coreml_vocoder_low_bit_allowed() {
-    return std::getenv("SUPERTONIC_COREML_ALLOW_LOW_BIT") != nullptr;
-}
-
-static void collect_convnext_tensors(const supertonic_vocoder_convnext_weights & c,
-                                     std::vector<const ggml_tensor *> & out) {
-    for (const ggml_tensor * t : { c.dw_w, c.dw_b, c.norm_g, c.norm_b, c.pw1_w,
-                                   c.pw1_b, c.pw2_w, c.pw2_b, c.gamma }) {
-        out.push_back(t);
-    }
-}
-
-static std::vector<const ggml_tensor *> vocoder_weight_tensors(
-        const supertonic_vocoder_weights & v) {
-    std::vector<const ggml_tensor *> out = {
-        v.normalizer_scale, v.latent_mean, v.latent_std, v.embed_w, v.embed_b,
-        v.final_norm_g, v.final_norm_b, v.final_norm_running_mean,
-        v.final_norm_running_var, v.head1_w, v.head1_b, v.head_prelu, v.head2_w,
-    };
-    for (const supertonic_vocoder_convnext_weights & c : v.convnext) {
-        collect_convnext_tensors(c, out);
-    }
-    return out;
-}
-
-int supertonic_tensor_weight_bits(const ggml_tensor * t) {
-    const int64_t block = ggml_blck_size(t->type);
-    if (block <= 0) return 0;
-    return (int) (8 * (int64_t) ggml_type_size(t->type) / block);
-}
-
-const ggml_tensor * supertonic_first_low_bit_vocoder_weight(
-        const supertonic_vocoder_weights & v,
-        const std::unordered_set<std::string> & low_bit_source_tensors) {
-    for (const ggml_tensor * t : vocoder_weight_tensors(v)) {
-        if (t && low_bit_source_tensors.count(ggml_get_name(t)) != 0) return t;
-    }
-    return nullptr;
 }
 
 static void bind_vocoder_weights(supertonic_model & model) {
@@ -3533,10 +3404,6 @@ static bool load_supertonic_gguf_impl(const std::string & path,
                 (src_it != tensor_to_source_for_alloc.end())
                     ? src_it->second
                     : std::string(name);
-
-            if (supertonic_tensor_weight_bits(src) < kSupertonicCoremlVocoderMinWeightBits) {
-                model.low_bit_source_tensors.insert(name);
-            }
 
             const ggml_type precision_dst_type = target_supertonic_storage_type(
                 decision_name, src->type, precision,
@@ -4429,7 +4296,6 @@ void free_supertonic_model(supertonic_model & model) {
     model.pretransposed_weights.clear();
     model.tensors.clear();
     model.source_tensors.clear();
-    model.low_bit_source_tensors.clear();
     model.vocoder = {};
     model.voices.clear();
     model.unicode_indexer.clear();

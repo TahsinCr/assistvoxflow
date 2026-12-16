@@ -524,17 +524,6 @@ public:
     // allowlist), so we fell back to CPU. Always false when backend_device() == GPU.
     bool gpu_unsupported() const;
 
-    // True when a Core ML vocoder sidecar (`<model>-vocoder.mlmodelc` next
-    // to the GGUF) loaded at construction.  Load status only — a call can
-    // still fall back to the ggml vocoder graph; the per-call truth is
-    // SynthesisResult::vocoder_synthesis_backend.  Always false when the build is not
-    // compiled with TTS_CPP_COREML or SUPERTONIC_COREML_DISABLE is set.
-    bool vocoder_on_coreml() const;
-    // Load status of the optional <model>-encoder.mlmodelc sidecar.
-    bool encoder_on_coreml() const;
-    // Load status only; individual shapes/predictions can fall back to ggml.
-    bool vector_estimator_on_coreml() const;
-
 private:
     struct Impl;
     std::unique_ptr<Impl> pimpl_;
@@ -585,33 +574,6 @@ inline bool backend_is_cpu(ggml_backend_t b) {
     return dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
 }
 
-// Registry feature lookup via ggml_backend_get_features ("AVX2", "NEON", "LLAMAFILE", ...).
-inline bool backend_reg_has_feature(ggml_backend_reg_t reg, const char * name) {
-    if (!reg || !name) return false;
-    auto get_features = (ggml_backend_get_features_t)
-        ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
-    if (!get_features) return false;
-    for (const ggml_backend_feature * f = get_features(reg); f && f->name; ++f) {
-        if (std::strcmp(f->name, name) == 0) return true;
-    }
-    return false;
-}
-
-inline bool backend_has_feature(ggml_backend_t b, const char * name) {
-    if (!b) return false;
-    ggml_backend_dev_t dev = ggml_backend_get_device(b);
-    return dev && backend_reg_has_feature(ggml_backend_dev_backend_reg(dev), name);
-}
-
-inline bool cpu_backend_has_feature(const char * name) {
-    return backend_reg_has_feature(ggml_backend_reg_by_name("CPU"), name);
-}
-
-// False with tinyBLAS (GGML_LLAMAFILE), whose GEMM rounding depends on the operand shapes.
-inline bool cpu_matmul_is_shape_exact() {
-    return !cpu_backend_has_feature("LLAMAFILE");
-}
-
 // The name-level predicates exist because device selection knows a registry name
 // before it has a backend handle to ask, and both readings have to agree.
 inline bool reg_name_is_metal(const char * n) {
@@ -641,18 +603,6 @@ inline bool reg_name_is_hexagon(const char * n) {
     return n && std::strcmp(n, "HTP") == 0;
 }
 
-// Which backend a resident tensor's buffer belongs to. Graph builders see the
-// weight but not the backend that holds it, and the buffer carries the answer.
-inline const char * buft_reg_name(ggml_backend_buffer_type_t buft) {
-    if (!buft) return "";
-    ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
-    if (!dev) return "";
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-    if (!reg) return "";
-    const char * n = ggml_backend_reg_name(reg);
-    return n ? n : "";
-}
-
 inline bool backend_is_metal(ggml_backend_t b) {
     return reg_name_is_metal(backend_reg_name(b));
 }
@@ -663,14 +613,6 @@ inline bool backend_is_vulkan(ggml_backend_t b) {
 
 inline bool backend_is_opencl(ggml_backend_t b) {
     return reg_name_is_opencl(backend_reg_name(b));
-}
-
-inline bool backend_is_cuda(ggml_backend_t b) {
-    return reg_name_is_cuda(backend_reg_name(b));
-}
-
-inline bool backend_is_webgpu(ggml_backend_t b) {
-    return reg_name_is_webgpu(backend_reg_name(b));
 }
 
 inline bool backend_is_hexagon(ggml_backend_t b) {
@@ -1142,350 +1084,12 @@ private:
 
 } // namespace tts_cpp::detail
 
-// === Header: fit_util.h ===
-
-// Pure helpers shared by the fit projectors (src/audio8/fit.cpp,
-// src/chatterbox_fit.cpp) and the *-fit-params CLIs, kept header-only and
-// dependency-free so the model-free CLI test can exercise them.
-//
-// Mirrors engines/parakeet/src/fit_util.h 1:1 (same QVAC speech-stack
-// pattern); kept in a tts_cpp namespace so the two libraries can be vendored
-// side-by-side without ODR collisions on the helpers.
-//
-// The saturating arithmetic exists for one reason: a preflight's verdict must
-// only ever be wrong in the strict direction. Any overflow surfaces as a
-// larger requirement (DOES-NOT-FIT), never wraps into a false FITS.
-
-#include <cerrno>
-#include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <limits>
-#include <string>
-
-namespace tts_cpp {
-namespace fitutil {
-
-inline uint64_t sat_add(uint64_t a, uint64_t b) {
-    const uint64_t s = a + b;
-    return s < a ? std::numeric_limits<uint64_t>::max() : s;
-}
-
-inline uint64_t sat_mul(uint64_t a, uint64_t b) {
-    if (a == 0 || b == 0) return 0;
-    if (a > std::numeric_limits<uint64_t>::max() / b) {
-        return std::numeric_limits<uint64_t>::max();
-    }
-    return a * b;
-}
-
-// Negative inputs collapse to 0; too-large, infinite, and NaN inputs all
-// saturate to max -- an unrepresentable requirement must read as "does not
-// fit", never as "needs nothing".
-inline uint64_t sat_u64_from_double(double d) {
-    if (std::isnan(d)) return std::numeric_limits<uint64_t>::max();
-    if (d <= 0.0) return 0;
-    if (d >= (double) std::numeric_limits<uint64_t>::max()) {
-        return std::numeric_limits<uint64_t>::max();
-    }
-    return (uint64_t) d;
-}
-
-// ── Strict CLI parsers ─────────────────────────────────────────────────────
-// A preflight must fail loudly on garbage input, not coerce it (atoi/atof
-// return 0 on junk, silently changing which device or workload is projected).
-
-inline bool parse_f32_positive(const char * s, float & out) {
-    if (!s) return false;
-    char * end = nullptr;
-    const double v = std::strtod(s, &end);
-    if (end == s || *end != '\0' || !std::isfinite(v) || v <= 0.0) return false;
-    out = (float) v;
-    return true;
-}
-
-// ERANGE checks throughout: strtol/strtoull CLAMP on overflow instead of
-// failing, and on LLP64 platforms (Windows) `long` is 32-bit, so without the
-// errno check strtol("3000000000") saturates to exactly LONG_MAX == INT_MAX
-// and slips through a pure range comparison -- silently accepting garbage on
-// one platform that every other platform rejects.
-
-inline bool parse_u64(const char * s, uint64_t & out) {
-    if (!s || *s == '-') return false;
-    char * end = nullptr;
-    errno = 0;
-    const unsigned long long v = std::strtoull(s, &end, 10);
-    if (end == s || *end != '\0' || errno == ERANGE) return false;
-    out = (uint64_t) v;
-    return true;
-}
-
-inline bool parse_i32(const char * s, int & out) {
-    if (!s) return false;
-    char * end = nullptr;
-    errno = 0;
-    const long v = std::strtol(s, &end, 10);
-    if (end == s || *end != '\0' || errno == ERANGE ||
-        v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) {
-        return false;
-    }
-    out = (int) v;
-    return true;
-}
-
-// Saturating MiB -> bytes: an absurd margin makes the verdict stricter,
-// never overflows into a false FITS.
-inline uint64_t margin_mib_to_bytes(uint64_t mib) {
-    return sat_mul(mib, 1024ull * 1024ull);
-}
-
-// Length (2-4) of a well-formed UTF-8 sequence starting at s[i], or 0 when the
-// lead/continuation bytes are invalid (overlongs, surrogates, > U+10FFFF, and
-// truncated tails all return 0). Standard RFC 3629 lead/continuation table.
-inline size_t utf8_seq_len(const std::string & s, size_t i) {
-    const unsigned char b0 = (unsigned char) s[i];
-    size_t n;            // continuation bytes expected
-    unsigned char lo = 0x80, hi = 0xBF;  // bounds for the FIRST continuation
-    if      (b0 >= 0xC2 && b0 <= 0xDF) { n = 1; }
-    else if (b0 == 0xE0)               { n = 2; lo = 0xA0; }
-    else if (b0 >= 0xE1 && b0 <= 0xEC) { n = 2; }
-    else if (b0 == 0xED)               { n = 2; hi = 0x9F; }  // no surrogates
-    else if (b0 >= 0xEE && b0 <= 0xEF) { n = 2; }
-    else if (b0 == 0xF0)               { n = 3; lo = 0x90; }
-    else if (b0 >= 0xF1 && b0 <= 0xF3) { n = 3; }
-    else if (b0 == 0xF4)               { n = 3; hi = 0x8F; }  // <= U+10FFFF
-    else return 0;  // 0x80-0xC1 (bare continuation / overlong lead), 0xF5+
-    if (i + n >= s.size()) return 0;  // truncated tail
-    for (size_t k = 1; k <= n; ++k) {
-        const unsigned char b = (unsigned char) s[i + k];
-        const unsigned char klo = (k == 1) ? lo : 0x80;
-        const unsigned char khi = (k == 1) ? hi : 0xBF;
-        if (b < klo || b > khi) return 0;
-    }
-    return n + 1;
-}
-
-// Escape a string for embedding in a JSON string literal. model_variant comes
-// from GGUF metadata and device_name from the backend/driver, so neither is
-// trusted to be JSON-clean; @qvac/model-fit JSON.parses this output. Valid
-// UTF-8 passes through untouched; malformed sequences become U+FFFD so the
-// emitted JSON is always valid UTF-8, never a strict-parser failure.
-inline std::string json_escape(const std::string & s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (size_t i = 0; i < s.size(); ) {
-        const unsigned char c = (unsigned char) s[i];
-        if (c < 0x80) {
-            switch (c) {
-                case '"':  out += "\\\""; break;
-                case '\\': out += "\\\\"; break;
-                case '\b': out += "\\b";  break;
-                case '\f': out += "\\f";  break;
-                case '\n': out += "\\n";  break;
-                case '\r': out += "\\r";  break;
-                case '\t': out += "\\t";  break;
-                default:
-                    if (c < 0x20) {
-                        char buf[8];
-                        std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                        out += buf;
-                    } else {
-                        out += (char) c;
-                    }
-            }
-            ++i;
-            continue;
-        }
-        const size_t len = utf8_seq_len(s, i);
-        if (len == 0) {
-            out += "\xEF\xBF\xBD";  // U+FFFD replacement character
-            ++i;                    // resync one byte at a time
-        } else {
-            out.append(s, i, len);
-            i += len;
-        }
-    }
-    return out;
-}
-
-}  // namespace fitutil
-}  // namespace tts_cpp
-
-// === Header: fit_price.h ===
-
-// Size-only graph pricing that mirrors the engines' dual-path dispatch
-// (src/sched_dispatch.h) by construction: a graph the primary backend fully
-// supports is priced with the gallocr the direct path would reserve
-// (ggml_gallocr_reserve_n_size); a graph it does not is priced through the
-// same [primary, CPU-last] scheduler shape the fallback path allocates with
-// (ggml_backend_sched_reserve_size). Both APIs are the size-only twins of the
-// real allocators in the fabric ggml pin -- nothing is allocated on any
-// device and nothing runs.
-//
-// Shared by the audio8 and chatterbox fit projectors.
-
-
-#include "ggml-alloc.h"
-#include "ggml-backend.h"
-#include "ggml.h"
-
-#include <algorithm>
-#include <cstdint>
-
-namespace tts_cpp::detail {
-
-struct fit_graph_price {
-    uint64_t device_bytes = 0;  // the primary backend's portion
-    uint64_t host_bytes   = 0;  // the CPU-fallback portion on sched-path graphs
-    bool     used_sched   = false;
-};
-
-// Running aggregate over graphs that are each replayed from their own resident
-// arena until the first of them prices scheduler-backed -- at which point the
-// runtime drops every kept graph and all of them share arenas per call: the
-// direct ones one growing allocator, the scheduler-backed ones the scheduler's.
-// total() follows that fork: the sum of the arenas while all are replayed, the
-// widest direct plus the widest scheduler-backed once any is not.
-struct fit_price_aggregate {
-    fit_graph_price direct_sum;
-    fit_graph_price direct_peak;
-    fit_graph_price sched_peak;
-    bool any_sched = false;
-
-    static uint64_t sat_add_u64(uint64_t a, uint64_t b) {
-        const uint64_t sum = a + b;
-        return sum < a ? UINT64_MAX : sum;
-    }
-
-    void add(const fit_graph_price & one) {
-        if (one.used_sched) {
-            any_sched = true;
-            sched_peak.device_bytes = std::max(sched_peak.device_bytes, one.device_bytes);
-            sched_peak.host_bytes = std::max(sched_peak.host_bytes, one.host_bytes);
-            return;
-        }
-        direct_sum.device_bytes = sat_add_u64(direct_sum.device_bytes, one.device_bytes);
-        direct_sum.host_bytes = sat_add_u64(direct_sum.host_bytes, one.host_bytes);
-        direct_peak.device_bytes = std::max(direct_peak.device_bytes, one.device_bytes);
-        direct_peak.host_bytes = std::max(direct_peak.host_bytes, one.host_bytes);
-    }
-
-    bool all_replayed() const { return !any_sched; }
-
-    fit_graph_price total() const {
-        if (all_replayed()) return direct_sum;
-        fit_graph_price mixed;
-        mixed.device_bytes = sat_add_u64(direct_peak.device_bytes, sched_peak.device_bytes);
-        mixed.host_bytes = sat_add_u64(direct_peak.host_bytes, sched_peak.host_bytes);
-        mixed.used_sched = true;
-        return mixed;
-    }
-};
-
-// A metadata-only model marks its weights allocated (non-null data) without a
-// backend buffer. The scheduler places leafs from that buffer and skips view
-// ops when it assigns backends, so a reshape or transpose over such a weight
-// reaches the size-only reserve unassigned and aborts it
-// (GGML_ASSERT(buffer_id >= 0) in ggml-alloc). Detected through the operands
-// of the graph's nodes: ggml exposes nodes, not leafs.
-inline bool tensor_is_unbuffered_weight(const ggml_tensor * t) {
-    return t && t->data && !t->buffer && !t->view_src;
-}
-
-inline bool graph_has_unbuffered_weights(ggml_cgraph * graph) {
-    const int n_nodes = ggml_graph_n_nodes(graph);
-    for (int i = 0; i < n_nodes; ++i) {
-        const ggml_tensor * node = ggml_graph_node(graph, i);
-        for (int s = 0; s < GGML_MAX_SRC; ++s) {
-            if (tensor_is_unbuffered_weight(node->src[s])) return true;
-        }
-    }
-    return false;
-}
-
-// Price one freshly built graph. The graph's weight/state leafs must already
-// be marked externally allocated (non-null data) so only true compute scratch
-// is counted. Returns false when no pricer could be constructed.
-//
-// The scheduler shape is used where the backend cannot run every op, except
-// on a metadata-only model, which the scheduler cannot place; the direct
-// pricer then sizes every op on the primary backend, an upper bound on the
-// device figure with nothing charged to the host slot.
-inline bool fit_price_graph(ggml_backend_t backend, ggml_cgraph * graph,
-                            size_t sched_graph_size, fit_graph_price & out) {
-    out = fit_graph_price{};
-    const bool use_sched =
-        (sched_force_enabled() || !graph_fully_supported(backend, graph)) &&
-        !graph_has_unbuffered_weights(graph);
-    if (!use_sched) {
-        ggml_gallocr_t pricer =
-            ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
-        if (!pricer) return false;
-        size_t size = 0;
-        ggml_gallocr_reserve_n_size(pricer, graph, nullptr, nullptr, &size);
-        ggml_gallocr_free(pricer);
-        out.device_bytes = size;
-        return true;
-    }
-    // Same shape as sched_fallback_ensure: [primary, CPU-last], CPU skipped
-    // when the primary IS the CPU backend.
-    ggml_backend_t cpu = backend_is_cpu(backend) ? nullptr : init_cpu_backend();
-    ggml_backend_t backends[2];
-    int n = 0;
-    backends[n++] = backend;
-    if (cpu) backends[n++] = cpu;
-    ggml_backend_sched_t sched = ggml_backend_sched_new(
-        backends, /*bufts=*/nullptr, n, sched_graph_size,
-        /*parallel=*/false, /*op_offload=*/false);
-    if (!sched) {
-        if (cpu) ggml_backend_free(cpu);
-        return false;
-    }
-    size_t sizes[2] = {0, 0};
-    ggml_backend_sched_reserve_size(sched, graph, sizes);
-    ggml_backend_sched_free(sched);
-    if (cpu) ggml_backend_free(cpu);
-    out.device_bytes = sizes[0];
-    out.host_bytes   = cpu ? sizes[1] : 0;
-    out.used_sched   = true;
-    return true;
-}
-
-}  // namespace tts_cpp::detail
-
 // === Header: voice_features.h ===
-
-// Voice-cloning preprocessing primitives: WAV I/O, resampling, loudness
-// normalisation, mel extraction.  Together with the VoiceEncoder / CAMPPlus
-// / S3TokenizerV2 ports in voice_encoder.{h,cpp}, campplus.{h,cpp}, and
-// s3tokenizer.{h,cpp}, these cover every tensor Chatterbox needs for voice
-// cloning — no Python runtime dependency.
-//
-// Exposes:
-//   wav_load            — dr_wav-based multi-format WAV reader → mono f32
-//   resample_sinc       — Kaiser-windowed sinc resampler
-//   measure_lufs        — ITU-R BS.1770-4 loudness metering
-//   normalise_lufs      — in-place gain to a target LUFS
-//   mel_extract_24k_80  — 80-ch log-mel @ 24 kHz (S3Gen prompt_feat)
-//   mel_extract_16k_40  — 40-ch power mel @ 16 kHz (VoiceEncoder input)
-//   fbank_kaldi_80      — Kaldi-style fbank @ 16 kHz (CAMPPlus input)
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
-
-// -----------------------------------------------------------------------------
-// WAV I/O
-// -----------------------------------------------------------------------------
-
-// Load a WAV file into a mono float32 buffer in [-1, 1].  Stereo / multi-channel
-// inputs are averaged down to mono.  Returns false on IO or format errors.
-// out_sr is the file's sample rate (may require resampling before use).
-bool wav_load(const std::string & path,
-              std::vector<float> & out_samples,
-              int & out_sr);
 
 // -----------------------------------------------------------------------------
 // Resampling (rational-ratio windowed-sinc, Kaiser window, beta = 8.6 ~= -90 dB)
@@ -2206,12 +1810,6 @@ struct supertonic_model {
     std::unordered_map<std::string, ggml_tensor *> source_tensors;
     std::unordered_map<std::string, supertonic_voice_style> voices;
 
-    // Names of the tensors in `tensors` whose GGUF storage sits below
-    // `kSupertonicCoremlVocoderMinWeightBits`.  The loader dequantizes almost
-    // everything to F32 on the way in, so the runtime type no longer says what
-    // tier a weight came off disk at; the Core ML sidecar gate needs that.
-    std::unordered_set<std::string> low_bit_source_tensors;
-
     // Pre-transposed copies of matmul weights, materialized at load time
     // to eliminate the per-call `cont(transpose(w))` dispatch that
     // `dense_matmul_time_ggml` issues on every graph compute.  Keyed by
@@ -2534,14 +2132,6 @@ bool supertonic_text_to_ids(const supertonic_model & model,
                             std::string * error = nullptr,
                             bool is_continuation = false);
 
-bool supertonic_vocoder_forward_cpu(const supertonic_model & model,
-                                    const float * latent,
-                                    int latent_len,
-                                    std::vector<float> & wav_out,
-                                    std::string * error = nullptr);
-
-// `backend_used` (optional) reports which path produced the waveform: the
-// sidecar's compute-unit label (e.g. "coreml-all") or "ggml".
 bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
                                      const float * latent,
                                      int latent_len,
@@ -2549,49 +2139,12 @@ bool supertonic_vocoder_forward_ggml(const supertonic_model & model,
                                      std::string * error = nullptr,
                                      std::string * backend_used = nullptr);
 
-// Latent frames of causal left context a Core ML vocoder window must carry so
-// every kept output frame matches the full-utterance ggml graph: the vocoder
-// stack's receptive field (embed + dilated ConvNeXt depthwise chain + head
-// convs), converted from post-unpack frames to latent frames (rounded up).
-
-// Lowest weight storage width, in bits, that the Core ML vocoder sidecar may
-// stand in for.  The sidecar always carries reference-precision weights, so
-// below this floor it substitutes a different vocoder instead of accelerating
-// the one the GGUF ships: measured against the ggml vocoder it is cosine
-// 0.9994 on q8_0 but 0.9069 on q4_0.
-constexpr int kSupertonicCoremlVocoderMinWeightBits = 8;
-
-int supertonic_tensor_weight_bits(const ggml_tensor * t);
-
-// The first vocoder weight named in `low_bit_source_tensors`, or nullptr when
-// every one of them came off disk at or above the floor.
-const ggml_tensor * supertonic_first_low_bit_vocoder_weight(
-    const supertonic_vocoder_weights & v,
-    const std::unordered_set<std::string> & low_bit_source_tensors);
-
-bool supertonic_duration_forward_cpu(const supertonic_model & model,
-                                     const int64_t * text_ids,
-                                     int text_len,
-                                     const float * style_dp,
-                                     float & duration_out,
-                                     std::string * error = nullptr);
-
 bool supertonic_duration_forward_ggml(const supertonic_model & model,
                                       const int64_t * text_ids,
                                       int text_len,
                                       const float * style_dp,
                                       float & duration_out,
                                       std::string * error = nullptr);
-
-bool supertonic_duration_trace_ggml(const supertonic_model & model,
-                                    const int64_t * text_ids,
-                                    int text_len,
-                                    std::vector<supertonic_trace_tensor> & scalar_trace,
-                                    std::vector<supertonic_trace_tensor> & ggml_trace,
-                                    std::string * error = nullptr,
-                                    bool include_scalar_trace = true,
-                                    bool include_ggml_trace = true,
-                                    std::vector<float> * sentence_proj_out = nullptr);
 
 // Hybrid path: one convnext graph, then the attention encoder and projection on the host.
 bool supertonic_duration_forward_hybrid_ggml(const supertonic_model & model,
@@ -2610,13 +2163,6 @@ bool supertonic_duration_forward_one_graph_ggml(const supertonic_model & model,
                                                 float & duration_out,
                                                 std::string * error = nullptr,
                                                 std::vector<float> * sentence_proj_out = nullptr);
-
-bool supertonic_text_encoder_forward_cpu(const supertonic_model & model,
-                                         const int64_t * text_ids,
-                                         int text_len,
-                                         const float * style_ttl,
-                                         std::vector<float> & text_emb_out,
-                                         std::string * error = nullptr);
 
 bool supertonic_text_encoder_forward_ggml(const supertonic_model & model,
                                           const int64_t * text_ids,
@@ -2748,25 +2294,6 @@ void run_speech_prompted_merged_cache(speech_prompted_merged_cache & cache,
                                        const float * style_ttl,
                                        std::vector<float> & out_lc);
 
-bool supertonic_text_encoder_trace_ggml(const supertonic_model & model,
-                                        const int64_t * text_ids,
-                                        int text_len,
-                                        std::vector<supertonic_trace_tensor> & scalar_trace,
-                                        std::vector<supertonic_trace_tensor> & ggml_trace,
-                                        std::string * error = nullptr);
-
-bool supertonic_vector_step_cpu(const supertonic_model & model,
-                                const float * noisy_latent,
-                                int latent_len,
-                                const float * text_emb,
-                                int text_len,
-                                const float * style_ttl,
-                                const float * latent_mask,
-                                int current_step,
-                                int total_steps,
-                                std::vector<float> & next_latent_out,
-                                std::string * error = nullptr);
-
 bool supertonic_vector_step_ggml(const supertonic_model & model,
                                  const float * noisy_latent,
                                  int latent_len,
@@ -2880,8 +2407,6 @@ bool should_materialise_f16_weight(const std::string & source_name,
 bool supertonic_profile_csv_enabled();
 void supertonic_profile_csv_record(const char * stage, const char * island,
                                    int step, double wall_ms);
-void supertonic_profile_csv_flush();
-void supertonic_profile_csv_set_path(const char * path);
 
 // Phase A1+A2 (Metal): run ALL `total_steps` CFM denoising steps inside
 // ONE ggml_cgraph, dispatched with a single ggml_backend_graph_compute
@@ -3153,27 +2678,6 @@ bool supertonic_use_native_leaky_relu();
 // supertonic_gguf.cpp.
 bool supertonic_backend_supports_f16_kv_flash_attn(ggml_backend_t backend);
 
-// follow-up — load-time backend-capability probe used by
-// the engine + bench + `load_supertonic_gguf` auto-policy for
-// `use_f16_weights`.  Symmetric to the F16-K/V flash-attn probe:
-// returns `true` when the resolved backend would accept the hot
-// `mul_mat(F16 weight, F32 activation) → F32` graph node Supertonic
-// dispatches every step (vector-estimator W_query, vocoder head
-// linear, text-encoder linears, etc.).  The auto-enable policy
-// gates on this so a partial-port backend that ships F16 storage
-// but rejects F16 mul_mat for the hot shape keeps the F32 path
-// — slower but guaranteed not to crash at first synth call.
-// Manual override via `EngineOptions::f16_weights=1` still forces
-// materialisation.
-bool supertonic_backend_supports_f16_mul_mat(ggml_backend_t backend);
-
-// Companion probe for the other operand order: the conv-via-im2col
-// lowerings put the weight in mul_mat's second operand, and a backend can
-// accept an F16 weight as src0 while rejecting it as src1 (ggml-cuda and
-// ggml-cpu both do). The auto policy requires both probes, so a backend
-// that cannot run either orientation keeps F32 weights.
-bool supertonic_backend_supports_f16_src1_mul_mat(ggml_backend_t backend);
-
 // Pure-logic resolver for the F16-weight auto policy (EngineOptions::
 // f16_weights < 0). Materialisation requires every hand to be safe: not the
 // CPU (its custom-op fast paths read raw F32), not OpenCL (its supports_op
@@ -3370,21 +2874,6 @@ ggml_backend_buffer_t alloc_input_scratchpad_or_throw(
 int resolve_vulkan_device_index(int requested,
                                 const std::vector<size_t> & free_vram_per_device,
                                 const std::vector<bool> & is_uma_per_device = {});
-
-// follow-up — test seams for the capability cache.
-// `supertonic_clear_capability_cache` drops every cached entry so
-// the regression test in `test_supertonic_capability_cache.cpp`
-// can verify the cache short-circuits on a hit (the cold-cache
-// call bumps `supertonic_capability_probe_call_count`; subsequent
-// cached calls don't until the cache is cleared).
-//
-// Not part of the supported public API — exported only for the
-// in-process test harness.  Keeping the declaration in this
-// internal header (which production callers don't include) is
-// the cheapest way to avoid the symbol leaking into the public
-// surface while still letting the unit test reach it.
-void supertonic_clear_capability_cache();
-uint64_t supertonic_capability_probe_call_count();
 
 struct supertonic_op_dispatch_scope {
     bool prev_use_cpu_custom_ops;

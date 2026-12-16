@@ -2482,10 +2482,6 @@ struct Engine::Impl {
         return full;
     }
 
-    bool vocoder_on_coreml() const {
-        return false;
-    }
-
     bool wants_warm_up() const {
         return !model.backend_is_cpu;
     }
@@ -2638,18 +2634,6 @@ BackendDevice Engine::backend_device() const {
 
 bool Engine::gpu_unsupported() const {
     return pimpl_ && pimpl_->model.gpu_unsupported;
-}
-
-bool Engine::vocoder_on_coreml() const {
-    return pimpl_ && pimpl_->vocoder_on_coreml();
-}
-
-bool Engine::encoder_on_coreml() const {
-    return false;
-}
-
-bool Engine::vector_estimator_on_coreml() const {
-    return false;
 }
 
 // Convenience one-shot wrapper.  Pays the full GGUF load + free per
