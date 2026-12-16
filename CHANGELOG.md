@@ -4,6 +4,29 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Support dynamically loaded GGML backend plugins (`AVF_BACKEND_DL=ON`) via registry dispatch, `GGML_BACKEND_PATH` / `AVF_BACKEND_DIR` plugin resolution, and `package-vulkan`, `package-cuda`, and `package-metal` CMake presets.
+- Add platform-specific Python wheels and npm `optionalDependencies` packages with zero-config packaging (`tools/package_release.py`, `tools/ci_sdk.py`), optional CUDA plugins (`assistvoxflow[cuda]` / `assistvoxflow-cuda` and `@tahsincr/assistvoxflow-cuda-*`), and automatic CUDA discovery in Python and Node.js.
+- Add strict static type verification in CI (`sdk-types`) using `pyright --verifytypes assistvoxflow` (`bindings/python/tests/typecheck_api.py`) and TypeScript `tsc` (`bindings/node/tests/types.mts`).
+
+### Changed
+
+- Move `qvac-ggml`, `miniaudio`, and `webrtc-audio-processing` dependencies from vendored trees to pinned SHA-256 CMake `FetchContent` (`cmake/Deps.cmake`, `cmake/webrtc-ap.cmake`), and update `NOTICE`, `manifests/upstream.lock.json`, and `qvac-fabric-llm.cpp` archive hashes accordingly.
+- Extract the Workbench UI into the standalone `assistflow-studio` repository while hosting the portable `benchmarks/` suite and fixtures inside the runtime repository.
+- Update `README.md`, `README-TR.md`, and package badges for zero-config installs and `v1.3.0` release links.
+- Remove dead upstream Supertonic CoreML, memory-fit, trace, and scalar CPU reference paths, unused capability/profile test seams, and unused Python imports (`test_python_api.py`, `convert-supertonic3-to-gguf.py`).
+
+### Removed
+
+- Remove the extracted Workbench UI (`tools/workbench`) and obsolete pre-FetchContent `tools/sync_upstream.py` script.
+
+### Fixed
+
+- Install Windows backend plugin DLLs into `bin/` and propagate staged DLL, `AVF_BACKEND_DIR`, and `VULKAN_SDK` paths during `ctest`, `ci_sdk.py`, and Windows CI.
+- Preserve two-part `SOVERSION` shared libraries (`libassistvoxflow.so.1.3`, `libassistvoxflow.1.3.dylib`) alongside major `.dylib` symlinks in release packages.
+- Import the optional `assistvoxflow_cuda` module dynamically for strict `pyright` checks, default-initialize `SessionPlayback` fields in `session.cpp`, and drop stale `/tmp/qvac_spike` and `avf_ggml_compat.h` references.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
