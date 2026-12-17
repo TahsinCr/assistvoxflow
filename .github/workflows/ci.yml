@@ -204,7 +204,7 @@ jobs:
             -DAVF_ENABLE_CLI=OFF \
             -DAVF_ENABLE_NODE_BINDING=OFF \
             -DAVF_ENABLE_TESTS=OFF \
-            "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;86-real;89-real"
+            "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;86-real"
           cmake --build build-cuda --config Release --target ggml-cuda --parallel 4
           python tools/package_release.py --cuda-only --cuda-build-dir build-cuda --output-dir cuda-dist
       - uses: actions/upload-artifact@v7
