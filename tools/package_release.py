@@ -325,11 +325,45 @@ def package(
     output: Path,
     *,
     sdk_only: bool = False,
+    cuda_only: bool = False,
     cuda_build: Path | None = None,
     backend_label: str | None = None,
 ) -> None:
     release = version()
     output.mkdir(parents=True, exist_ok=True)
+    if cuda_only:
+        plat_tag = wheel_platform_tag()
+        cuda_root = cuda_build if cuda_build is not None else build
+        cuda_libs = _find_cuda_libs(cuda_root)
+        if not cuda_libs:
+            raise RuntimeError(f"No ggml-cuda backend found in {cuda_root} for CUDA packaging")
+        with tempfile.TemporaryDirectory(prefix="assistvoxflow-cuda-pkg-") as temp:
+            cuda_build_cmd = [sys.executable, "-I", "-m", "build", "--wheel", "--outdir", str(temp)]
+            if importlib.util.find_spec("wheel") is None:
+                cuda_build_cmd.insert(5, "--no-isolation")
+            run(*cuda_build_cmd, cwd=ROOT / "packaging" / "python-cuda")
+            cuda_pure = next(Path(temp).glob("assistvoxflow_cuda-*.whl"))
+            cuda_extra: list[tuple[str, Path]] = []
+            wheel_stage = Path(temp) / "wheel_stage"
+            for lib_path in cuda_libs:
+                dst = wheel_stage / "cuda_libs" / lib_path.name
+                _copy_deref(lib_path, dst, strip_binary=True)
+                cuda_extra.append((f"assistvoxflow_cuda/_libs/{lib_path.name}", dst))
+            cuda_wheel = _repack_platform_wheel(cuda_pure, output, plat_tag, cuda_extra)
+            npm_cuda = _build_npm_platform_pkg(
+                cuda_root, output, release, "assistvoxflow-cuda", cuda_only=True, cuda_libs=cuda_libs
+            )
+        artifacts = [cuda_wheel, npm_cuda]
+        checksums = []
+        for path in artifacts:
+            digest = hashlib.sha256()
+            with path.open("rb") as artifact:
+                for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            checksums.append(f"{digest.hexdigest()}  {path.name}\n")
+        (output / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8")
+        print(f"Verified {release} CUDA artifacts in {output}")
+        return
     catalog = (ROOT / "manifests/models.catalog.json").read_bytes()
 
     build_cmd = [sys.executable, "-I", "-m", "build", "--outdir", str(output)]
@@ -442,6 +476,7 @@ def main() -> None:
     parser.add_argument("--check-version", action="store_true")
     parser.add_argument("--release-tag", action="store_true", help="Require finalized release notes")
     parser.add_argument("--sdk-only", action="store_true")
+    parser.add_argument("--cuda-only", action="store_true", help="Package only CUDA plugin wheel and npm tarball")
     args = parser.parse_args()
     if args.check_version:
         print(version(published=args.release_tag))
@@ -450,6 +485,7 @@ def main() -> None:
             args.build_dir.resolve(),
             args.output_dir.resolve(),
             sdk_only=args.sdk_only,
+            cuda_only=args.cuda_only,
             cuda_build=args.cuda_build_dir.resolve() if args.cuda_build_dir else None,
             backend_label=args.backend_label or None,
         )

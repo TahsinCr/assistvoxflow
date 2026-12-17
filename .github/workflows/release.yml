@@ -69,6 +69,11 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
+          pattern: cuda-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
           name: sdk-distributions
           path: sdk-dist
       - name: Verify bundled checksums
