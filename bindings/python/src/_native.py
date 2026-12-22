@@ -247,6 +247,8 @@ class AvfSttConfig(Structure):
         ("temperature", c_float),
         ("whisper", AvfWhisperOptions),
         ("balbal", AvfBalbalOptions),
+        ("max_vram_mb", c_uint32),
+        ("max_threads", c_uint32),
     ]
 
 
@@ -276,6 +278,7 @@ class AvfSttStreamConfig(Structure):
         ("adaptive_final_refinement", c_bool),
         ("on_transcript", c_void_p),
         ("user_data", c_void_p),
+        ("on_stream_event", c_void_p),
     ]
 
 
@@ -291,6 +294,8 @@ class AvfBalbalConfig(Structure):
         ("itn", c_bool),
         ("low_memory_idle", c_bool),
         ("turkish_prefix_search", c_bool),
+        ("max_vram_mb", c_uint32),
+        ("max_threads", c_uint32),
     ]
 
 
@@ -313,6 +318,8 @@ class AvfTtsConfig(Structure):
         ("stream_chunk_tolerance_pct", c_int32),
         ("stream_max_chunk_tokens", c_int32),
         ("stream_adaptive", c_bool),
+        ("max_vram_mb", c_uint32),
+        ("max_threads", c_uint32),
     ]
 
 
@@ -380,6 +387,7 @@ class AvfAudioStreamConfig(Structure):
         ("resample_quality", c_int32),
         ("on_capture", c_void_p),
         ("user_data", c_void_p),
+        ("on_device_event", c_void_p),
     ]
 
 
@@ -447,6 +455,10 @@ class AvfSessionConfig(Structure):
         ("barge_in_min_speech_ms", c_int32),
         ("barge_in_vad_threshold", c_float),
         ("on_vad_prob", c_void_p),
+        ("on_processed_pcm", c_void_p),
+        ("on_vad_event", c_void_p),
+        ("on_device_event", c_void_p),
+        ("on_stream_event", c_void_p),
     ]
 
 

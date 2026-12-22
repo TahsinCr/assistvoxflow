@@ -22,19 +22,19 @@ AssistVoxFlow, konuşma tanıma, konuşma sentezi ve gerçek zamanlı ses işlem
 | Ses işleme | Silero VAD, GTCRN gürültü azaltma, WebRTC AEC3/AGC2, yüksek geçiren filtre ve yeniden örnekleme. |
 | Canlı oturumlar | Çift yönlü ses alma ve oynatma, yapılandırılabilir konuşarak kesme (barge-in) ve konuşma olayları. Çift yönlü çalışma ve barge-in deneysel durumdadır. |
 
-## AssistVoxFlow 1.4.0 kurulumu
+## AssistVoxFlow 1.5.0 kurulumu
 
 Varsayılan Python ve Node.js paketleri sıfır-ayar çalışacak şekilde kurulur — platform wheel'leri ve `@tahsincr/assistvoxflow-*` paketleri `libassistvoxflow`, `assistvoxflow_node.node` ve dinamik CPU + Vulkan (macOS'ta Metal) arka uçlarını birlikte getirir:
 
 ```sh
 # Python (Linux/Windows'ta CPU + Vulkan, macOS'ta CPU + Metal)
-python -m pip install assistvoxflow==1.4.0
+python -m pip install assistvoxflow==1.5.0
 
 # Opsiyonel NVIDIA CUDA eklentisi ile (CPU + Vulkan yanında CUDA backend'i ekler)
-python -m pip install "assistvoxflow[cuda]==1.4.0"
+python -m pip install "assistvoxflow[cuda]==1.5.0"
 
 # Node.js 18+ (uygun @tahsincr/assistvoxflow-* platform paketini otomatik kurar)
-npm install assistvoxflow@1.4.0
+npm install assistvoxflow@1.5.0
 ```
 
 [GitHub sürüm sayfasından][version-url] yerel arşiv indirdiyseniz veya kaynak koddan derlediyseniz sistem yolunda olmadığında SDK ortam değişkenlerini ayarlayın:
@@ -98,7 +98,7 @@ cmake --build --preset release-cpu --parallel
 npm pack
 ```
 
-Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.4.0.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
+Uygulama dizininizde paketi `npm install /path/to/assistvoxflow-1.5.0.tgz` ile kurun. `ASSISTVOXFLOW_NODE_ADDON` değişkenine `build-cpu/bindings/node/assistvoxflow_node.node` dosyasının mutlak yolunu verin.
 
 ```ts
 import { STT } from 'assistvoxflow/stt';
@@ -131,15 +131,15 @@ AssistVoxFlow [GPL-3.0-only][license-url] lisansıyla dağıtılır. Bileşenler
 
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/TahsinCr/assistvoxflow/ci.yml?branch=main&style=for-the-badge&label=CI&logo=github&logoColor=white
 [ci-url]: https://github.com/TahsinCr/assistvoxflow/actions/workflows/ci.yml?query=branch%3Amain
-[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.4.0
+[version-url]: https://github.com/TahsinCr/assistvoxflow/releases/tag/v1.5.0
 [python-shield]: https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?style=for-the-badge&logo=python&logoColor=white
 [python-url]: https://www.python.org/downloads/
 [node-shield]: https://img.shields.io/badge/Node.js-18%2B-339933.svg?style=for-the-badge&logo=node.js&logoColor=white
 [node-url]: https://nodejs.org/en/download
 [pypi-shield]: https://img.shields.io/pypi/v/assistvoxflow?style=for-the-badge&label=PyPI&logo=pypi&logoColor=white&color=3775A9
-[pypi-url]: https://pypi.org/project/assistvoxflow/1.4.0/
+[pypi-url]: https://pypi.org/project/assistvoxflow/1.5.0/
 [npm-shield]: https://img.shields.io/npm/v/assistvoxflow?style=for-the-badge&label=npm&logo=npm&logoColor=white&color=CB3837
-[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.4.0
+[npm-url]: https://www.npmjs.com/package/assistvoxflow/v/1.5.0
 [native-shield]: https://img.shields.io/badge/Native-C99%20%2F%20C%2B%2B17-00599C.svg?style=for-the-badge&logo=cplusplus&logoColor=white
 [typescript-shield]: https://img.shields.io/badge/Types-TypeScript-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white
 [license-shield]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg?style=for-the-badge

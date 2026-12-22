@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assistvoxflow"
-version = "1.4.0"
+version = "1.5.0"
 description = "Typed Python SDK for the AssistVoxFlow local speech and audio runtime"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,7 +28,7 @@ classifiers = [
 
 [project.optional-dependencies]
 cuda = [
-    "assistvoxflow-cuda==1.4.0; sys_platform == 'linux' or sys_platform == 'win32'",
+    "assistvoxflow-cuda==1.5.0; sys_platform == 'linux' or sys_platform == 'win32'",
     "nvidia-cublas-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
     "nvidia-cuda-runtime-cu12; sys_platform == 'linux' or sys_platform == 'win32'",
 ]
