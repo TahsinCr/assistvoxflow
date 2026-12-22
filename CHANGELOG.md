@@ -23,6 +23,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - Enforced `max_threads` clamping and advisory `max_vram_mb` budget checks (auto CPU fallback on `AVF_BACKEND_AUTO` without explicit `device_index`; `AVF_ERR_OOM` on explicit GPU backends) across `stt.cpp`, `tts.cpp`, and `balbal.cpp`, and forwarded both fields from `avf_stt_create` to Balbal.
+- Fixed `rust-sdk` CI job to extract `package/lib` from `native-dist/tahsincr-assistvoxflow-linux-*.tgz` before linking and running Rust tests.
 - Fixed Windows CUDA 12.6 toolkit setup and missing Linux `cuda-nvml-dev-12-6` header (`fe3c8b8`).
 
 ## [1.4.0] - 2026-12-16

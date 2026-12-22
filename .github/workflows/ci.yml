@@ -312,10 +312,16 @@ jobs:
         with:
           name: native-linux-vulkan
           path: native-dist
+      - name: Extract native libraries for Rust SDK
+        run: |
+          mkdir -p native-lib
+          tar -xzf native-dist/tahsincr-assistvoxflow-linux-*.tgz -C native-lib --strip-components=2 package/lib
+          ls -la native-lib
+          test -f native-lib/libassistvoxflow.so
       - name: Test and lint Rust SDK
         env:
-          ASSISTVOXFLOW_LIB_DIR: ${{ github.workspace }}/native-dist/lib
-          LD_LIBRARY_PATH: ${{ github.workspace }}/native-dist/lib
+          ASSISTVOXFLOW_LIB_DIR: ${{ github.workspace }}/native-lib
+          LD_LIBRARY_PATH: ${{ github.workspace }}/native-lib
         run: |
           cargo test --workspace --all-features
           cargo test --workspace --no-default-features
