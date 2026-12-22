@@ -1,13 +1,21 @@
 #include "assistvoxflow/assistvoxflow.h"
 #include "backend/device_policy.hpp"
 #include "core/error.hpp"
+#include "core/model_manager.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
+
+struct avf_cancel_token {
+    std::atomic<bool> cancelled{false};
+};
 
 #if defined(_WIN32)
 #  ifndef NOMINMAX
@@ -89,6 +97,10 @@ const char * avf_status_string(avf_status_t status) {
         case AVF_ERR_RUNTIME:             return "runtime_error";
         case AVF_ERR_CANCELLED:           return "cancelled";
         case AVF_ERR_DISABLED_FEATURE:    return "disabled_feature";
+        case AVF_ERR_OOM:                 return "out_of_memory";
+        case AVF_ERR_NETWORK:             return "network_error";
+        case AVF_ERR_CHECKSUM:            return "checksum_mismatch";
+        case AVF_ERR_DEVICE_DISCONNECTED: return "device_disconnected";
     }
     return "unknown";
 }
@@ -347,6 +359,208 @@ void avf_stt_result_free(avf_stt_result_t * res) {
         std::free(res->segments);
     }
     std::memset(res, 0, sizeof(*res));
+}
+
+static avf_status_t map_avf_mm_error(assistvoxflow::core::ModelManagerError err) {
+    switch (err) {
+        case assistvoxflow::core::ModelManagerError::Ok: return AVF_OK;
+        case assistvoxflow::core::ModelManagerError::InvalidArg: return AVF_ERR_INVALID_ARG;
+        case assistvoxflow::core::ModelManagerError::Io: return AVF_ERR_RUNTIME;
+        case assistvoxflow::core::ModelManagerError::Json: return AVF_ERR_RUNTIME;
+        case assistvoxflow::core::ModelManagerError::NotFound: return AVF_ERR_NOT_FOUND;
+        case assistvoxflow::core::ModelManagerError::Network: return AVF_ERR_NETWORK;
+        case assistvoxflow::core::ModelManagerError::Checksum: return AVF_ERR_CHECKSUM;
+        case assistvoxflow::core::ModelManagerError::Cancelled: return AVF_ERR_CANCELLED;
+        case assistvoxflow::core::ModelManagerError::Unsupported: return AVF_ERR_DISABLED_FEATURE;
+    }
+    return AVF_ERR_RUNTIME;
+}
+
+static const char * kind_to_cstr(avf_model_kind_t k) {
+    switch (k) {
+        case AVF_MODEL_STT: return "stt";
+        case AVF_MODEL_TTS: return "tts";
+        case AVF_MODEL_VAD: return "vad";
+        case AVF_MODEL_DENOISER: return "denoiser";
+    }
+    return "";
+}
+
+avf_status_t avf_get_resource_usage(avf_resource_usage_t * out_usage) {
+    if (!out_usage || out_usage->struct_size < sizeof(avf_resource_usage_t)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_resource_usage_t");
+    }
+    std::memset(out_usage, 0, sizeof(*out_usage));
+    out_usage->struct_size = sizeof(avf_resource_usage_t);
+    out_usage->vram_budget_is_advisory = true;
+    out_usage->active_threads = std::max(1u, std::thread::hardware_concurrency());
+#if defined(__linux__)
+    if (FILE * fp = std::fopen("/proc/self/status", "r")) {
+        char line[256]{};
+        while (std::fgets(line, sizeof(line), fp)) {
+            unsigned long kb = 0;
+            if (std::sscanf(line, "VmRSS: %lu kB", &kb) == 1) {
+                out_usage->rss_mb = static_cast<uint32_t>(kb / 1024UL);
+                break;
+            }
+        }
+        std::fclose(fp);
+    }
+#endif
+    return AVF_OK;
+}
+
+avf_status_t avf_estimate_model_memory(avf_model_kind_t kind,
+                                       const char * name,
+                                       const char * quant,
+                                       uint32_t * out_vram_mb,
+                                       uint32_t * out_ram_mb) {
+    if (!name || (!out_vram_mb && !out_ram_mb)) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and at least one output pointer required");
+    }
+    const auto entry = assistvoxflow::core::find_catalog_entry(kind_to_cstr(kind), name, quant ? quant : "");
+    if (!entry.has_value()) {
+        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "Model not found in catalog");
+    }
+    if (out_vram_mb) *out_vram_mb = entry->estimated_vram_mb;
+    if (out_ram_mb) *out_ram_mb = entry->estimated_ram_mb;
+    return AVF_OK;
+}
+
+avf_cancel_token_t * avf_cancel_token_create(void) {
+    return new (std::nothrow) avf_cancel_token{};
+}
+
+void avf_cancel_token_cancel(avf_cancel_token_t * token) {
+    if (token) token->cancelled.store(true, std::memory_order_release);
+}
+
+int avf_cancel_token_is_cancelled(const avf_cancel_token_t * token) {
+    return (token && token->cancelled.load(std::memory_order_acquire)) ? 1 : 0;
+}
+
+void avf_cancel_token_free(avf_cancel_token_t * token) {
+    delete token;
+}
+
+avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len) {
+    if (!out_json) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "out_json must not be NULL");
+    }
+    *out_json = nullptr;
+    if (out_len) *out_len = 0;
+    const std::string json = assistvoxflow::core::load_catalog_json();
+    char * buf = static_cast<char *>(std::malloc(json.size() + 1));
+    if (!buf) {
+        return assistvoxflow::core::fail(AVF_ERR_OOM, "Out of memory");
+    }
+    std::memcpy(buf, json.data(), json.size());
+    buf[json.size()] = '\0';
+    *out_json = buf;
+    if (out_len) *out_len = json.size();
+    return AVF_OK;
+}
+
+void avf_string_free(char * ptr) {
+    std::free(ptr);
+}
+
+avf_status_t avf_model_default_cache_dir(char * out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Valid output buffer required");
+    }
+    const std::string dir = assistvoxflow::core::default_model_cache_dir().string();
+    if (dir.size() + 1 > out_cap) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    }
+    std::memcpy(out_buf, dir.data(), dir.size() + 1);
+    return AVF_OK;
+}
+
+avf_status_t avf_model_resolve_cached(const char * kind,
+                                      const char * name,
+                                      const char * quant,
+                                      const char * cache_dir,
+                                      char * out_path,
+                                      size_t out_cap) {
+    if (!name || !out_path || out_cap == 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and valid output buffer required");
+    }
+    const auto res = assistvoxflow::core::resolve_cached_model(
+        kind ? kind : "", name, quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{});
+    if (!res.ok()) {
+        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+    }
+    const std::string p = res.path.string();
+    if (p.size() + 1 > out_cap) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    }
+    std::memcpy(out_path, p.data(), p.size() + 1);
+    return AVF_OK;
+}
+
+avf_status_t avf_model_download(const char * kind,
+                                const char * name,
+                                const char * quant,
+                                const char * cache_dir,
+                                avf_cancel_token_t * cancel_token,
+                                avf_download_progress_cb_t on_progress,
+                                void * user_data,
+                                char * out_path,
+                                size_t out_cap) {
+    if (!name || !out_path || out_cap == 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and valid output buffer required");
+    }
+    assistvoxflow::core::DownloadProgressFn prog;
+    if (on_progress) {
+        prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
+            return on_progress(dl, total, user_data) == 0;
+        };
+    }
+    const auto res = assistvoxflow::core::download_model(
+        kind ? kind : "", name, quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+        cancel_token ? &cancel_token->cancelled : nullptr, prog);
+    if (!res.ok()) {
+        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+    }
+    const std::string p = res.path.string();
+    if (p.size() + 1 > out_cap) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    }
+    std::memcpy(out_path, p.data(), p.size() + 1);
+    return AVF_OK;
+}
+
+avf_status_t avf_model_delete(const char * kind,
+                              const char * name,
+                              const char * quant,
+                              const char * cache_dir) {
+    if (!name) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name must not be NULL");
+    }
+    const auto res = assistvoxflow::core::delete_cached_model(
+        kind ? kind : "", name, quant ? quant : "",
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{});
+    if (!res.ok()) {
+        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+    }
+    return AVF_OK;
+}
+
+avf_status_t avf_model_verify_sha256(const char * file_path,
+                                     const char * expected_sha256_hex) {
+    if (!file_path || !expected_sha256_hex) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "file_path and expected_sha256_hex required");
+    }
+    if (!std::filesystem::is_regular_file(file_path)) {
+        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "File not found");
+    }
+    if (!assistvoxflow::core::verify_file_sha256(file_path, expected_sha256_hex)) {
+        return assistvoxflow::core::fail(AVF_ERR_CHECKSUM, "SHA-256 verification failed");
+    }
+    return AVF_OK;
 }
 
 } // extern "C"

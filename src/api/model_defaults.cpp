@@ -34,6 +34,8 @@ avf_stt_config_t avf_stt_config_default(void) {
     cfg.temperature = 0.0f;
     cfg.whisper = avf_whisper_options_default();
     cfg.balbal = avf_balbal_options_default();
+    cfg.max_vram_mb = 0;
+    cfg.max_threads = 0;
     return cfg;
 }
 
@@ -62,6 +64,7 @@ avf_stt_stream_config_t avf_stt_stream_config_default(void) {
     cfg.timestamp_tail_frames = 20;
     cfg.on_transcript = nullptr;
     cfg.user_data = nullptr;
+    cfg.on_stream_event = nullptr;
     return cfg;
 }
 
@@ -84,6 +87,8 @@ avf_tts_config_t avf_tts_config_default(void) {
     cfg.stream_chunk_tolerance_pct = 30;
     cfg.stream_max_chunk_tokens = 240;
     cfg.stream_adaptive = true;
+    cfg.max_vram_mb = 0;
+    cfg.max_threads = 0;
     return cfg;
 }
 
@@ -136,6 +141,8 @@ avf_balbal_config_t avf_balbal_config_default(void) {
     cfg.blank_bias = 0.0f;
     cfg.itn = true;
     cfg.low_memory_idle = false;
+    cfg.max_vram_mb = 0;
+    cfg.max_threads = 0;
     return cfg;
 }
 

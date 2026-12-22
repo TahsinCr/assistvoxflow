@@ -31,6 +31,7 @@ extern "C" avf_audio_stream_config_t avf_audio_stream_config_default(void) {
     cfg.resample_quality = AVF_RESAMPLE_SINC;
     cfg.on_capture = nullptr;
     cfg.user_data = nullptr;
+    cfg.on_device_event = nullptr;
     return cfg;
 }
 
@@ -174,6 +175,9 @@ struct avf_audio_stream {
 
     avf_audio_capture_callback_t on_capture = nullptr;
     void * user_data = nullptr;
+    avf_device_event_callback_t on_device_event = nullptr;
+    int32_t capture_device_index = -1;
+    int32_t playback_device_index = -1;
 
     std::atomic<bool> running{false};
     std::mutex device_control_mutex;
@@ -713,6 +717,11 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     stream->playback_channels = config->playback_channels;
     stream->on_capture = config->on_capture;
     stream->user_data = config->user_data;
+    if (config->struct_size >= sizeof(avf_audio_stream_config_t)) {
+        stream->on_device_event = config->on_device_event;
+    }
+    stream->capture_device_index = config->capture_device_index;
+    stream->playback_device_index = config->playback_device_index;
 
     if (ma_context_init(nullptr, 0, nullptr, &stream->context) != MA_SUCCESS) {
         return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Failed to initialize miniaudio context");
@@ -737,6 +746,36 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     ma_device_config dev_cfg = ma_device_config_init(dev_type);
     dev_cfg.periodSizeInMilliseconds = static_cast<ma_uint32>(config->period_size_ms);
     dev_cfg.dataCallback = avf_audio_data_callback;
+    dev_cfg.notificationCallback = [](const ma_device_notification * pNotification) {
+        if (!pNotification || !pNotification->pDevice) return;
+        auto * st = static_cast<avf_audio_stream *>(pNotification->pDevice->pUserData);
+        if (!st || !st->on_device_event) return;
+        avf_device_event_t ev{};
+        ev.struct_size = sizeof(ev);
+        ev.timestamp_ms = playback_clock_ns() / 1000000;
+        ev.is_capture = (st->mode != AVF_AUDIO_PLAYBACK);
+        ev.device_index = ev.is_capture ? st->capture_device_index : st->playback_device_index;
+        switch (pNotification->type) {
+            case ma_device_notification_type_started:
+                ev.type = AVF_DEVICE_EVENT_STARTED;
+                break;
+            case ma_device_notification_type_stopped:
+                ev.type = AVF_DEVICE_EVENT_DISCONNECTED;
+                break;
+            case ma_device_notification_type_rerouted:
+                ev.type = AVF_DEVICE_EVENT_REROUTED;
+                break;
+            case ma_device_notification_type_interruption_began:
+                ev.type = AVF_DEVICE_EVENT_INTERRUPTED;
+                break;
+            case ma_device_notification_type_interruption_ended:
+                ev.type = AVF_DEVICE_EVENT_RESUMED;
+                break;
+            default:
+                return;
+        }
+        st->on_device_event(&ev, st->user_data);
+    };
     dev_cfg.pUserData = stream.get();
     dev_cfg.resampling.algorithm = ma_resample_algorithm_linear;
     dev_cfg.resampling.linear.lpfOrder = (config->resample_quality == AVF_RESAMPLE_SINC) ? 8 : 2;

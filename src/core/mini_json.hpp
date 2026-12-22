@@ -83,6 +83,11 @@ public:
         return is_null() ? 0 : 1;
     }
 
+    bool as_bool() const {
+        if (!is_bool()) throw std::runtime_error("JSON value is not a boolean");
+        return std::get<bool>(data_);
+    }
+
     const std::string & as_string() const {
         if (!is_string()) throw std::runtime_error("JSON value is not a string");
         return std::get<std::string>(data_);

@@ -17,6 +17,26 @@ typedef struct avf_resampler avf_resampler_t;
 typedef struct avf_audio_stream avf_audio_stream_t;
 typedef struct avf_audio_proc avf_audio_proc_t;
 typedef struct avf_session avf_session_t;
+typedef struct avf_cancel_token avf_cancel_token_t;
+
+/* Return 0 to continue downloading, non-zero to cancel. */
+typedef int (*avf_download_progress_cb_t)(uint64_t downloaded_bytes,
+                                          uint64_t total_bytes,
+                                          void * user_data);
+
+typedef void (*avf_stt_stream_event_callback_t)(const avf_stt_stream_event_t * event,
+                                                  void * user_data);
+
+typedef void (*avf_device_event_callback_t)(const avf_device_event_t * event,
+                                              void * user_data);
+
+typedef void (*avf_session_processed_pcm_callback_t)(const float * pcm_16k,
+                                                       size_t n_samples,
+                                                       int64_t timestamp_ms,
+                                                       void * user_data);
+
+typedef void (*avf_session_vad_event_callback_t)(const avf_vad_event_t * event,
+                                                   void * user_data);
 
 typedef enum avf_barge_in_strategy_t {
     AVF_BARGE_IN_IMMEDIATE      = 0, /* Interrupt on first 32 ms speech frame (default) */
@@ -80,6 +100,9 @@ typedef struct avf_stt_config_t {
     float temperature;           /* <=0.0f => engine default (Whisper 0.0 / Balbal 1.0) */
     avf_whisper_options_t whisper;
     avf_balbal_options_t balbal;
+    /* Added in ABI 1.5.0 (guarded by struct_size) */
+    uint32_t max_vram_mb;        /* 0 => auto; advisory VRAM budget */
+    uint32_t max_threads;        /* 0 => auto; upper bound on CPU threads */
 } avf_stt_config_t;
 
 AVF_API avf_whisper_options_t avf_whisper_options_default(void);
@@ -139,6 +162,8 @@ typedef struct avf_stt_stream_config_t {
     bool adaptive_final_refinement;  /* Balbal only. Opt in to skip the last pass on stable, high-margin text. */
     avf_stt_stream_callback_t on_transcript;
     void * user_data;
+    /* Added in ABI 1.5.0 (guarded by struct_size; on_transcript preserved) */
+    avf_stt_stream_event_callback_t on_stream_event;
 } avf_stt_stream_config_t;
 
 AVF_API avf_stt_stream_config_t avf_stt_stream_config_default(void);
@@ -188,6 +213,9 @@ typedef struct avf_tts_config_t {
     int32_t stream_chunk_tolerance_pct; /* default 30 boundary-snap window (%) */
     int32_t stream_max_chunk_tokens;    /* Unicode code-point limit when chunking is enabled; 0 => 240 */
     bool stream_adaptive;               /* default true; scale chunk size dynamically by hardware RTF EMA */
+    /* Added in ABI 1.5.0 (guarded by struct_size) */
+    uint32_t max_vram_mb;               /* 0 => auto; advisory VRAM budget */
+    uint32_t max_threads;               /* 0 => auto; upper bound on CPU threads */
 } avf_tts_config_t;
 
 AVF_API avf_tts_config_t avf_tts_config_default(void);
@@ -380,6 +408,8 @@ typedef struct avf_audio_stream_config_t {
     avf_resample_quality_t resample_quality;
     avf_audio_capture_callback_t on_capture; /* optional RT callback; NULL => ring buffer */
     void * user_data;
+    /* Added in ABI 1.5.0 (guarded by struct_size) */
+    avf_device_event_callback_t on_device_event;
 } avf_audio_stream_config_t;
 
 AVF_API avf_audio_stream_config_t avf_audio_stream_config_default(void);
@@ -527,6 +557,11 @@ typedef struct avf_session_config_t {
     int32_t barge_in_min_speech_ms;
     float barge_in_vad_threshold;
     avf_session_vad_callback_t on_vad_prob;
+    /* Added in ABI 1.5.0 (guarded by struct_size): standalone PCM, rich VAD, device events, timestamps */
+    avf_session_processed_pcm_callback_t on_processed_pcm;
+    avf_session_vad_event_callback_t on_vad_event;
+    avf_device_event_callback_t on_device_event;
+    avf_stt_stream_event_callback_t on_stream_event;
 } avf_session_config_t;
 
 AVF_API avf_session_config_t avf_session_config_default(void);
@@ -576,6 +611,9 @@ typedef struct avf_balbal_config_t {
     bool itn;                    /* default true */
     bool low_memory_idle;        /* default false */
     bool turkish_prefix_search;  /* default false */
+    /* Added in ABI 1.5.0 (guarded by struct_size) */
+    uint32_t max_vram_mb;        /* 0 => auto; advisory VRAM budget */
+    uint32_t max_threads;        /* 0 => auto; upper bound on CPU threads */
 } avf_balbal_config_t;
 
 AVF_API avf_balbal_config_t avf_balbal_config_default(void);
@@ -586,6 +624,52 @@ AVF_API avf_status_t avf_balbal_transcribe(avf_balbal_t * balbal,
                                            const float * samples_16k_f32,
                                            size_t n_samples,
                                            avf_stt_result_t * out_result);
+
+/* -------------------------------------------------------------------------- */
+/* ABI 1.5.0: Session Flush/Reset/Telemetry, Resource Usage & Model Manager   */
+/* -------------------------------------------------------------------------- */
+
+AVF_API avf_status_t avf_session_flush(avf_session_t * session);
+AVF_API avf_status_t avf_session_reset(avf_session_t * session);
+AVF_API bool avf_session_get_telemetry(const avf_session_t * session,
+                                       avf_session_telemetry_t * out_telemetry);
+
+AVF_API avf_status_t avf_get_resource_usage(avf_resource_usage_t * out_usage);
+AVF_API avf_status_t avf_estimate_model_memory(avf_model_kind_t kind,
+                                               const char * name,
+                                               const char * quant,
+                                               uint32_t * out_vram_mb,
+                                               uint32_t * out_ram_mb);
+
+AVF_API avf_cancel_token_t * avf_cancel_token_create(void);
+AVF_API void avf_cancel_token_cancel(avf_cancel_token_t * token);
+AVF_API int avf_cancel_token_is_cancelled(const avf_cancel_token_t * token);
+AVF_API void avf_cancel_token_free(avf_cancel_token_t * token);
+
+AVF_API avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len);
+AVF_API void avf_string_free(char * ptr);
+AVF_API avf_status_t avf_model_default_cache_dir(char * out_buf, size_t out_cap);
+AVF_API avf_status_t avf_model_resolve_cached(const char * kind,
+                                              const char * name,
+                                              const char * quant,
+                                              const char * cache_dir, /* NULL => default */
+                                              char * out_path,
+                                              size_t out_cap);
+AVF_API avf_status_t avf_model_download(const char * kind,
+                                        const char * name,
+                                        const char * quant,
+                                        const char * cache_dir, /* NULL => default */
+                                        avf_cancel_token_t * cancel_token,
+                                        avf_download_progress_cb_t on_progress,
+                                        void * user_data,
+                                        char * out_path,
+                                        size_t out_cap);
+AVF_API avf_status_t avf_model_delete(const char * kind,
+                                      const char * name,
+                                      const char * quant,
+                                      const char * cache_dir /* NULL => default */);
+AVF_API avf_status_t avf_model_verify_sha256(const char * file_path,
+                                             const char * expected_sha256_hex);
 
 #ifdef __cplusplus
 }

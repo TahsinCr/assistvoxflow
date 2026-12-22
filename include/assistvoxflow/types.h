@@ -23,10 +23,10 @@ extern "C" {
 #  define AVF_API
 #endif
 
-#define AVF_VERSION_STRING "1.4.0"
+#define AVF_VERSION_STRING "1.5.0"
 
 #define AVF_ABI_VERSION_MAJOR 1
-#define AVF_ABI_VERSION_MINOR 4
+#define AVF_ABI_VERSION_MINOR 5
 #define AVF_ABI_VERSION_PATCH 0
 #define AVF_ABI_VERSION \
     (((uint32_t)AVF_ABI_VERSION_MAJOR << 16) | \
@@ -42,7 +42,12 @@ typedef enum avf_status_t {
     AVF_ERR_NO_GPU = 5,
     AVF_ERR_RUNTIME = 6,
     AVF_ERR_CANCELLED = 7,
-    AVF_ERR_DISABLED_FEATURE = 8
+    AVF_ERR_DISABLED_FEATURE = 8,
+    /* Added in ABI 1.5.0 (numeric values 0..8 preserved) */
+    AVF_ERR_OOM = 9,
+    AVF_ERR_NETWORK = 10,
+    AVF_ERR_CHECKSUM = 11,
+    AVF_ERR_DEVICE_DISCONNECTED = 12
 } avf_status_t;
 
 typedef enum avf_backend_mode_t {
@@ -168,6 +173,74 @@ typedef enum avf_denoise_mode_t {
     AVF_DENOISE_STT_ONLY = 2, /* GTCRN feeds Whisper only; VAD gets AEC/AGC PCM */
     AVF_DENOISE_FULL     = 3  /* GTCRN feeds both VAD and Whisper */
 } avf_denoise_mode_t;
+
+/* Added in ABI 1.5.0: enriched VAD, device disconnect, stream timestamps, and telemetry */
+typedef enum avf_vad_event_type_t {
+    AVF_VAD_EVENT_FRAME        = 0,
+    AVF_VAD_EVENT_SPEECH_START = 1,
+    AVF_VAD_EVENT_SPEECH_END   = 2
+} avf_vad_event_type_t;
+
+typedef struct avf_vad_event_t {
+    uint32_t struct_size;
+    avf_vad_event_type_t type;
+    float speech_prob;
+    bool is_speaking;
+    int32_t silence_duration_ms;
+    int32_t speech_duration_ms;
+    int64_t timestamp_ms;
+} avf_vad_event_t;
+
+typedef enum avf_device_event_type_t {
+    AVF_DEVICE_EVENT_STARTED      = 0,
+    AVF_DEVICE_EVENT_STOPPED      = 1,
+    AVF_DEVICE_EVENT_REROUTED     = 2,
+    AVF_DEVICE_EVENT_DISCONNECTED = 3,
+    AVF_DEVICE_EVENT_INTERRUPTED  = 4,
+    AVF_DEVICE_EVENT_RESUMED      = 5
+} avf_device_event_type_t;
+
+typedef struct avf_device_event_t {
+    uint32_t struct_size;
+    avf_device_event_type_t type;
+    bool is_capture;
+    int32_t device_index;
+    int64_t timestamp_ms;
+} avf_device_event_t;
+
+typedef struct avf_stt_stream_event_t {
+    uint32_t struct_size;
+    const char * confirmed_text;
+    const char * partial_text;
+    bool is_final;
+    int64_t t0_ms;
+    int64_t t1_ms;
+    double inference_ms;
+    const avf_stt_segment_t * segments;
+    size_t n_segments;
+} avf_stt_stream_event_t;
+
+typedef struct avf_resource_usage_t {
+    uint32_t struct_size;
+    uint32_t rss_mb;
+    uint32_t estimated_vram_mb;
+    uint32_t vram_budget_mb;
+    uint32_t active_threads;
+    bool vram_budget_is_advisory; /* always true */
+} avf_resource_usage_t;
+
+typedef struct avf_session_telemetry_t {
+    uint32_t struct_size;
+    uint64_t capture_input_frames_dropped;
+    uint64_t capture_ring_frames_dropped;
+    uint64_t playback_underrun_frames;
+    uint64_t processed_pcm_samples;
+    uint64_t utterances_completed;
+    double last_vad_ms;
+    double last_denoise_ms;
+    double last_stt_ms;
+    double last_end_to_end_ms;
+} avf_session_telemetry_t;
 
 #ifdef __cplusplus
 }

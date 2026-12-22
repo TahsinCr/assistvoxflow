@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(assistvoxflow VERSION 1.4.0 LANGUAGES C CXX)
+project(assistvoxflow VERSION 1.5.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(FetchContent)
@@ -31,6 +31,7 @@ option(AVF_ENABLE_CUDA     "Enable CUDA GPU backend in QVAC GGML"               
 option(AVF_BACKEND_DL      "Build QVAC GGML backends as dynamically loaded plugins" OFF)
 option(AVF_BUILD_SHARED    "Build assistvoxflow as a shared library"            OFF)
 option(AVF_ENABLE_CLI      "Build assistvoxflow native CLI binary"              ON)
+option(AVF_ENABLE_MODEL_DOWNLOAD "Enable platform-native HTTPS model downloads in C++ model_manager" ON)
 option(AVF_ENABLE_NODE_BINDING "Build Node.js N-API native addon"              OFF)
 option(AVF_NATIVE_CPU "Tune CPU code for the build machine"                    ON)
 option(AVF_ENABLE_TESTS    "Build AssistVoxFlow tests"                          ON)
@@ -122,8 +123,25 @@ endif()
 # ----------------------------------------------------------------------------
 # 3. AssistVoxFlow Unified Target (C99 ABI + Modular Engines)
 # ----------------------------------------------------------------------------
+set(_AVF_CATALOG_JSON "${CMAKE_CURRENT_SOURCE_DIR}/manifests/models.catalog.json")
+set(_AVF_CATALOG_HDR "${CMAKE_CURRENT_BINARY_DIR}/generated/avf_catalog_embed.hpp")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_AVF_CATALOG_JSON}")
+file(READ "${_AVF_CATALOG_JSON}" _AVF_CATALOG_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _AVF_CATALOG_BYTES "${_AVF_CATALOG_HEX}")
+string(LENGTH "${_AVF_CATALOG_HEX}" _AVF_CATALOG_HEX_LEN)
+math(EXPR _AVF_CATALOG_LEN "${_AVF_CATALOG_HEX_LEN} / 2")
+file(WRITE "${_AVF_CATALOG_HDR}"
+    "#pragma once\n"
+    "#include <cstddef>\n"
+    "static constexpr unsigned char kEmbeddedModelsCatalogBytes[] = {\n${_AVF_CATALOG_BYTES}\n};\n"
+    "static inline const char * kEmbeddedModelsCatalogJson = reinterpret_cast<const char *>(kEmbeddedModelsCatalogBytes);\n"
+    "static constexpr std::size_t kEmbeddedModelsCatalogJsonSize = ${_AVF_CATALOG_LEN}u;\n"
+)
+
 set(AVF_CORE_SOURCES
     src/core/error.cpp
+    src/core/model_manager.cpp
     src/backend/device_policy.cpp
     src/api/c_api.cpp
     src/api/model_defaults.cpp
@@ -192,8 +210,19 @@ target_include_directories(assistvoxflow
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 target_link_libraries(assistvoxflow PRIVATE ggml)
+target_compile_definitions(assistvoxflow PRIVATE
+    "AVF_CATALOG_EMBED_HEADER=\"${_AVF_CATALOG_HDR}\""
+)
+if(AVF_ENABLE_MODEL_DOWNLOAD)
+    target_compile_definitions(assistvoxflow PRIVATE AVF_ENABLE_MODEL_DOWNLOAD)
+endif()
 if(WIN32)
     target_compile_definitions(assistvoxflow PRIVATE NOMINMAX _USE_MATH_DEFINES)
+    if(AVF_ENABLE_MODEL_DOWNLOAD)
+        target_link_libraries(assistvoxflow PRIVATE winhttp)
+    endif()
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(assistvoxflow PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if (AVF_ENABLE_STT OR AVF_ENABLE_VAD)
     target_link_libraries(assistvoxflow PRIVATE whisper)
@@ -308,6 +337,16 @@ if (AVF_ENABLE_TESTS)
     add_executable(avf_mini_json_test tests/mini_json_test.cpp)
     target_include_directories(avf_mini_json_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME avf_mini_json_test COMMAND avf_mini_json_test)
+
+    add_executable(avf_abi_1_5_test tests/abi_1_5_test.cpp)
+    target_include_directories(avf_abi_1_5_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(avf_abi_1_5_test PRIVATE assistvoxflow)
+    if (AVF_ENABLE_VAD)
+        target_compile_definitions(avf_abi_1_5_test PRIVATE
+            AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"
+        )
+    endif()
+    add_test(NAME avf_abi_1_5_test COMMAND avf_abi_1_5_test)
 
     if (AVF_ENABLE_STT)
         add_executable(avf_balbal_mel_test tests/balbal_mel_test.cpp src/models/balbal/balbal_mel.cpp)

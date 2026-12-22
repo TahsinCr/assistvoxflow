@@ -132,7 +132,10 @@ struct avf_stt_stream {
     int32_t timestamp_tail_frames = 20; // 200 ms
     avf_stt_stream_callback_t on_transcript = nullptr;
     void * user_data = nullptr;
+    avf_stt_stream_event_callback_t on_stream_event = nullptr;
     bool notifying = false;
+    int64_t total_pushed_samples = 0;
+    double last_infer_ms = 0.0;
 
     std::vector<float> audio_window;
     assistvoxflow::balbal::MelStreamCache balbal_mel_cache;
@@ -150,13 +153,31 @@ struct avf_stt_stream {
     }
 
     void notify_transcript(const char * partial, bool final) {
-        if (!on_transcript) return;
+        if (!on_transcript && !on_stream_event) return;
         struct CallbackScope {
             bool & active;
             ~CallbackScope() { active = false; }
         } scope{notifying};
         notifying = true;
-        on_transcript(confirmed_text.c_str(), partial, final, user_data);
+        if (on_transcript) {
+            on_transcript(confirmed_text.c_str(), partial, final, user_data);
+        }
+        if (on_stream_event) {
+            const int64_t window_ms = static_cast<int64_t>((audio_window.size() * 1000u) / 16000u);
+            const int64_t end_ms = (total_pushed_samples * 1000) / 16000;
+            const int64_t start_ms = (end_ms > window_ms) ? (end_ms - window_ms) : 0;
+            avf_stt_stream_event_t ev{};
+            ev.struct_size = sizeof(ev);
+            ev.confirmed_text = confirmed_text.c_str();
+            ev.partial_text = partial ? partial : "";
+            ev.is_final = final;
+            ev.t0_ms = start_ms;
+            ev.t1_ms = end_ms;
+            ev.inference_ms = last_infer_ms;
+            ev.segments = nullptr;
+            ev.n_segments = 0;
+            on_stream_event(&ev, user_data);
+        }
     }
 
     avf_status_t run_step(size_t wsize, bool is_final, bool notify = true) {
@@ -278,6 +299,7 @@ struct avf_stt_stream {
 
         const double infer_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_start).count();
+        last_infer_ms = infer_ms;
         infer_ema_ms = (infer_ema_ms <= 0.0) ? infer_ms : (0.65 * infer_ema_ms + 0.35 * infer_ms);
         if (auto_step && !is_final) {
             step_ms = std::clamp(static_cast<int32_t>(infer_ema_ms * 1.35), min_step_ms, 2000);
@@ -344,6 +366,9 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     s->timestamp_tail_frames = config->timestamp_tail_frames > 0 ? config->timestamp_tail_frames : 20;
     s->on_transcript = config->on_transcript;
     s->user_data = config->user_data;
+    if (config->struct_size >= sizeof(avf_stt_stream_config_t)) {
+        s->on_stream_event = config->on_stream_event;
+    }
 
     if (config->mode == AVF_STT_STREAM_AUTO) {
         s->active_mode = resolve_auto_mode(stt, s->step_ms);
@@ -389,6 +414,8 @@ void avf_stt_stream_reset(avf_stt_stream_t * stream) {
     stream->locked_language.clear();
     stream->result_language.clear();
     stream->infer_ema_ms = 0.0;
+    stream->total_pushed_samples = 0;
+    stream->last_infer_ms = 0.0;
 }
 
 avf_stt_stream_mode_t avf_stt_stream_active_mode(const avf_stt_stream_t * stream) {
@@ -424,6 +451,7 @@ avf_status_t avf_stt_stream_push_pcm(avf_stt_stream_t * stream,
         const size_t take = std::min(n_samples, limit - stream->window_size());
         stream->audio_window.insert(stream->audio_window.end(), samples_16k_f32, samples_16k_f32 + take);
         stream->samples_since_last_step += take;
+        stream->total_pushed_samples += static_cast<int64_t>(take);
         samples_16k_f32 += take;
         n_samples -= take;
     }
