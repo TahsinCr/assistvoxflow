@@ -1,10 +1,12 @@
 [package]
 name = "assistvoxflow"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+version = "1.5.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/TahsinCr/assistvoxflow"
+homepage = "https://github.com/TahsinCr/assistvoxflow"
+documentation = "https://docs.rs/assistvoxflow"
+rust-version = "1.75"
 description = "Idiomatic Rust SDK and raw C99 FFI bindings for AssistVoxFlow (standalone audio pipeline, AEC3/AGC2/GTCRN/VAD, streaming STT, Supertonic 3 TTS, model manager)"
 keywords = ["stt", "tts", "vad", "audio", "local-ai"]
 categories = ["api-bindings", "multimedia::audio"]

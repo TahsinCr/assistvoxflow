@@ -12,6 +12,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added general-purpose idiomatic Rust SDK workspace with root `Cargo.toml` / `Cargo.lock` and single flat crate `bindings/rust/assistvoxflow/` (including `sys.rs` FFI bindings, ABI layout tests, `ModelManager`, standalone `SttEngine`/`SttStream` wrappers, `VoiceSession` with `.language()`, `.tts_language()`, `.voice()`, `on_processed_pcm`, `on_vad_event`, `on_device_event`, `on_stream_event`, `flush`, `reset`, `telemetry`, and optional `async`/`serde` features).
 - Added backward-compatible v2 catalog metadata fields (`estimated_vram_mb`, `estimated_ram_mb`, `languages`, `language_count`, `auto_language_detection`, `capabilities`) to Python `ModelSpec` (`bindings/python/src/models.py`).
 - Added `tests/abi_1_5_test.cpp`, a root-workspace `rust-sdk` CI job, and ignored `target/` and `bindings/rust/target/` in `.gitignore`.
+- Added crates.io publishing preparation matching `webapi-provider`: standalone `Cargo.toml` metadata, `DOCS_RS` + vendored CMake static build fallback in `build.rs`, `tools/package_rust_crates.py`, Rust crate version parity check in `tools/package_release.py`, and disabled `.github/workflows/crates.yml` (`workflow_dispatch` only, `publish.if: false`) ready to enable after the initial manual publish.
 - Added Linux and Windows CUDA 12.6 backend plugin build/packaging CI jobs (`07ca9b2`).
 
 ### Changed

@@ -88,6 +88,7 @@ def version(*, published: bool = False) -> str:
             pep440,
         ),
         "package.json": (pkg_json["version"], release),
+        "Rust crate": (read_match("bindings/rust/assistvoxflow/Cargo.toml", r'^version = "([^"]+)"$'), release),
     }
     for opt_pkg, opt_ver in pkg_json.get("optionalDependencies", {}).items():
         versions[f"npm optDep {opt_pkg}"] = (opt_ver, release)
