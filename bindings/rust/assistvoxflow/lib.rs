@@ -3,6 +3,7 @@ pub mod error;
 pub mod hardware;
 pub mod models;
 pub mod session;
+pub mod stt;
 pub mod sys;
 
 pub use cancel::CancelToken;
@@ -19,6 +20,7 @@ pub use session::{
     DeviceEvent, DeviceEventType, SessionTelemetry, SttStreamEvent, VadEvent, VadEventType,
     VoiceSession, VoiceSessionConfig,
 };
+pub use stt::{SttConfig, SttEngine, SttResult, SttSegment, SttStream, SttStreamConfig, SttStreamMode};
 
 #[cfg(test)]
 mod tests {
@@ -63,5 +65,24 @@ mod tests {
         let tel = session.telemetry().expect("telemetry");
         assert!(tel.processed_pcm_samples >= pcm.len() as u64);
         session.stop().expect("stop");
+    }
+
+    #[test]
+    fn stt_engine_and_session_language_builders() {
+        let cfg = VoiceSessionConfig::standalone_audio()
+            .language("tr")
+            .tts_language("en")
+            .voice("F1");
+        assert_eq!(cfg.stt_language.as_deref(), Some("tr"));
+        assert_eq!(cfg.tts_language.as_deref(), Some("en"));
+        assert_eq!(cfg.voice.as_deref(), Some("F1"));
+
+        let stt_cfg = SttConfig::new("/nonexistent/model.gguf")
+            .language("tr")
+            .backend(BackendMode::Cpu)
+            .max_threads(2)
+            .max_vram_mb(512);
+        let res = SttEngine::new(stt_cfg);
+        assert!(matches!(res, Err(Error::NotFound(_))), "expected NotFound, got err");
     }
 }

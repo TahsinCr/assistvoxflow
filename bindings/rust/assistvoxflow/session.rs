@@ -79,6 +79,9 @@ pub struct VoiceSessionConfig {
     pub tts_model: Option<PathBuf>,
     pub vad_model: Option<PathBuf>,
     pub denoiser_model: Option<PathBuf>,
+    pub stt_language: Option<String>,
+    pub tts_language: Option<String>,
+    pub voice: Option<String>,
     pub enable_stt: bool,
     pub enable_tts: bool,
     pub enable_vad: bool,
@@ -128,6 +131,21 @@ impl VoiceSessionConfig {
     pub fn stt_model(mut self, path: impl Into<PathBuf>) -> Self {
         self.stt_model = Some(path.into());
         self.enable_stt = true;
+        self
+    }
+
+    pub fn language(mut self, lang: impl Into<String>) -> Self {
+        self.stt_language = Some(lang.into());
+        self
+    }
+
+    pub fn tts_language(mut self, lang: impl Into<String>) -> Self {
+        self.tts_language = Some(lang.into());
+        self
+    }
+
+    pub fn voice(mut self, voice: impl Into<String>) -> Self {
+        self.voice = Some(voice.into());
         self
     }
 
@@ -270,19 +288,40 @@ impl VoiceSession {
                 None => Ok(None),
             }
         };
+        let to_c_str = |s: &Option<String>| -> Result<Option<CString>> {
+            match s {
+                Some(v) => Ok(Some(
+                    CString::new(v.as_str())
+                        .map_err(|_| Error::InvalidArg("NUL in string option".into()))?,
+                )),
+                None => Ok(None),
+            }
+        };
         let c_stt = to_c(&config.stt_model)?;
         let c_tts = to_c(&config.tts_model)?;
         let c_vad = to_c(&config.vad_model)?;
         let c_dn = to_c(&config.denoiser_model)?;
+        let c_stt_lang = to_c_str(&config.stt_language)?;
+        let c_tts_lang = to_c_str(&config.tts_language)?;
+        let c_voice = to_c_str(&config.voice)?;
         let mut cbs = Box::new(config.callbacks);
 
         let mut raw = unsafe { sys::avf_session_config_default() };
         raw.stt.model_path = c_stt.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        if let Some(lang) = c_stt_lang.as_ref() {
+            raw.stt.language = lang.as_ptr();
+        }
         raw.stt.backend = config.backend.to_raw();
         raw.stt.device_index = config.device_index;
         raw.stt.max_vram_mb = config.max_vram_mb;
         raw.stt.max_threads = config.max_threads;
         raw.tts.model_path = c_tts.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        if let Some(lang) = c_tts_lang.as_ref() {
+            raw.tts.language = lang.as_ptr();
+        }
+        if let Some(voice) = c_voice.as_ref() {
+            raw.tts.voice = voice.as_ptr();
+        }
         raw.tts.backend = config.backend.to_raw();
         raw.tts.device_index = config.device_index;
         raw.tts.max_vram_mb = config.max_vram_mb;
