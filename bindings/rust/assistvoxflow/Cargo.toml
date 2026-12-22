@@ -1,0 +1,30 @@
+[package]
+name = "assistvoxflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Idiomatic Rust SDK and raw C99 FFI bindings for AssistVoxFlow (standalone audio pipeline, AEC3/AGC2/GTCRN/VAD, streaming STT, Supertonic 3 TTS, model manager)"
+keywords = ["stt", "tts", "vad", "audio", "local-ai"]
+categories = ["api-bindings", "multimedia::audio"]
+links = "assistvoxflow"
+build = "build.rs"
+
+[lib]
+name = "assistvoxflow"
+path = "lib.rs"
+
+[features]
+default = []
+serde = ["dep:serde", "dep:serde_json"]
+async = ["dep:tokio"]
+
+[dependencies]
+thiserror = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt", "sync", "macros"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

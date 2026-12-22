@@ -1,0 +1,67 @@
+pub mod cancel;
+pub mod error;
+pub mod hardware;
+pub mod models;
+pub mod session;
+pub mod sys;
+
+pub use cancel::CancelToken;
+pub use error::{Error, Result};
+pub use hardware::{
+    abi_version, capabilities, hardware_profile, list_audio_devices, resource_usage, version,
+    AudioDeviceInfo, BackendMode, Capabilities, DeviceType, HardwareProfile, ModelKind,
+    ResourceUsage,
+};
+pub use models::{catalog_json, default_cache_dir, estimate_model_memory, verify_sha256, ModelManager, ModelSpec};
+#[cfg(feature = "serde")]
+pub use models::parse_catalog;
+pub use session::{
+    DeviceEvent, DeviceEventType, SessionTelemetry, SttStreamEvent, VadEvent, VadEventType,
+    VoiceSession, VoiceSessionConfig,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn runtime_version_caps_catalog_and_memory() {
+        assert_eq!(version(), "1.5.0");
+        let caps = capabilities().expect("capabilities");
+        assert_eq!(caps.abi_version, sys::AVF_ABI_VERSION);
+        let hw = hardware_profile().expect("hardware_profile");
+        assert!(hw.cpu_cores >= 1);
+        let usage = resource_usage().expect("resource_usage");
+        assert!(usage.vram_budget_is_advisory);
+        let (vram, ram) = estimate_model_memory(ModelKind::Stt, "small", "q5_1").expect("estimate");
+        assert!(vram > 0 && ram > 0);
+        let raw = catalog_json().expect("catalog_json");
+        assert!(raw.contains("\"schema_version\": 2"));
+        #[cfg(feature = "serde")]
+        {
+            let specs = parse_catalog().expect("parse_catalog");
+            assert!(specs.len() >= 40);
+            let s3 = specs.iter().find(|s| s.name == "supertonic-3").expect("supertonic-3");
+            assert_eq!(s3.language_count, 31);
+        }
+    }
+
+    #[test]
+    fn standalone_audio_pipeline_emits_processed_pcm() {
+        let count = Arc::new(Mutex::new(0usize));
+        let count_cb = Arc::clone(&count);
+        let cfg = VoiceSessionConfig::standalone_audio().on_processed_pcm(move |pcm, _ts| {
+            *count_cb.lock().unwrap() += pcm.len();
+        });
+        let session = VoiceSession::new(cfg).expect("session");
+        session.start().expect("start");
+        let pcm: Vec<f32> = (0..1600).map(|i| 0.05 * ((i as f32) * 0.1).sin()).collect();
+        session.push_capture_pcm(&pcm).expect("push");
+        session.flush().expect("flush");
+        assert!(*count.lock().unwrap() >= pcm.len());
+        let tel = session.telemetry().expect("telemetry");
+        assert!(tel.processed_pcm_samples >= pcm.len() as u64);
+        session.stop().expect("stop");
+    }
+}
