@@ -49,8 +49,8 @@ int main() {
             check(m.at("language_count").as_u64() == 31, "supertonic-3 should have 31 langs");
             saw_supertonic = true;
         } else if (name == "balbal-v2") {
-            check(m.at("language_count").as_u64() == 1, "balbal-v2 should have 1 lang");
-            check(m.at("auto_language_detection").as_bool() == false, "balbal auto_lang should be false");
+            check(m.at("language_count").as_u64() == 2, "balbal-v2 should have 2 langs (tr, en)");
+            check(m.at("auto_language_detection").as_bool() == true, "balbal auto_lang should be true");
             saw_balbal = true;
         } else if (name == "large-v3-turbo") {
             check(m.at("language_count").as_u64() == 100, "large-v3-turbo should have 100 langs");

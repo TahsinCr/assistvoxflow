@@ -2439,10 +2439,11 @@
       "estimated_vram_mb": 512,
       "estimated_ram_mb": 768,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
@@ -2465,10 +2466,11 @@
       "estimated_vram_mb": 768,
       "estimated_ram_mb": 1024,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
@@ -2491,10 +2493,11 @@
       "estimated_vram_mb": 1536,
       "estimated_ram_mb": 2048,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
@@ -2517,10 +2520,11 @@
       "estimated_vram_mb": 128,
       "estimated_ram_mb": 256,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
@@ -2543,10 +2547,11 @@
       "estimated_vram_mb": 128,
       "estimated_ram_mb": 256,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
@@ -2569,10 +2574,11 @@
       "estimated_vram_mb": 256,
       "estimated_ram_mb": 512,
       "languages": [
-        "tr"
+        "tr",
+        "en"
       ],
-      "language_count": 1,
-      "auto_language_detection": false,
+      "language_count": 2,
+      "auto_language_detection": true,
       "capabilities": {
         "streaming": true,
         "file": true,
