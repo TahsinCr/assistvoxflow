@@ -24,6 +24,12 @@ class ModelSpec:
     min_ram_mb: int = 512
     sha256: str | None = None
     download_size_mb: float | None = None
+    estimated_vram_mb: int = 0
+    estimated_ram_mb: int = 512
+    languages: tuple[str, ...] = ()
+    language_count: int = 0
+    auto_language_detection: bool = False
+    capabilities: dict[str, object] | None = None
 
 
 def _load_default_catalog() -> tuple[ModelSpec, ...]:
@@ -53,6 +59,12 @@ def _load_default_catalog() -> tuple[ModelSpec, ...]:
             min_ram_mb=int(item.get("min_ram_mb", 512)),
             sha256=item.get("sha256"),
             download_size_mb=item.get("download_size_mb"),
+            estimated_vram_mb=int(item.get("estimated_vram_mb", item.get("min_vram_mb", 0))),
+            estimated_ram_mb=int(item.get("estimated_ram_mb", item.get("min_ram_mb", 512))),
+            languages=tuple(str(lang) for lang in (item.get("languages") or ())),
+            language_count=int(item.get("language_count", len(item.get("languages") or ()))),
+            auto_language_detection=bool(item.get("auto_language_detection", False)),
+            capabilities=dict(item["capabilities"]) if isinstance(item.get("capabilities"), dict) else None,
         )
         for item in payload["models"]
     )
