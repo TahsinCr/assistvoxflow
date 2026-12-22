@@ -299,3 +299,24 @@ jobs:
       - run: pyright --pythonversion 3.10 bindings/python/tests/typecheck_api.py
       - run: pyright --verifytypes assistvoxflow --ignoreexternal
       - run: npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2022 --lib ES2022,esnext.disposable bindings/node/tests/types.mts
+
+  rust-sdk:
+    runs-on: ubuntu-24.04
+    needs: [native]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-linux-vulkan
+          path: native-dist
+      - name: Test and lint Rust SDK
+        env:
+          ASSISTVOXFLOW_LIB_DIR: ${{ github.workspace }}/native-dist/lib
+          LD_LIBRARY_PATH: ${{ github.workspace }}/native-dist/lib
+        run: |
+          cargo test --workspace --all-features
+          cargo test --workspace --no-default-features
+          cargo clippy --workspace --all-targets --all-features -- -D warnings

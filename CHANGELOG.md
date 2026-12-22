@@ -4,6 +4,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- Upgraded `manifests/models.catalog.json` to `schema_version: 2` with official `languages` (Whisper 99/100 exact `whisper.cpp` codes, Supertonic 3 31 codes, Balbal `["tr"]`), `language_count`, `auto_language_detection`, `estimated_vram_mb`, `estimated_ram_mb`, and `capabilities` (`streaming`, `file`, `pcm`, `timestamps`, `voices`, `itn`, `translate`) while preserving all v1 fields.
+- Added standalone C++ `model_manager` (`src/core/model_manager.hpp`, `src/core/model_manager.cpp`) reusing `mini_json.hpp` (with added `as_bool()` accessor), embedded catalog byte array, OS-standard shared cache dir (`ASSISTVOXFLOW_CACHE_DIR` / legacy `ASSISTVOXFLOW_CACHE`), FIPS 180-4 SHA-256 verification, atomic `.part` downloads with `Range` resume and file locking, platform-native HTTPS (`WinHTTP` / dynamic `libcurl`), cancel tokens, and progress callbacks (`AVF_ENABLE_MODEL_DOWNLOAD`).
+- Extended C99 ABI to `1.5.0` (`ABI 1.5.0`) compatibly via `struct_size`: added `AVF_ERR_OOM`, `AVF_ERR_NETWORK`, `AVF_ERR_CHECKSUM`, `AVF_ERR_DEVICE_DISCONNECTED`; `max_vram_mb`/`max_threads` advisory budget fields on `avf_stt_config_t`, `avf_tts_config_t`, and `avf_balbal_config_t`; standalone `on_processed_pcm` callback (works with `enable_stt = false`), enriched `on_vad_event` (`FRAME`, `SPEECH_START`, `SPEECH_END`, silence/speech durations), `on_device_event` (Miniaudio `notificationCallback` disconnect/reroute/interruption events), timestamped `on_stream_event`, `avf_session_flush`, `avf_session_reset`, `avf_session_get_telemetry`, `avf_get_resource_usage`, `avf_estimate_model_memory`, and `avf_model_*` / `avf_cancel_token_*` APIs.
+- Added general-purpose idiomatic Rust SDK workspace with root `Cargo.toml` / `Cargo.lock` and single flat crate `bindings/rust/assistvoxflow/` (including `sys.rs` FFI bindings, ABI layout tests, `ModelManager`, standalone `VoiceSession` with `on_processed_pcm`, `on_vad_event`, `on_device_event`, `on_stream_event`, `flush`, `reset`, `telemetry`, and optional `async`/`serde` features).
+- Added backward-compatible v2 catalog metadata fields (`estimated_vram_mb`, `estimated_ram_mb`, `languages`, `language_count`, `auto_language_detection`, `capabilities`) to Python `ModelSpec` (`bindings/python/src/models.py`).
+- Added `tests/abi_1_5_test.cpp`, a root-workspace `rust-sdk` CI job, and ignored `target/` and `bindings/rust/target/` in `.gitignore`.
+- Added Linux and Windows CUDA 12.6 backend plugin build/packaging CI jobs (`07ca9b2`).
+
+### Changed
+
+- Configured Windows CUDA builds to use `Ninja` + MSVC (`c99f328`), scoped `/utf-8` to `C`/`CXX` compile languages for `nvcc` compatibility, and targeted `75-virtual;86-real` CUDA architectures (`f3eb262`).
+- Bumped CMake project version to `1.5.0`.
+
+### Fixed
+
+- Fixed Windows CUDA 12.6 toolkit setup and missing Linux `cuda-nvml-dev-12-6` header (`fe3c8b8`).
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
