@@ -14,8 +14,10 @@
 #endif
 #include <memory>
 #include <atomic>
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <thread>
 
 struct avf_tts {
     std::atomic_flag busy = ATOMIC_FLAG_INIT;
@@ -60,12 +62,23 @@ avf_status_t avf_tts_create(const avf_tts_config_t * config, avf_tts_t ** out_tt
     }
 
     assistvoxflow::backend::ResolvedDevice dev;
-    const avf_status_t st = assistvoxflow::backend::resolve_device(
+    avf_status_t st = assistvoxflow::backend::resolve_device(
         config->backend, config->device_index, dev);
     if (st != AVF_OK) return st;
+    st = assistvoxflow::backend::enforce_vram_budget(
+        config->backend, config->device_index, config->model_path, config->max_vram_mb, dev);
+    if (st != AVF_OK) return st;
+
+    avf_tts_config_t eff_cfg = *config;
+    if (config->max_threads > 0) {
+        const unsigned hc = std::thread::hardware_concurrency();
+        const int32_t default_threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
+        eff_cfg.threads = assistvoxflow::backend::clamp_threads(
+            config->threads, config->max_threads, default_threads);
+    }
 
     try {
-        auto eng = assistvoxflow::tts::create_supertonic_engine(*config, dev);
+        auto eng = assistvoxflow::tts::create_supertonic_engine(eff_cfg, dev);
 
         auto handle = std::make_unique<avf_tts>();
         handle->active_backend = eng->backend_name();

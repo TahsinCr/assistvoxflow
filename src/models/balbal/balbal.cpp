@@ -104,7 +104,10 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         }
 
         assistvoxflow::backend::ResolvedDevice dev;
-        const avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev, /*cpu_or_vulkan_only=*/true);
+        avf_status_t st = assistvoxflow::backend::resolve_device(config->backend, config->device_index, dev, /*cpu_or_vulkan_only=*/true);
+        if (st != AVF_OK) return st;
+        st = assistvoxflow::backend::enforce_vram_budget(
+            config->backend, config->device_index, config->model_path, config->max_vram_mb, dev, /*cpu_or_vulkan_only=*/true);
         if (st != AVF_OK) return st;
         const bool explicit_device = config->backend != AVF_BACKEND_AUTO || config->device_index >= 0;
 
@@ -115,7 +118,8 @@ avf_status_t avf_balbal_create(const avf_balbal_config_t * config, avf_balbal_t 
         handle->low_memory_idle = config->low_memory_idle;
         handle->turkish_prefix_search = config->turkish_prefix_search;
         const int32_t hw = static_cast<int32_t>(std::thread::hardware_concurrency());
-        handle->threads = config->threads > 0 ? config->threads : std::min(8, std::max(1, hw));
+        handle->threads = assistvoxflow::backend::clamp_threads(
+            config->threads, config->max_threads, std::min(8, std::max(1, hw)));
 
         const auto load_mode = explicit_device && dev.use_gpu ? AVF_BACKEND_GPU : config->backend;
         if (!load_balbal_gguf(*handle, config->model_path, dev, load_mode)) {

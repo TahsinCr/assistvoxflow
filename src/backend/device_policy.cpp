@@ -4,6 +4,7 @@
 #include <ggml-backend.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -174,6 +175,45 @@ std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
         out.push_back(info);
     }
     return out;
+}
+
+int32_t clamp_threads(int32_t requested, uint32_t max_threads, int32_t fallback_threads) {
+    int32_t effective = requested > 0 ? requested : fallback_threads;
+    if (effective < 1) {
+        effective = 1;
+    }
+    if (max_threads > 0 && static_cast<uint32_t>(effective) > max_threads) {
+        effective = static_cast<int32_t>(std::min<uint32_t>(max_threads, 1024u));
+    }
+    return effective;
+}
+
+avf_status_t enforce_vram_budget(avf_backend_mode_t requested_mode,
+                                 int32_t requested_device_index,
+                                 const char * model_path,
+                                 uint32_t max_vram_mb,
+                                 ResolvedDevice & dev,
+                                 bool cpu_or_vulkan_only) {
+    if (max_vram_mb == 0 || !dev.use_gpu || !model_path || !model_path[0]) {
+        return AVF_OK;
+    }
+    std::error_code ec;
+    const auto size_bytes = std::filesystem::file_size(model_path, ec);
+    if (ec || size_bytes == 0) {
+        return AVF_OK;
+    }
+    const double est_mb_d = std::ceil((static_cast<double>(size_bytes) * 1.15) / (1024.0 * 1024.0));
+    const uint64_t est_mb = static_cast<uint64_t>(std::max(1.0, est_mb_d));
+    if (est_mb <= static_cast<uint64_t>(max_vram_mb)) {
+        return AVF_OK;
+    }
+    if (requested_mode == AVF_BACKEND_AUTO && requested_device_index < 0) {
+        return resolve_device(AVF_BACKEND_CPU, -1, dev, cpu_or_vulkan_only);
+    }
+    return core::fail(
+        AVF_ERR_OOM,
+        "Model estimated VRAM (" + std::to_string(est_mb) +
+            " MB) exceeds max_vram_mb budget (" + std::to_string(max_vram_mb) + " MB)");
 }
 
 avf_status_t resolve_device(avf_backend_mode_t mode,

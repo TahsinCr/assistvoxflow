@@ -70,6 +70,8 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         bcfg.backend = config->backend;
         bcfg.device_index = config->device_index;
         bcfg.threads = config->threads;
+        bcfg.max_vram_mb = config->max_vram_mb;
+        bcfg.max_threads = config->max_threads;
         bcfg.temperature = config->temperature > 0.0f ? config->temperature : 1.0f;
         bcfg.blank_bias = config->balbal.blank_bias;
         bcfg.itn = config->balbal.itn;
@@ -83,7 +85,10 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
         handle->engine = avf_stt::Engine::Balbal;
         handle->balbal = balbal;
         handle->language = (config->language && config->language[0]) ? config->language : "auto";
-        handle->threads = bcfg.threads;
+        const unsigned hc = std::thread::hardware_concurrency();
+        const int32_t default_threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
+        handle->threads = assistvoxflow::backend::clamp_threads(
+            bcfg.threads, config->max_threads, default_threads);
         handle->temperature = bcfg.temperature;
         const char * be = avf_balbal_active_backend(balbal);
         handle->active_backend = be ? be : "";
@@ -94,8 +99,11 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
     }
 
     assistvoxflow::backend::ResolvedDevice dev;
-    const avf_status_t st = assistvoxflow::backend::resolve_device(
+    avf_status_t st = assistvoxflow::backend::resolve_device(
         config->backend, config->device_index, dev);
+    if (st != AVF_OK) return st;
+    st = assistvoxflow::backend::enforce_vram_budget(
+        config->backend, config->device_index, config->model_path, config->max_vram_mb, dev);
     if (st != AVF_OK) return st;
 
     struct whisper_context_params cparams = whisper_context_default_params();
@@ -116,11 +124,11 @@ avf_status_t avf_stt_create(const avf_stt_config_t * config, avf_stt_t ** out_st
     handle->engine = avf_stt::Engine::Whisper;
     handle->ctx = ctx;
     handle->language = (config->language && config->language[0]) ? config->language : "auto";
-    if (config->threads > 0) {
-        handle->threads = config->threads;
-    } else {
+    {
         const unsigned hc = std::thread::hardware_concurrency();
-        handle->threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
+        const int32_t default_threads = static_cast<int32_t>(std::max(1u, std::min(hc ? hc : 4u, 8u)));
+        handle->threads = assistvoxflow::backend::clamp_threads(
+            config->threads, config->max_threads, default_threads);
     }
     handle->translate = config->whisper.translate;
     handle->beam_size = config->whisper.beam_size;
