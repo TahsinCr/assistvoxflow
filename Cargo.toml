@@ -2,4 +2,5 @@
 resolver = "2"
 members = [
     "bindings/rust/assistvoxflow",
+    "bindings/rust/assistvoxflow-cuda",
 ]

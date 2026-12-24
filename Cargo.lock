@@ -13,6 +13,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistvoxflow-cuda"
+version = "1.5.0"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
