@@ -85,6 +85,16 @@ impl ModelManager {
     }
 
     pub fn resolve_cached(&self, kind: &str, name: &str, quant: &str) -> Result<PathBuf> {
+        self.resolve_cached_with_verify(kind, name, quant, false)
+    }
+
+    pub fn resolve_cached_with_verify(
+        &self,
+        kind: &str,
+        name: &str,
+        quant: &str,
+        verify: bool,
+    ) -> Result<PathBuf> {
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name = CString::new(name).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
         let c_quant = CString::new(quant).map_err(|_| Error::InvalidArg("NUL in quant".into()))?;
@@ -99,6 +109,7 @@ impl ModelManager {
                 c_name.as_ptr(),
                 c_quant.as_ptr(),
                 c_dir.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                if verify { 1 } else { 0 },
                 buf.as_mut_ptr() as *mut _,
                 buf.len(),
             )

@@ -2,6 +2,20 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added `default_cache_root()` / `avf_model_default_cache_root()` (`~/.cache/assistvoxflow` base root; `default_model_cache_dir()` returns `/models`).
+- Added `.verified` sidecar metadata (`size`, `mtime_ns`, `sha256`) and explicit `verify` flag on `resolve_cached_model()` / `avf_model_resolve_cached()` / Rust `ModelManager::resolve_cached_with_verify()` to avoid re-hashing large Whisper/Balbal models on every lookup.
+- Added `is_loopback` field to `avf_audio_device_info_t` (C/Rust) and loopback/monitor device detection in `avf_audio_list_devices()`.
+- Added automatic silence/lowest-RMS chunking and transcript stitching in `avf_balbal_transcribe_ex()` for audio longer than 60 seconds (`balbal_max_single_pass_samples`).
+
+### Changed
+
+- Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) for collision-free storage.
+- Optimized model downloads (`src/core/model_manager.cpp`): 512 KiB libcurl socket buffer / 256 KiB WinHTTP read buffer, 1 MiB file write buffer, TCP keepalive, `CURLOPT_NOSIGNAL`, stall timeout (`LOW_SPEED_LIMIT`/`TIME`), `100 ms / 512 KiB` progress throttling, HTTP `200` vs `206` safe resume truncation, and 3× exponential-backoff retry resuming from `.part`.
+
 ## [1.5.0] - 2026-12-22
 
 ### Added

@@ -99,6 +99,7 @@ pub struct AudioDeviceInfo {
     pub is_capture: bool,
     pub is_playback: bool,
     pub is_default: bool,
+    pub is_loopback: bool,
     pub name: String,
 }
 
@@ -182,6 +183,7 @@ pub fn list_audio_devices(capture: bool) -> Result<Vec<AudioDeviceInfo>> {
             is_capture: false,
             is_playback: false,
             is_default: false,
+            is_loopback: false,
             name: [0; 256],
         })
         .collect();
@@ -194,6 +196,7 @@ pub fn list_audio_devices(capture: bool) -> Result<Vec<AudioDeviceInfo>> {
             is_capture: d.is_capture,
             is_playback: d.is_playback,
             is_default: d.is_default,
+            is_loopback: d.is_loopback,
             name: unsafe { CStr::from_ptr(d.name.as_ptr()) }
                 .to_string_lossy()
                 .into_owned(),

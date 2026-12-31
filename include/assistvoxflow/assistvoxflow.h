@@ -648,11 +648,13 @@ AVF_API void avf_cancel_token_free(avf_cancel_token_t * token);
 
 AVF_API avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len);
 AVF_API void avf_string_free(char * ptr);
+AVF_API avf_status_t avf_model_default_cache_root(char * out_buf, size_t out_cap);
 AVF_API avf_status_t avf_model_default_cache_dir(char * out_buf, size_t out_cap);
 AVF_API avf_status_t avf_model_resolve_cached(const char * kind,
                                               const char * name,
                                               const char * quant,
                                               const char * cache_dir, /* NULL => default */
+                                              int verify,             /* 0 => fast sidecar, non-zero => full SHA-256 */
                                               char * out_path,
                                               size_t out_cap);
 AVF_API avf_status_t avf_model_download(const char * kind,

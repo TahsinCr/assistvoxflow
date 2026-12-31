@@ -465,6 +465,18 @@ void avf_string_free(char * ptr) {
     std::free(ptr);
 }
 
+avf_status_t avf_model_default_cache_root(char * out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Valid output buffer required");
+    }
+    const std::string dir = assistvoxflow::core::default_cache_root().string();
+    if (dir.size() + 1 > out_cap) {
+        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    }
+    std::memcpy(out_buf, dir.data(), dir.size() + 1);
+    return AVF_OK;
+}
+
 avf_status_t avf_model_default_cache_dir(char * out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Valid output buffer required");
@@ -481,6 +493,7 @@ avf_status_t avf_model_resolve_cached(const char * kind,
                                       const char * name,
                                       const char * quant,
                                       const char * cache_dir,
+                                      int verify,
                                       char * out_path,
                                       size_t out_cap) {
     if (!name || !out_path || out_cap == 0) {
@@ -488,7 +501,8 @@ avf_status_t avf_model_resolve_cached(const char * kind,
     }
     const auto res = assistvoxflow::core::resolve_cached_model(
         kind ? kind : "", name, quant ? quant : "",
-        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{});
+        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+        verify != 0);
     if (!res.ok()) {
         return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
     }

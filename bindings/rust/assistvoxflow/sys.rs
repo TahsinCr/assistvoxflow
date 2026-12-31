@@ -193,6 +193,7 @@ pub struct avf_audio_device_info_t {
     pub is_capture: bool,
     pub is_playback: bool,
     pub is_default: bool,
+    pub is_loopback: bool,
     pub name: [c_char; 256],
 }
 
@@ -544,8 +545,9 @@ extern "C" {
 
     pub fn avf_catalog_get_json(out_json: *mut *mut c_char, out_len: *mut usize) -> avf_status_t;
     pub fn avf_string_free(ptr: *mut c_char);
+    pub fn avf_model_default_cache_root(out_buf: *mut c_char, out_cap: usize) -> avf_status_t;
     pub fn avf_model_default_cache_dir(out_buf: *mut c_char, out_cap: usize) -> avf_status_t;
-    pub fn avf_model_resolve_cached(kind: *const c_char, name: *const c_char, quant: *const c_char, cache_dir: *const c_char, out_path: *mut c_char, out_cap: usize) -> avf_status_t;
+    pub fn avf_model_resolve_cached(kind: *const c_char, name: *const c_char, quant: *const c_char, cache_dir: *const c_char, verify: c_int, out_path: *mut c_char, out_cap: usize) -> avf_status_t;
     pub fn avf_model_download(kind: *const c_char, name: *const c_char, quant: *const c_char, cache_dir: *const c_char, cancel_token: *mut avf_cancel_token_t, on_progress: avf_download_progress_cb_t, user_data: *mut c_void, out_path: *mut c_char, out_cap: usize) -> avf_status_t;
     pub fn avf_model_delete(kind: *const c_char, name: *const c_char, quant: *const c_char, cache_dir: *const c_char) -> avf_status_t;
     pub fn avf_model_verify_sha256(file_path: *const c_char, expected_sha256_hex: *const c_char) -> avf_status_t;

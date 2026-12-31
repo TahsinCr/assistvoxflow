@@ -71,10 +71,15 @@ int main() {
     check(usage.vram_budget_is_advisory, "vram budget must be marked advisory");
     check(usage.active_threads >= 1, "active_threads must be >= 1");
 
-    // 4. Default cache dir, SHA-256 NIST vector, cancel token
+    // 4. Default cache root / models dir, SHA-256 NIST vector, sidecar verify, cancel token
+    char root_buf[512]{};
     char cache_buf[512]{};
+    check(avf_model_default_cache_root(root_buf, sizeof(root_buf)) == AVF_OK && root_buf[0] != '\0',
+          "avf_model_default_cache_root failed");
     check(avf_model_default_cache_dir(cache_buf, sizeof(cache_buf)) == AVF_OK && cache_buf[0] != '\0',
           "avf_model_default_cache_dir failed");
+    check(std::filesystem::path(cache_buf).filename() == "models",
+          "avf_model_default_cache_dir should end in models");
     auto tmp = std::filesystem::temp_directory_path() / "avf_abi_1_5_test_abc.bin";
     {
         std::ofstream ofs(tmp, std::ios::binary);

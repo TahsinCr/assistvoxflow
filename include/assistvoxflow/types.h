@@ -157,6 +157,7 @@ typedef struct avf_audio_device_info_t {
     bool is_capture;
     bool is_playback;
     bool is_default;
+    bool is_loopback;
     char name[256];
 } avf_audio_device_info_t;
 

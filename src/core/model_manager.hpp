@@ -46,6 +46,7 @@ struct ModelManagerResult {
 using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uint64_t total)>;
 
 [[nodiscard]] std::string load_catalog_json();
+[[nodiscard]] std::filesystem::path default_cache_root();
 [[nodiscard]] std::filesystem::path default_model_cache_dir();
 
 [[nodiscard]] std::optional<CatalogEntry> find_catalog_entry(
@@ -64,7 +65,8 @@ using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uin
     std::string_view kind,
     std::string_view name,
     std::string_view quant,
-    const std::filesystem::path & cache_dir = {}
+    const std::filesystem::path & cache_dir = {},
+    bool verify = false
 );
 
 [[nodiscard]] ModelManagerResult download_model(

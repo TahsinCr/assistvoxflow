@@ -506,6 +506,15 @@ avf_status_t avf_audio_list_devices(bool capture,
             out_devices[i].is_capture = capture;
             out_devices[i].is_playback = !capture;
             out_devices[i].is_default = (infos[i].isDefault == MA_TRUE);
+            const std::string_view dev_name(infos[i].name);
+            const bool looks_loopback =
+                dev_name.find("Monitor of ") != std::string_view::npos ||
+                dev_name.find(".monitor") != std::string_view::npos ||
+                dev_name.find("Loopback") != std::string_view::npos ||
+                dev_name.find("loopback") != std::string_view::npos ||
+                dev_name.find("Stereo Mix") != std::string_view::npos ||
+                dev_name.find("BlackHole") != std::string_view::npos;
+            out_devices[i].is_loopback = looks_loopback;
             std::snprintf(out_devices[i].name, sizeof(out_devices[i].name), "%s", infos[i].name);
         }
     }

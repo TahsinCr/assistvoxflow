@@ -187,12 +187,81 @@ avf_status_t avf_balbal_transcribe_ex(
     if (!balbal || !out_result || (!samples_16k_f32 && n_samples > 0)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid Balbal handle, output or PCM");
     }
-    if (n_samples > assistvoxflow::stt::balbal_max_single_pass_samples) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input exceeds maximum single-pass duration");
-    }
     // The stream validates blocks before appending them to its PCM window.
     if (!mel_cache && !assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input must be finite and within [-16, 16]");
+    }
+    if (n_samples > assistvoxflow::stt::balbal_max_single_pass_samples) {
+        // Automatically split long audio on lowest-RMS silence boundaries inside [45s..55s].
+        std::memset(out_result, 0, sizeof(*out_result));
+        constexpr size_t kTargetSamples = 16000u * 55u;
+        constexpr size_t kSearchBack = 16000u * 10u;
+        constexpr size_t kFrame = 640u; // 40 ms at 16 kHz
+        constexpr float kSilenceRmsSq = 0.0004f;
+        std::string combined;
+        std::string detected_lang;
+        size_t pos = 0;
+        while (pos < n_samples) {
+            const size_t rem = n_samples - pos;
+            size_t end = n_samples;
+            if (rem > assistvoxflow::stt::balbal_max_single_pass_samples) {
+                const size_t hi = pos + kTargetSamples;
+                const size_t lo = (hi > pos + kSearchBack) ? (hi - kSearchBack) : pos;
+                size_t best_split = hi;
+                float best_energy = std::numeric_limits<float>::infinity();
+                for (size_t off = hi; off >= lo + kFrame; off -= kFrame) {
+                    float sum_sq = 0.0f;
+                    const size_t base = off - kFrame;
+                    for (size_t j = 0; j < kFrame; ++j) {
+                        const float s = samples_16k_f32[base + j];
+                        sum_sq += s * s;
+                    }
+                    const float rms_sq = sum_sq / static_cast<float>(kFrame);
+                    if (rms_sq < best_energy) {
+                        best_energy = rms_sq;
+                        best_split = base + kFrame / 2;
+                        if (rms_sq <= kSilenceRmsSq) {
+                            break;
+                        }
+                    }
+                }
+                end = (best_split > pos) ? best_split : hi;
+            }
+            avf_stt_result_t part{};
+            const avf_status_t st = avf_balbal_transcribe_ex(
+                balbal,
+                samples_16k_f32 + pos,
+                end - pos,
+                max_refiner_loops,
+                &part,
+                adaptive_final,
+                language,
+                nullptr);
+            if (st != AVF_OK) {
+                return st;
+            }
+            if (part.text && part.text[0] != '\0') {
+                std::string_view piece(part.text);
+                while (!piece.empty() && std::isspace(static_cast<unsigned char>(piece.front()))) piece.remove_prefix(1);
+                while (!piece.empty() && std::isspace(static_cast<unsigned char>(piece.back()))) piece.remove_suffix(1);
+                if (!piece.empty()) {
+                    if (!combined.empty()) combined.push_back(' ');
+                    combined.append(piece.data(), piece.size());
+                }
+            }
+            if (detected_lang.empty() && part.language[0] != '\0') {
+                detected_lang = part.language;
+            }
+            avf_stt_result_free(&part);
+            pos = end;
+        }
+        out_result->text = dup_cstr(combined);
+        if (!out_result->text) {
+            return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating transcript string");
+        }
+        std::snprintf(out_result->language, sizeof(out_result->language), "%s",
+                      detected_lang.empty() ? balbal_output_language(language ? language : "", {}) : detected_lang.c_str());
+        return AVF_OK;
     }
     try {
     std::memset(out_result, 0, sizeof(*out_result));
