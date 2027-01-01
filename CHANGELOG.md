@@ -21,6 +21,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Ignored `SIGPIPE` (and used `MSG_NOSIGNAL` on Linux) in `tests/http_downloader_test.cpp`'s mock HTTP server so mid-download cancel/probe aborts never raise `SIGPIPE` on macOS/POSIX.
 - Switched default `avf_webrtc_ap_src` `FetchContent` source in `cmake/Deps.cmake` from GitLab web archive URL (`/-/archive/...tar.gz`) to direct upstream `GIT_REPOSITORY` (`https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git`) pinned to `AVF_WEBRTC_AP_VERSION` (preserving `AVF_WEBRTC_AP_ARCHIVE` SHA-256 verification for offline builds) so CI runners avoid unstable/throttled GitLab archive responses.
 
 ## [1.5.0] - 2026-12-22

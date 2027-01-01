@@ -27,6 +27,7 @@ static constexpr sock_t kBadSock = INVALID_SOCKET;
 static void close_sock(sock_t s) { closesocket(s); }
 #else
 #  include <arpa/inet.h>
+#  include <csignal>
 #  include <netinet/in.h>
 #  include <sys/socket.h>
 #  include <unistd.h>
@@ -48,6 +49,8 @@ bool send_all(sock_t s, const char * data, std::size_t len) {
     while (len > 0) {
 #if defined(_WIN32)
         const int n = ::send(s, data, static_cast<int>(std::min<std::size_t>(len, 65536)), 0);
+#elif defined(MSG_NOSIGNAL)
+        const ssize_t n = ::send(s, data, len, MSG_NOSIGNAL);
 #else
         const ssize_t n = ::send(s, data, len, 0);
 #endif
@@ -297,6 +300,9 @@ std::string read_file_bytes(const std::filesystem::path & p) {
 }  // namespace
 
 int main() {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     using namespace assistvoxflow::core::detail;
 
     // 1. Hardware & multi-download concurrency planning
