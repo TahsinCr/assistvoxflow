@@ -1,4 +1,5 @@
 #include "core/model_manager.hpp"
+#include "core/http_downloader.hpp"
 #include "core/mini_json.hpp"
 
 #include <algorithm>
@@ -23,11 +24,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
-#  ifdef AVF_ENABLE_MODEL_DOWNLOAD
-#    include <winhttp.h>
-#  endif
 #else
-#  include <dlfcn.h>
 #  include <fcntl.h>
 #  include <sys/file.h>
 #  include <unistd.h>
@@ -295,344 +292,32 @@ void remove_verified_sidecar(const std::filesystem::path & path) {
 }
 
 #ifdef AVF_ENABLE_MODEL_DOWNLOAD
-#if defined(_WIN32)
-ModelManagerResult http_download_once(
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
-    const std::atomic<bool> * cancel_flag,
-    const DownloadProgressFn & on_progress,
-    bool & out_retryable
-) {
-    out_retryable = false;
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), nullptr, 0);
-    if (wlen <= 0) return {ModelManagerError::InvalidArg, "invalid URL", {}};
-    std::wstring wurl(static_cast<std::size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), wurl.data(), wlen);
-
-    URL_COMPONENTS uc{};
-    uc.dwStructSize = sizeof(uc);
-    uc.dwHostNameLength = static_cast<DWORD>(-1);
-    uc.dwUrlPathLength = static_cast<DWORD>(-1);
-    uc.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
-        return {ModelManagerError::InvalidArg, "invalid URL", {}};
+ModelManagerError map_download_status(detail::HttpDownloadStatus s) noexcept {
+    switch (s) {
+        case detail::HttpDownloadStatus::Ok: return ModelManagerError::Ok;
+        case detail::HttpDownloadStatus::InvalidArg: return ModelManagerError::InvalidArg;
+        case detail::HttpDownloadStatus::Io: return ModelManagerError::Io;
+        case detail::HttpDownloadStatus::Network: return ModelManagerError::Network;
+        case detail::HttpDownloadStatus::Cancelled: return ModelManagerError::Cancelled;
+        case detail::HttpDownloadStatus::Unsupported: return ModelManagerError::Unsupported;
     }
-    std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
-    std::wstring path(uc.lpszUrlPath, uc.dwUrlPathLength);
-    if (uc.dwExtraInfoLength > 0) path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
-
-    HINTERNET hSession = WinHttpOpen(L"AssistVoxFlow/1.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) { out_retryable = true; return {ModelManagerError::Network, "WinHttpOpen failed", {}}; }
-    WinHttpSetTimeouts(hSession, 15000, 30000, 30000, 60000);
-    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
-    HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), uc.nPort, 0);
-    if (!hConnect) { WinHttpCloseHandle(hSession); out_retryable = true; return {ModelManagerError::Network, "WinHttpConnect failed", {}}; }
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path.c_str(), nullptr,
-                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-    if (!hRequest) {
-        WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        out_retryable = true;
-        return {ModelManagerError::Network, "WinHttpOpenRequest failed", {}};
-    }
-    std::wstring headers;
-    if (resume_from > 0) headers = L"Range: bytes=" + std::to_wstring(resume_from) + L"-\r\n";
-    const BOOL ok = WinHttpSendRequest(
-        hRequest, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-        headers.empty() ? 0 : static_cast<DWORD>(headers.size()),
-        WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(hRequest, nullptr);
-    if (!ok) {
-        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        out_retryable = true;
-        return {ModelManagerError::Network, "WinHTTP request failed", {}};
-    }
-    DWORD status_code = 0, sc_sz = sizeof(status_code);
-    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_sz, WINHTTP_NO_HEADER_INDEX);
-    if (status_code == 416 && resume_from > 0) {
-        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        return {ModelManagerError::Ok, "", part_path};
-    }
-    if (status_code < 200 || status_code >= 300) {
-        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        out_retryable = (status_code == 429 || status_code >= 500);
-        return {ModelManagerError::Network, "HTTP status " + std::to_string(status_code), {}};
-    }
-    const bool appending = (resume_from > 0 && status_code == 206);
-    std::uint64_t content_len = 0;
-    wchar_t cl_buf[64]{}; DWORD cl_sz = sizeof(cl_buf);
-    if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_LENGTH,
-                            WINHTTP_HEADER_NAME_BY_INDEX, cl_buf, &cl_sz, WINHTTP_NO_HEADER_INDEX)) {
-        content_len = std::wcstoull(cl_buf, nullptr, 10);
-    }
-    const std::uint64_t total = appending ? (resume_from + content_len) : content_len;
-    std::uint64_t downloaded = appending ? resume_from : 0;
-    std::vector<char> file_buf(1024 * 1024);
-    std::ofstream ofs;
-    ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
-    ofs.open(part_path, std::ios::binary | (appending ? std::ios::app : std::ios::trunc));
-    if (!ofs) {
-        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        return {ModelManagerError::Io, "failed to open temp file", {}};
-    }
-    std::vector<char> buf(256 * 1024);
-    auto last_tp = std::chrono::steady_clock::now();
-    std::uint64_t last_dl = downloaded;
-    for (;;) {
-        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
-            WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-            return {ModelManagerError::Cancelled, "download cancelled", {}};
-        }
-        DWORD read_b = 0;
-        if (!WinHttpReadData(hRequest, buf.data(), static_cast<DWORD>(buf.size()), &read_b)) {
-            WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-            out_retryable = true;
-            return {ModelManagerError::Network, "WinHttpReadData failed", {}};
-        }
-        if (read_b == 0) break;
-        ofs.write(buf.data(), static_cast<std::streamsize>(read_b));
-        if (!ofs) {
-            WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-            return {ModelManagerError::Io, "disk write failed", {}};
-        }
-        downloaded += read_b;
-        if (on_progress) {
-            const auto now = std::chrono::steady_clock::now();
-            const bool done = (total > 0 && downloaded >= total);
-            if (done || (now - last_tp) >= std::chrono::milliseconds(100) || downloaded >= last_dl + 512ULL * 1024ULL) {
-                last_tp = now;
-                last_dl = downloaded;
-                if (!on_progress(downloaded, total)) {
-                    WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-                    return {ModelManagerError::Cancelled, "download cancelled by progress callback", {}};
-                }
-            }
-        }
-    }
-    ofs.flush();
-    if (!ofs) {
-        WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-        return {ModelManagerError::Io, "disk flush failed", {}};
-    }
-    ofs.close();
-    WinHttpCloseHandle(hRequest); WinHttpCloseHandle(hConnect); WinHttpCloseHandle(hSession);
-    return {ModelManagerError::Ok, "", part_path};
+    return ModelManagerError::Network;
 }
+
 ModelManagerResult http_download_to_file(
     const std::string & url,
     const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
     const std::atomic<bool> * cancel_flag,
     const DownloadProgressFn & on_progress
 ) {
-    constexpr int kMaxAttempts = 3;
-    std::uint64_t offset = resume_from;
-    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
-        bool retryable = false;
-        auto res = http_download_once(url, part_path, offset, cancel_flag, on_progress, retryable);
-        if (res.ok() || res.error == ModelManagerError::Cancelled || !retryable || attempt == kMaxAttempts) {
-            return res;
-        }
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(part_path, ec)) {
-            offset = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
-        }
-        const int sleep_ms = 500 * (1 << (attempt - 1));
-        for (int i = 0; i < sleep_ms; i += 50) {
-            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
-                return {ModelManagerError::Cancelled, "download cancelled", {}};
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    }
-    return {ModelManagerError::Network, "download failed after retries", {}};
-}
-#else
-using CurlHandle = void;
-struct CurlApi {
-    void * so = nullptr;
-    CurlHandle * (*easy_init)() = nullptr;
-    int (*easy_setopt)(CurlHandle *, int, ...) = nullptr;
-    int (*easy_perform)(CurlHandle *) = nullptr;
-    int (*easy_getinfo)(CurlHandle *, int, ...) = nullptr;
-    void (*easy_cleanup)(CurlHandle *) = nullptr;
-    const char * (*easy_strerror)(int) = nullptr;
-    bool loaded() const noexcept { return easy_init && easy_setopt && easy_perform && easy_getinfo && easy_cleanup; }
-};
-const CurlApi & load_curl() {
-    static CurlApi api = []() {
-        CurlApi a;
-#if defined(__APPLE__)
-        const char * cands[] = {"/usr/lib/libcurl.dylib", "libcurl.4.dylib", "libcurl.dylib"};
-#else
-        const char * cands[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"};
-#endif
-        for (const char * n : cands) { a.so = ::dlopen(n, RTLD_LAZY | RTLD_LOCAL); if (a.so) break; }
-        if (!a.so) return a;
-        a.easy_init = reinterpret_cast<decltype(a.easy_init)>(::dlsym(a.so, "curl_easy_init"));
-        a.easy_setopt = reinterpret_cast<decltype(a.easy_setopt)>(::dlsym(a.so, "curl_easy_setopt"));
-        a.easy_perform = reinterpret_cast<decltype(a.easy_perform)>(::dlsym(a.so, "curl_easy_perform"));
-        a.easy_getinfo = reinterpret_cast<decltype(a.easy_getinfo)>(::dlsym(a.so, "curl_easy_getinfo"));
-        a.easy_cleanup = reinterpret_cast<decltype(a.easy_cleanup)>(::dlsym(a.so, "curl_easy_cleanup"));
-        a.easy_strerror = reinterpret_cast<decltype(a.easy_strerror)>(::dlsym(a.so, "curl_easy_strerror"));
-        return a;
-    }();
-    return api;
-}
-struct CurlState {
-    std::filesystem::path part_path;
-    std::ofstream * ofs = nullptr;
-    std::uint64_t resume = 0;
-    const std::atomic<bool> * cancel = nullptr;
-    const DownloadProgressFn * prog = nullptr;
-    bool opened = false;
-    bool cancelled = false;
-    bool io_err = false;
-    bool saw_200_reset = false;
-    std::uint64_t last = 0;
-    std::chrono::steady_clock::time_point last_tp{};
-};
-size_t curl_header(char * p, size_t sz, size_t nm, void * ud) {
-    auto * s = static_cast<CurlState *>(ud);
-    const size_t n = sz * nm;
-    const std::string_view line(p, n);
-    if (line.rfind("HTTP/", 0) == 0) {
-        const size_t sp = line.find(' ');
-        if (sp != std::string_view::npos) {
-            const long st = std::strtol(line.data() + sp + 1, nullptr, 10);
-            if (st == 200 && s->resume > 0) s->saw_200_reset = true;
-            else if (st == 206) s->saw_200_reset = false;
-        }
-    }
-    return n;
-}
-size_t curl_write(char * p, size_t sz, size_t nm, void * ud) {
-    auto * s = static_cast<CurlState *>(ud);
-    if (s->cancel && s->cancel->load(std::memory_order_relaxed)) { s->cancelled = true; return 0; }
-    if (!s->opened) {
-        const bool trunc = (s->resume == 0) || s->saw_200_reset;
-        if (trunc) s->resume = 0;
-        s->ofs->open(s->part_path, std::ios::binary | (trunc ? std::ios::trunc : std::ios::app));
-        if (!(*s->ofs)) { s->io_err = true; return 0; }
-        s->opened = true;
-    }
-    const size_t n = sz * nm;
-    s->ofs->write(p, static_cast<std::streamsize>(n));
-    if (!(*s->ofs)) { s->io_err = true; return 0; }
-    return n;
-}
-int curl_xfer(void * ud, long long dlt, long long dln, long long, long long) {
-    auto * s = static_cast<CurlState *>(ud);
-    if (s->cancel && s->cancel->load(std::memory_order_relaxed)) { s->cancelled = true; return 1; }
-    if (s->prog && *s->prog && s->opened) {
-        const std::uint64_t cur = s->resume + (dln > 0 ? static_cast<std::uint64_t>(dln) : 0);
-        const std::uint64_t tot = (dlt > 0) ? (s->resume + static_cast<std::uint64_t>(dlt)) : 0;
-        const auto now = std::chrono::steady_clock::now();
-        const bool done = (tot > 0 && cur >= tot);
-        if (done || (cur != s->last && ((now - s->last_tp) >= std::chrono::milliseconds(100) || cur >= s->last + 512ULL * 1024ULL))) {
-            s->last = cur;
-            s->last_tp = now;
-            if (!(*s->prog)(cur, tot)) { s->cancelled = true; return 1; }
-        }
-    }
-    return 0;
-}
-ModelManagerResult http_download_once(
-    const CurlApi & curl,
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
-    const std::atomic<bool> * cancel_flag,
-    const DownloadProgressFn & on_progress,
-    bool & out_retryable
-) {
-    out_retryable = false;
-    std::vector<char> file_buf(1024 * 1024);
-    std::ofstream ofs;
-    ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
-    CurlHandle * h = curl.easy_init();
-    if (!h) { out_retryable = true; return {ModelManagerError::Network, "curl_easy_init failed", {}}; }
-    CurlState st;
-    st.part_path = part_path;
-    st.ofs = &ofs;
-    st.resume = resume_from;
-    st.cancel = cancel_flag;
-    st.prog = on_progress ? &on_progress : nullptr;
-    st.last_tp = std::chrono::steady_clock::now();
-    curl.easy_setopt(h, 10002, url.c_str());          // CURLOPT_URL
-    curl.easy_setopt(h, 10018, "AssistVoxFlow/1.5");  // CURLOPT_USERAGENT
-    curl.easy_setopt(h, 52, 1L);                      // CURLOPT_FOLLOWLOCATION
-    curl.easy_setopt(h, 45, 1L);                      // CURLOPT_FAILONERROR
-    curl.easy_setopt(h, 99, 1L);                      // CURLOPT_NOSIGNAL
-    curl.easy_setopt(h, 213, 1L);                     // CURLOPT_TCP_KEEPALIVE
-    curl.easy_setopt(h, 98, 512L * 1024L);            // CURLOPT_BUFFERSIZE
-    curl.easy_setopt(h, 78, 20L);                     // CURLOPT_CONNECTTIMEOUT
-    curl.easy_setopt(h, 19, 1024L);                   // CURLOPT_LOW_SPEED_LIMIT
-    curl.easy_setopt(h, 20, 30L);                     // CURLOPT_LOW_SPEED_TIME
-    curl.easy_setopt(h, 20079, &curl_header);         // CURLOPT_HEADERFUNCTION
-    curl.easy_setopt(h, 10029, &st);                  // CURLOPT_HEADERDATA
-    curl.easy_setopt(h, 20011, &curl_write);          // CURLOPT_WRITEFUNCTION
-    curl.easy_setopt(h, 10001, &st);                  // CURLOPT_WRITEDATA
-    curl.easy_setopt(h, 43, 0L);                      // CURLOPT_NOPROGRESS
-    curl.easy_setopt(h, 20219, &curl_xfer);           // CURLOPT_XFERINFOFUNCTION
-    curl.easy_setopt(h, 10057, &st);                  // CURLOPT_XFERINFODATA
-    if (resume_from > 0) curl.easy_setopt(h, 30116, static_cast<long long>(resume_from));
-    const int rc = curl.easy_perform(h);
-    long code = 0;
-    curl.easy_getinfo(h, 0x200002, &code);
-    curl.easy_cleanup(h);
-    if (ofs.is_open()) {
-        ofs.flush();
-        if (!ofs) st.io_err = true;
-        ofs.close();
-    }
-    if (st.cancelled || rc == 42) return {ModelManagerError::Cancelled, "download cancelled", {}};
-    if (st.io_err) return {ModelManagerError::Io, "disk write failed", {}};
-    if ((rc == 33 || code == 416) && resume_from > 0) return {ModelManagerError::Ok, "", part_path};
-    if (rc != 0) {
-        out_retryable = (code == 429 || code >= 500 || rc == 7 || rc == 18 || rc == 28 || rc == 52 || rc == 56);
-        std::string msg = "download failed";
-        if (curl.easy_strerror) { msg += ": "; msg += curl.easy_strerror(rc); }
-        if (code > 0) msg += " (HTTP " + std::to_string(code) + ")";
-        return {ModelManagerError::Network, msg, {}};
+    detail::HttpDownloadOptions opts;
+    opts.user_agent = "AssistVoxFlow/1.5";
+    const auto res = detail::http_download_file(url, part_path, opts, cancel_flag, on_progress);
+    if (!res.ok()) {
+        return {map_download_status(res.status), res.message, {}};
     }
     return {ModelManagerError::Ok, "", part_path};
 }
-ModelManagerResult http_download_to_file(
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
-    const std::atomic<bool> * cancel_flag,
-    const DownloadProgressFn & on_progress
-) {
-    const CurlApi & curl = load_curl();
-    if (!curl.loaded()) return {ModelManagerError::Unsupported, "system libcurl is not available", {}};
-    constexpr int kMaxAttempts = 3;
-    std::uint64_t offset = resume_from;
-    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
-        bool retryable = false;
-        auto res = http_download_once(curl, url, part_path, offset, cancel_flag, on_progress, retryable);
-        if (res.ok() || res.error == ModelManagerError::Cancelled || !retryable || attempt == kMaxAttempts) {
-            return res;
-        }
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(part_path, ec)) {
-            offset = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
-        }
-        const int sleep_ms = 500 * (1 << (attempt - 1));
-        for (int i = 0; i < sleep_ms; i += 50) {
-            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
-                return {ModelManagerError::Cancelled, "download cancelled", {}};
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    }
-    return {ModelManagerError::Network, "download failed after retries", {}};
-}
-#endif
 #endif
 
 } // namespace
@@ -808,14 +493,11 @@ ModelManagerResult download_model(
         std::filesystem::remove(dest, ec);
     }
     const auto part_path = std::filesystem::path(dest.string() + ".part");
-    std::uint64_t resume_from = 0;
-    if (std::filesystem::is_regular_file(part_path, ec)) {
-        resume_from = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
-    }
-    auto dl = http_download_to_file(entry->url, part_path, resume_from, cancel_flag, on_progress);
+    auto dl = http_download_to_file(entry->url, part_path, cancel_flag, on_progress);
     if (!dl.ok()) return dl;
     if (!entry->sha256.empty() && !verify_file_sha256(part_path, entry->sha256)) {
         std::filesystem::remove(part_path, ec);
+        detail::remove_download_metadata(part_path);
         return {ModelManagerError::Checksum, "downloaded model SHA-256 verification failed", {}};
     }
     std::filesystem::rename(part_path, dest, ec);
@@ -848,6 +530,7 @@ ModelManagerResult delete_cached_model(
     remove_verified_sidecar(dest);
     const auto part_path = std::filesystem::path(dest.string() + ".part");
     if (std::filesystem::exists(part_path, ec)) removed |= std::filesystem::remove(part_path, ec);
+    detail::remove_download_metadata(part_path);
     if (!removed) return {ModelManagerError::NotFound, "cached model not found", {}};
     return {ModelManagerError::Ok, "", dest};
 }

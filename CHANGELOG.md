@@ -10,11 +10,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Added `.verified` sidecar metadata (`size`, `mtime_ns`, `sha256`) and explicit `verify` flag on `resolve_cached_model()` / `avf_model_resolve_cached()` / Rust `ModelManager::resolve_cached_with_verify()` to avoid re-hashing large Whisper/Balbal models on every lookup.
 - Added `is_loopback` field to `avf_audio_device_info_t` (C/Rust) and loopback/monitor device detection in `avf_audio_list_devices()`.
 - Added automatic silence/lowest-RMS chunking and transcript stitching in `avf_balbal_transcribe_ex()` for audio longer than 60 seconds (`balbal_max_single_pass_samples`).
+- Added adaptive parallel native HTTP downloader (`src/core/http_downloader.{hpp,cpp}`, `src/core/http_downloader_apple.mm`, `tests/http_downloader_test.cpp`): single-thread event-driven `curl_multi` (Linux/macOS/Android, with `RTLD_DEFAULT` / dynamic `dlopen` / optional `AVF_USE_LINKED_CURL`), native `WinHTTP` parallel workers (Windows), and native `NSURLSession` (iOS/tvOS/watchOS); dynamic hardware- and multi-download concurrency scaling; work-stealing chunk queue with HTTP keep-alive reuse, direct offset writes, disk free-space check, and file preallocation; crash-safe ETag-validated `.part.meta` resume; automatic single-stream fallback on Range-ignoring servers; `429`/`503` backoff throttling; and presigned redirect re-probe recovery.
 
 ### Changed
 
 - Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) for collision-free storage.
-- Optimized model downloads (`src/core/model_manager.cpp`): 512 KiB libcurl socket buffer / 256 KiB WinHTTP read buffer, 1 MiB file write buffer, TCP keepalive, `CURLOPT_NOSIGNAL`, stall timeout (`LOW_SPEED_LIMIT`/`TIME`), `100 ms / 512 KiB` progress throttling, HTTP `200` vs `206` safe resume truncation, and 3× exponential-backoff retry resuming from `.part`.
+- Refactored `src/core/model_manager.cpp` to delegate model downloads to `core::detail::http_download_file()` (removing legacy inline single-stream WinHTTP/libcurl code) and clean up `.part.meta` sidecars on model deletion and checksum mismatch.
 
 ### Fixed
 

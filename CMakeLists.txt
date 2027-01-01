@@ -32,6 +32,7 @@ option(AVF_BACKEND_DL      "Build QVAC GGML backends as dynamically loaded plugi
 option(AVF_BUILD_SHARED    "Build assistvoxflow as a shared library"            OFF)
 option(AVF_ENABLE_CLI      "Build assistvoxflow native CLI binary"              ON)
 option(AVF_ENABLE_MODEL_DOWNLOAD "Enable platform-native HTTPS model downloads in C++ model_manager" ON)
+option(AVF_USE_LINKED_CURL "Link directly against libcurl instead of dynamic dlopen on POSIX/Android" OFF)
 option(AVF_ENABLE_NODE_BINDING "Build Node.js N-API native addon"              OFF)
 option(AVF_NATIVE_CPU "Tune CPU code for the build machine"                    ON)
 option(AVF_ENABLE_TESTS    "Build AssistVoxFlow tests"                          ON)
@@ -141,6 +142,7 @@ file(WRITE "${_AVF_CATALOG_HDR}"
 
 set(AVF_CORE_SOURCES
     src/core/error.cpp
+    src/core/http_downloader.cpp
     src/core/model_manager.cpp
     src/backend/device_policy.cpp
     src/api/c_api.cpp
@@ -215,6 +217,17 @@ target_compile_definitions(assistvoxflow PRIVATE
 )
 if(AVF_ENABLE_MODEL_DOWNLOAD)
     target_compile_definitions(assistvoxflow PRIVATE AVF_ENABLE_MODEL_DOWNLOAD)
+    if(APPLE AND IOS)
+        enable_language(OBJCXX)
+        target_sources(assistvoxflow PRIVATE src/core/http_downloader_apple.mm)
+        set_source_files_properties(src/core/http_downloader_apple.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+        target_compile_definitions(assistvoxflow PRIVATE AVF_USE_NSURLSESSION)
+        target_link_libraries(assistvoxflow PRIVATE "-framework Foundation")
+    elseif(AVF_USE_LINKED_CURL AND NOT WIN32)
+        find_package(CURL REQUIRED)
+        target_compile_definitions(assistvoxflow PRIVATE AVF_USE_LINKED_CURL)
+        target_link_libraries(assistvoxflow PRIVATE CURL::libcurl)
+    endif()
 endif()
 if(WIN32)
     target_compile_definitions(assistvoxflow PRIVATE NOMINMAX _USE_MATH_DEFINES)
@@ -347,6 +360,32 @@ if (AVF_ENABLE_TESTS)
         )
     endif()
     add_test(NAME avf_abi_1_5_test COMMAND avf_abi_1_5_test)
+
+    if (AVF_ENABLE_MODEL_DOWNLOAD)
+        add_executable(avf_http_downloader_test
+            tests/http_downloader_test.cpp
+            src/core/http_downloader.cpp
+        )
+        target_include_directories(avf_http_downloader_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(avf_http_downloader_test PRIVATE assistvoxflow)
+        if (WIN32)
+            target_compile_definitions(avf_http_downloader_test PRIVATE NOMINMAX)
+            target_link_libraries(avf_http_downloader_test PRIVATE winhttp ws2_32)
+        elseif (APPLE AND IOS)
+            target_sources(avf_http_downloader_test PRIVATE src/core/http_downloader_apple.mm)
+            set_source_files_properties(src/core/http_downloader_apple.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+            target_compile_definitions(avf_http_downloader_test PRIVATE AVF_USE_NSURLSESSION)
+            target_link_libraries(avf_http_downloader_test PRIVATE "-framework Foundation")
+        elseif (UNIX)
+            find_package(Threads REQUIRED)
+            target_link_libraries(avf_http_downloader_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+            if (AVF_USE_LINKED_CURL)
+                target_compile_definitions(avf_http_downloader_test PRIVATE AVF_USE_LINKED_CURL)
+                target_link_libraries(avf_http_downloader_test PRIVATE CURL::libcurl)
+            endif()
+        endif()
+        add_test(NAME avf_http_downloader_test COMMAND avf_http_downloader_test)
+    endif()
 
     if (AVF_ENABLE_STT)
         add_executable(avf_balbal_mel_test tests/balbal_mel_test.cpp src/models/balbal/balbal_mel.cpp)
