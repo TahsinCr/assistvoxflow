@@ -56,15 +56,20 @@ FetchContent_Declare(qvac_ggml
 
 # 2. WebRTC Audio Processing (pinned upstream commit w/ abseil 2025+ support, built via cmake/webrtc-ap.cmake)
 if(AVF_ENABLE_AEC3 OR AVF_ENABLE_AGC2)
-    _avf_resolve_archive(_avf_webrtc_url
-        "https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing/-/archive/${AVF_WEBRTC_AP_VERSION}/webrtc-audio-processing-${AVF_WEBRTC_AP_VERSION}.tar.gz"
-        "${AVF_WEBRTC_AP_ARCHIVE}"
-    )
-    FetchContent_Declare(avf_webrtc_ap_src
-        URL "${_avf_webrtc_url}"
-        URL_HASH "SHA256=${AVF_WEBRTC_AP_SHA256}"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
+    if(AVF_WEBRTC_AP_ARCHIVE)
+        _avf_resolve_archive(_avf_webrtc_url "" "${AVF_WEBRTC_AP_ARCHIVE}")
+        FetchContent_Declare(avf_webrtc_ap_src
+            URL "${_avf_webrtc_url}"
+            URL_HASH "SHA256=${AVF_WEBRTC_AP_SHA256}"
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+    else()
+        FetchContent_Declare(avf_webrtc_ap_src
+            GIT_REPOSITORY "https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git"
+            GIT_TAG "${AVF_WEBRTC_AP_VERSION}"
+            GIT_SUBMODULES ""
+        )
+    endif()
 endif()
 
 # 3. miniaudio (v0.11.24 header-only audio device I/O)

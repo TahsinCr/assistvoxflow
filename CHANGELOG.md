@@ -16,6 +16,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) for collision-free storage.
 - Optimized model downloads (`src/core/model_manager.cpp`): 512 KiB libcurl socket buffer / 256 KiB WinHTTP read buffer, 1 MiB file write buffer, TCP keepalive, `CURLOPT_NOSIGNAL`, stall timeout (`LOW_SPEED_LIMIT`/`TIME`), `100 ms / 512 KiB` progress throttling, HTTP `200` vs `206` safe resume truncation, and 3× exponential-backoff retry resuming from `.part`.
 
+### Fixed
+
+- Switched default `avf_webrtc_ap_src` `FetchContent` source in `cmake/Deps.cmake` from GitLab web archive URL (`/-/archive/...tar.gz`) to direct upstream `GIT_REPOSITORY` (`https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git`) pinned to `AVF_WEBRTC_AP_VERSION` (preserving `AVF_WEBRTC_AP_ARCHIVE` SHA-256 verification for offline builds) so CI runners avoid unstable/throttled GitLab archive responses.
+
 ## [1.5.0] - 2026-12-22
 
 ### Added
