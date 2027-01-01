@@ -469,24 +469,36 @@ avf_status_t avf_model_default_cache_root(char * out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Valid output buffer required");
     }
-    const std::string dir = assistvoxflow::core::default_cache_root().string();
-    if (dir.size() + 1 > out_cap) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    try {
+        const std::string dir = assistvoxflow::core::default_cache_root().string();
+        if (dir.size() + 1 > out_cap) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+        }
+        std::memcpy(out_buf, dir.data(), dir.size() + 1);
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    std::memcpy(out_buf, dir.data(), dir.size() + 1);
-    return AVF_OK;
 }
 
 avf_status_t avf_model_default_cache_dir(char * out_buf, size_t out_cap) {
     if (!out_buf || out_cap == 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Valid output buffer required");
     }
-    const std::string dir = assistvoxflow::core::default_model_cache_dir().string();
-    if (dir.size() + 1 > out_cap) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+    try {
+        const std::string dir = assistvoxflow::core::default_model_cache_dir().string();
+        if (dir.size() + 1 > out_cap) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+        }
+        std::memcpy(out_buf, dir.data(), dir.size() + 1);
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    std::memcpy(out_buf, dir.data(), dir.size() + 1);
-    return AVF_OK;
 }
 
 avf_status_t avf_model_resolve_cached(const char * kind,
@@ -499,19 +511,25 @@ avf_status_t avf_model_resolve_cached(const char * kind,
     if (!name || !out_path || out_cap == 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and valid output buffer required");
     }
-    const auto res = assistvoxflow::core::resolve_cached_model(
-        kind ? kind : "", name, quant ? quant : "",
-        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
-        verify != 0);
-    if (!res.ok()) {
-        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+    try {
+        const auto res = assistvoxflow::core::resolve_cached_model(
+            kind ? kind : "", name, quant ? quant : "",
+            cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+            verify != 0);
+        if (!res.ok()) {
+            return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+        }
+        const std::string p = res.path.string();
+        if (p.size() + 1 > out_cap) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+        }
+        std::memcpy(out_path, p.data(), p.size() + 1);
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    const std::string p = res.path.string();
-    if (p.size() + 1 > out_cap) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
-    }
-    std::memcpy(out_path, p.data(), p.size() + 1);
-    return AVF_OK;
 }
 
 avf_status_t avf_model_download(const char * kind,
@@ -526,25 +544,31 @@ avf_status_t avf_model_download(const char * kind,
     if (!name || !out_path || out_cap == 0) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and valid output buffer required");
     }
-    assistvoxflow::core::DownloadProgressFn prog;
-    if (on_progress) {
-        prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
-            return on_progress(dl, total, user_data) == 0;
-        };
+    try {
+        assistvoxflow::core::DownloadProgressFn prog;
+        if (on_progress) {
+            prog = [on_progress, user_data](std::uint64_t dl, std::uint64_t total) {
+                return on_progress(dl, total, user_data) == 0;
+            };
+        }
+        const auto res = assistvoxflow::core::download_model(
+            kind ? kind : "", name, quant ? quant : "",
+            cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
+            cancel_token ? &cancel_token->cancelled : nullptr, prog);
+        if (!res.ok()) {
+            return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+        }
+        const std::string p = res.path.string();
+        if (p.size() + 1 > out_cap) {
+            return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
+        }
+        std::memcpy(out_path, p.data(), p.size() + 1);
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    const auto res = assistvoxflow::core::download_model(
-        kind ? kind : "", name, quant ? quant : "",
-        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{},
-        cancel_token ? &cancel_token->cancelled : nullptr, prog);
-    if (!res.ok()) {
-        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
-    }
-    const std::string p = res.path.string();
-    if (p.size() + 1 > out_cap) {
-        return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Output buffer too small");
-    }
-    std::memcpy(out_path, p.data(), p.size() + 1);
-    return AVF_OK;
 }
 
 avf_status_t avf_model_delete(const char * kind,
@@ -554,13 +578,19 @@ avf_status_t avf_model_delete(const char * kind,
     if (!name) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name must not be NULL");
     }
-    const auto res = assistvoxflow::core::delete_cached_model(
-        kind ? kind : "", name, quant ? quant : "",
-        cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{});
-    if (!res.ok()) {
-        return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+    try {
+        const auto res = assistvoxflow::core::delete_cached_model(
+            kind ? kind : "", name, quant ? quant : "",
+            cache_dir ? std::filesystem::path(cache_dir) : std::filesystem::path{});
+        if (!res.ok()) {
+            return assistvoxflow::core::fail(map_avf_mm_error(res.error), res.message);
+        }
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    return AVF_OK;
 }
 
 avf_status_t avf_model_verify_sha256(const char * file_path,
@@ -568,13 +598,20 @@ avf_status_t avf_model_verify_sha256(const char * file_path,
     if (!file_path || !expected_sha256_hex) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "file_path and expected_sha256_hex required");
     }
-    if (!std::filesystem::is_regular_file(file_path)) {
-        return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "File not found");
+    try {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file_path, ec) || ec) {
+            return assistvoxflow::core::fail(AVF_ERR_NOT_FOUND, "File not found");
+        }
+        if (!assistvoxflow::core::verify_file_sha256(file_path, expected_sha256_hex)) {
+            return assistvoxflow::core::fail(AVF_ERR_CHECKSUM, "SHA-256 verification failed");
+        }
+        return AVF_OK;
+    } catch (const std::exception & e) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, e.what());
+    } catch (...) {
+        return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Unknown error");
     }
-    if (!assistvoxflow::core::verify_file_sha256(file_path, expected_sha256_hex)) {
-        return assistvoxflow::core::fail(AVF_ERR_CHECKSUM, "SHA-256 verification failed");
-    }
-    return AVF_OK;
 }
 
 } // extern "C"

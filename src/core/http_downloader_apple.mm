@@ -110,7 +110,7 @@ HttpDownloadResult http_download_file_apple(
         NSURL * nsUrl = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
         if (!nsUrl) return {HttpDownloadStatus::InvalidArg, "invalid download URL", 0, 0, 1, false, false};
 
-        const auto init_plan = plan_download_profile(options.expected_size_bytes, 1, options);
+        const auto init_plan = plan_download_profile(options.expected_size_bytes, active_download_count(), options);
         NSURLSessionConfiguration * cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         cfg.HTTPMaximumConnectionsPerHost = static_cast<NSInteger>(std::max<std::uint32_t>(init_plan.connections, 4));
         cfg.timeoutIntervalForRequest = 30.0;
@@ -149,68 +149,92 @@ HttpDownloadResult http_download_file_apple(
             [ps finishTasksAndInvalidate];
         }
 
-        const auto plan = plan_download_profile(total_bytes, 1, options);
+        const auto plan = plan_download_profile(total_bytes, active_download_count(), options);
         const bool parallel = supports_range && total_bytes >= plan.min_parallel_bytes && plan.connections >= 2;
 
         std::error_code ec;
         if (part_path.has_parent_path()) std::filesystem::create_directories(part_path.parent_path(), ec);
-        const int fd = ::open(part_path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-        if (fd < 0 || (parallel && ::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0)) {
-            if (fd >= 0) ::close(fd);
-            return {HttpDownloadStatus::Io, "failed to prepare temp file", 0, total_bytes, 1, parallel, false};
-        }
-
-        std::atomic<std::uint64_t> total_dl{0};
-        std::atomic<bool> int_cancel{false}, any_io{false}, any_net{false};
-        std::mutex prog_mu;
-        std::uint64_t last_rep = 0;
-        auto last_tp = std::chrono::steady_clock::now();
-
-        auto run_segment = [&](bool ranged, std::uint64_t start, std::uint64_t end) {
-            @autoreleasepool {
-                AppleTaskState st{fd, end, start, total_bytes, ranged, false, 0,
-                                  &total_dl, cancel_flag, &int_cancel, on_progress ? &on_progress : nullptr,
-                                  &prog_mu, &last_rep, &last_tp, dispatch_semaphore_create(0), nil};
-                AVFDownloadTaskDelegate * del = [[AVFDownloadTaskDelegate alloc] init];
-                del.state = &st;
-                NSURLSession * sess = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
-                NSMutableURLRequest * req = [NSMutableURLRequest requestWithURL:eff_url];
-                if (ranged) [req setValue:[NSString stringWithFormat:@"bytes=%llu-%llu",
-                                           static_cast<unsigned long long>(start), static_cast<unsigned long long>(end)]
-                       forHTTPHeaderField:@"Range"];
-                [[sess dataTaskWithRequest:req] resume];
-                dispatch_semaphore_wait(st.done_sem, DISPATCH_TIME_FOREVER);
-                [sess finishTasksAndInvalidate];
-                if (st.io_error) any_io.store(true);
-                if (st.net_error != nil || (ranged ? (st.status_code != 206 || st.cur_offset <= end) : (st.status_code < 200 || st.status_code >= 300)))
-                    any_net.store(true);
+        if (total_bytes > 0) {
+            const auto sp = std::filesystem::space(part_path.has_parent_path() ? part_path.parent_path() : std::filesystem::path("."), ec);
+            if (!ec) {
+                const std::uint64_t headroom = (total_bytes < (64ULL << 20)) ? (16ULL << 20) : (64ULL << 20);
+                if (sp.available < total_bytes + headroom) {
+                    return {HttpDownloadStatus::Io, "insufficient disk space for download", 0, total_bytes, 1, parallel, false};
+                }
             }
-        };
-
-        std::uint32_t used_conns = 1;
-        if (!parallel) {
-            run_segment(false, 0, 0);
-        } else {
-            const std::uint64_t seg = (total_bytes + plan.connections - 1) / plan.connections;
-            std::vector<std::thread> workers;
-            for (std::uint32_t i = 0; i < plan.connections; ++i) {
-                const std::uint64_t s = static_cast<std::uint64_t>(i) * seg;
-                if (s >= total_bytes) break;
-                workers.emplace_back(run_segment, true, s, std::min<std::uint64_t>(total_bytes - 1, s + seg - 1));
-            }
-            used_conns = static_cast<std::uint32_t>(workers.size());
-            for (auto & t : workers) if (t.joinable()) t.join();
         }
-        ::close(fd);
+        const std::uint32_t max_tries = std::max<std::uint32_t>(1u, options.max_retries);
+        for (std::uint32_t attempt = 1; attempt <= max_tries; ++attempt) {
+            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+                return {HttpDownloadStatus::Cancelled, "download cancelled", 0, total_bytes, 1, parallel, false};
+            }
+            const int fd = ::open(part_path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (fd < 0 || (parallel && ::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0)) {
+                if (fd >= 0) ::close(fd);
+                return {HttpDownloadStatus::Io, "failed to prepare temp file", 0, total_bytes, 1, parallel, false};
+            }
 
-        if ((cancel_flag && cancel_flag->load(std::memory_order_relaxed)) || int_cancel.load())
-            return {HttpDownloadStatus::Cancelled, "download cancelled", total_dl.load(), total_bytes, used_conns, parallel, false};
-        if (any_io.load())
-            return {HttpDownloadStatus::Io, "disk write failed", total_dl.load(), total_bytes, used_conns, parallel, false};
-        if (any_net.load() || (parallel && total_dl.load() < total_bytes))
-            return {HttpDownloadStatus::Network, "NSURLSession download failed", total_dl.load(), total_bytes, used_conns, parallel, false};
-        if (on_progress) on_progress(total_dl.load(), total_bytes > 0 ? total_bytes : total_dl.load());
-        return {HttpDownloadStatus::Ok, "", total_dl.load(), total_bytes > 0 ? total_bytes : total_dl.load(), used_conns, parallel, false};
+            std::atomic<std::uint64_t> total_dl{0};
+            std::atomic<bool> int_cancel{false}, any_io{false}, any_net{false};
+            std::mutex prog_mu;
+            std::uint64_t last_rep = 0;
+            auto last_tp = std::chrono::steady_clock::now();
+
+            auto run_segment = [&](bool ranged, std::uint64_t start, std::uint64_t end) {
+                @autoreleasepool {
+                    AppleTaskState st{fd, end, start, total_bytes, ranged, false, 0,
+                                      &total_dl, cancel_flag, &int_cancel, on_progress ? &on_progress : nullptr,
+                                      &prog_mu, &last_rep, &last_tp, dispatch_semaphore_create(0), nil};
+                    AVFDownloadTaskDelegate * del = [[AVFDownloadTaskDelegate alloc] init];
+                    del.state = &st;
+                    NSURLSession * sess = [NSURLSession sessionWithConfiguration:cfg delegate:del delegateQueue:nil];
+                    NSMutableURLRequest * req = [NSMutableURLRequest requestWithURL:eff_url];
+                    if (ranged) [req setValue:[NSString stringWithFormat:@"bytes=%llu-%llu",
+                                               static_cast<unsigned long long>(start), static_cast<unsigned long long>(end)]
+                           forHTTPHeaderField:@"Range"];
+                    [[sess dataTaskWithRequest:req] resume];
+                    dispatch_semaphore_wait(st.done_sem, DISPATCH_TIME_FOREVER);
+                    [sess finishTasksAndInvalidate];
+                    if (st.io_error) any_io.store(true);
+                    if (st.net_error != nil || (ranged ? (st.status_code != 206 || st.cur_offset <= end) : (st.status_code < 200 || st.status_code >= 300)))
+                        any_net.store(true);
+                }
+            };
+
+            std::uint32_t used_conns = 1;
+            if (!parallel) {
+                run_segment(false, 0, 0);
+            } else {
+                const std::uint64_t seg = (total_bytes + plan.connections - 1) / plan.connections;
+                std::vector<std::thread> workers;
+                for (std::uint32_t i = 0; i < plan.connections; ++i) {
+                    const std::uint64_t s = static_cast<std::uint64_t>(i) * seg;
+                    if (s >= total_bytes) break;
+                    workers.emplace_back(run_segment, true, s, std::min<std::uint64_t>(total_bytes - 1, s + seg - 1));
+                }
+                used_conns = static_cast<std::uint32_t>(workers.size());
+                for (auto & t : workers) if (t.joinable()) t.join();
+            }
+            ::close(fd);
+
+            if ((cancel_flag && cancel_flag->load(std::memory_order_relaxed)) || int_cancel.load())
+                return {HttpDownloadStatus::Cancelled, "download cancelled", total_dl.load(), total_bytes, used_conns, parallel, false};
+            if (any_io.load())
+                return {HttpDownloadStatus::Io, "disk write failed", total_dl.load(), total_bytes, used_conns, parallel, false};
+            if (!any_net.load() && (!parallel || total_dl.load() >= total_bytes)) {
+                if (on_progress) on_progress(total_dl.load(), total_bytes > 0 ? total_bytes : total_dl.load());
+                return {HttpDownloadStatus::Ok, "", total_dl.load(), total_bytes > 0 ? total_bytes : total_dl.load(), used_conns, parallel, false};
+            }
+            if (attempt < max_tries) {
+                const int wait_ms = 400 * (1 << (attempt - 1));
+                for (int t = 0; t < wait_ms; t += 25) {
+                    if (cancel_flag && cancel_flag->load(std::memory_order_relaxed))
+                        return {HttpDownloadStatus::Cancelled, "download cancelled", total_dl.load(), total_bytes, used_conns, parallel, false};
+                    std::this_thread::sleep_for(std::chrono::milliseconds(std::min(25, wait_ms - t)));
+                }
+            }
+        }
+        return {HttpDownloadStatus::Network, "NSURLSession download failed after retries", 0, total_bytes, 1, parallel, false};
     }
 }
 

@@ -191,6 +191,7 @@ avf_status_t avf_balbal_transcribe_ex(
     if (!mel_cache && !assistvoxflow::core::valid_speech_pcm(samples_16k_f32, n_samples)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Balbal PCM input must be finite and within [-16, 16]");
     }
+    try {
     if (n_samples > assistvoxflow::stt::balbal_max_single_pass_samples) {
         // Automatically split long audio on lowest-RMS silence boundaries inside [45s..55s].
         std::memset(out_result, 0, sizeof(*out_result));
@@ -238,8 +239,10 @@ avf_status_t avf_balbal_transcribe_ex(
                 language,
                 nullptr);
             if (st != AVF_OK) {
+                avf_stt_result_free(&part);
                 return st;
             }
+            bool had_text = false;
             if (part.text && part.text[0] != '\0') {
                 std::string_view piece(part.text);
                 while (!piece.empty() && std::isspace(static_cast<unsigned char>(piece.front()))) piece.remove_prefix(1);
@@ -247,9 +250,10 @@ avf_status_t avf_balbal_transcribe_ex(
                 if (!piece.empty()) {
                     if (!combined.empty()) combined.push_back(' ');
                     combined.append(piece.data(), piece.size());
+                    had_text = true;
                 }
             }
-            if (detected_lang.empty() && part.language[0] != '\0') {
+            if (had_text && detected_lang.empty() && part.language[0] != '\0') {
                 detected_lang = part.language;
             }
             avf_stt_result_free(&part);
@@ -260,10 +264,9 @@ avf_status_t avf_balbal_transcribe_ex(
             return assistvoxflow::core::fail(AVF_ERR_RUNTIME, "Out of memory allocating transcript string");
         }
         std::snprintf(out_result->language, sizeof(out_result->language), "%s",
-                      detected_lang.empty() ? balbal_output_language(language ? language : "", {}) : detected_lang.c_str());
+                      detected_lang.empty() ? balbal_output_language(language ? language : "", combined) : detected_lang.c_str());
         return AVF_OK;
     }
-    try {
     std::memset(out_result, 0, sizeof(*out_result));
     const std::string_view requested_language = language ? language : "";
     auto set_empty_ok = [&]() -> avf_status_t {

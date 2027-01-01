@@ -183,12 +183,49 @@ private:
         }
 
         if (path == "/redir.bin") {
+            const std::string body = "<html><body>Moved to /flaky.bin</body></html>";
             const std::string resp =
                 "HTTP/1.1 302 Found\r\n"
                 "Location: /flaky.bin\r\n"
-                "Content-Length: 0\r\n"
-                "Connection: close\r\n\r\n";
+                "Content-Type: text/html\r\n"
+                "Content-Length: " + std::to_string(body.size()) + "\r\n"
+                "Connection: close\r\n\r\n" + body;
             send_all(client, resp.data(), resp.size());
+            close_sock(client);
+            return;
+        }
+
+        if (path == "/badproxy.bin") {
+            // Broken proxy: advertises Accept-Ranges + returns 206 with Content-Range starting at 0
+            // even when asked for a non-zero offset! Downloader must detect mismatch and fall back safely.
+            if (method == "HEAD") {
+                const std::string hdr =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Accept-Ranges: bytes\r\n"
+                    "Content-Length: " + std::to_string(payload_.size()) + "\r\n"
+                    "Connection: close\r\n\r\n";
+                send_all(client, hdr.data(), hdr.size());
+                close_sock(client);
+                return;
+            }
+            if (has_range) {
+                const std::string hdr =
+                    "HTTP/1.1 206 Partial Content\r\n"
+                    "Content-Range: bytes 0-" + std::to_string(payload_.size() - 1) + "/" +
+                    std::to_string(payload_.size()) + "\r\n"
+                    "Content-Length: " + std::to_string(payload_.size()) + "\r\n"
+                    "Connection: close\r\n\r\n";
+                send_all(client, hdr.data(), hdr.size());
+                send_all(client, payload_.data(), payload_.size());
+                close_sock(client);
+                return;
+            }
+            const std::string hdr =
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Length: " + std::to_string(payload_.size()) + "\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(client, hdr.data(), hdr.size());
+            send_all(client, payload_.data(), payload_.size());
             close_sock(client);
             return;
         }
@@ -395,7 +432,16 @@ int main() {
         check(read_file_bytes(part) == payload, "redirect+retry payload mismatch");
     }
 
-    // 6. Concurrent multi-file downloads
+    // 6. Broken proxy returning 206 with mismatched Content-Range start offset -> safe single-stream fallback
+    {
+        const auto part = tmp / "badproxy.part";
+        auto res = http_download_file(base + "/badproxy.bin", part, opts, nullptr, {});
+        check(res.ok(), res.message.c_str());
+        check(!res.used_parallel, "mismatched Content-Range start must fall back to single-stream");
+        check(read_file_bytes(part) == payload, "badproxy fallback payload mismatch");
+    }
+
+    // 7. Concurrent multi-file downloads
     {
         const auto p1 = tmp / "c1.part";
         const auto p2 = tmp / "c2.part";

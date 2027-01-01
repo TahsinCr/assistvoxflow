@@ -21,6 +21,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- Hardened `src/core/http_downloader.cpp` and `src/core/http_downloader_apple.mm`: discard `3xx` redirect bodies cleanly instead of aborting/corrupting `.part`, validate `Content-Range` start offsets on `206 Partial Content`, delete sparse preallocated `.part` and force offset `0` when falling back from parallel to single-stream (preventing stale-file `416` silent corruption, covered by `/badproxy.bin` regression test), skip redundant `Range` probes after `401`/`404`/`410`, and track `active_download_count()` plus disk-space/retry handling on iOS `NSURLSession`.
+- Guarded all `avf_model_*` `extern "C"` entrypoints (`src/api/c_api.cpp`) and `avf_balbal_transcribe_ex()`'s long-audio chunking branch (`src/models/balbal/balbal.cpp`) against uncaught C++ exceptions and throwing `std::filesystem` calls; defensively freed partial results on error and avoided locking detected language on leading silent chunks.
+- Fixed `avf_audio_list_devices()` (`src/audio/audio_io.cpp`) so `is_loopback` is only set for capture devices and uses case-insensitive matching covering `monitor of `, `.monitor`, `loopback`, `stereo mix`, `what u hear`, `wave out mix`, `blackhole`, `vb-cable`, and `soundflower`.
 - Ignored `SIGPIPE` (and used `MSG_NOSIGNAL` on Linux) in `tests/http_downloader_test.cpp`'s mock HTTP server so mid-download cancel/probe aborts never raise `SIGPIPE` on macOS/POSIX.
 - Switched default `avf_webrtc_ap_src` `FetchContent` source in `cmake/Deps.cmake` from GitLab web archive URL (`/-/archive/...tar.gz`) to direct upstream `GIT_REPOSITORY` (`https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git`) pinned to `AVF_WEBRTC_AP_VERSION` (preserving `AVF_WEBRTC_AP_ARCHIVE` SHA-256 verification for offline builds) so CI runners avoid unstable/throttled GitLab archive responses.
 
