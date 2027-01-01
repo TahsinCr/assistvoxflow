@@ -34,6 +34,7 @@ export interface AudioDeviceInfo {
   isCapture: boolean;
   isPlayback: boolean;
   isDefault: boolean;
+  isLoopback: boolean;
   name: string;
 }
 

@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn runtime_version_caps_catalog_and_memory() {
-        assert_eq!(version(), "1.5.0");
+        assert_eq!(version(), "1.5.1");
         let caps = capabilities().expect("capabilities");
         assert_eq!(caps.abi_version, sys::AVF_ABI_VERSION);
         let hw = hardware_profile().expect("hardware_profile");

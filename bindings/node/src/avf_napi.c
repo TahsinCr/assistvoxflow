@@ -449,6 +449,7 @@ static napi_value js_list_audio_devices(napi_env env, napi_callback_info info) {
         set_prop_bool(env, d, "isCapture", devs[i].is_capture);
         set_prop_bool(env, d, "isPlayback", devs[i].is_playback);
         set_prop_bool(env, d, "isDefault", devs[i].is_default);
+        set_prop_bool(env, d, "isLoopback", devs[i].is_loopback);
         set_prop_str(env, d, "name", devs[i].name);
         napi_set_element(env, arr, (uint32_t)i, d);
     }

@@ -23,11 +23,11 @@ extern "C" {
 #  define AVF_API
 #endif
 
-#define AVF_VERSION_STRING "1.5.0"
+#define AVF_VERSION_STRING "1.5.1"
 
 #define AVF_ABI_VERSION_MAJOR 1
 #define AVF_ABI_VERSION_MINOR 5
-#define AVF_ABI_VERSION_PATCH 0
+#define AVF_ABI_VERSION_PATCH 1
 #define AVF_ABI_VERSION \
     (((uint32_t)AVF_ABI_VERSION_MAJOR << 16) | \
      ((uint32_t)AVF_ABI_VERSION_MINOR << 8)  | \

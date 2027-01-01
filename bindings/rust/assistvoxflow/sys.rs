@@ -4,7 +4,7 @@ use std::os::raw::{c_char, c_int, c_void};
 
 pub const AVF_ABI_VERSION_MAJOR: u32 = 1;
 pub const AVF_ABI_VERSION_MINOR: u32 = 5;
-pub const AVF_ABI_VERSION_PATCH: u32 = 0;
+pub const AVF_ABI_VERSION_PATCH: u32 = 1;
 pub const AVF_ABI_VERSION: u32 =
     (AVF_ABI_VERSION_MAJOR << 16) | (AVF_ABI_VERSION_MINOR << 8) | AVF_ABI_VERSION_PATCH;
 

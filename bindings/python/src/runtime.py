@@ -97,6 +97,7 @@ def list_audio_devices(capture: bool = True) -> list[AudioDeviceInfo]:
             is_playback=bool(arr[i].is_playback),
             is_default=bool(arr[i].is_default),
             name=arr[i].name.decode("utf-8", errors="replace"),
+            is_loopback=bool(arr[i].is_loopback),
         )
         for i in range(min(n.value, len(arr)))
     ]

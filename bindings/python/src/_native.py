@@ -212,6 +212,7 @@ class AvfAudioDeviceInfo(Structure):
         ("is_capture", c_bool),
         ("is_playback", c_bool),
         ("is_default", c_bool),
+        ("is_loopback", c_bool),
         ("name", c_char * 256),
     ]
 

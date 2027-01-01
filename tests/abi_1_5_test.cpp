@@ -26,7 +26,7 @@ void check(bool cond, const char * msg) {
 
 int main() {
     // 1. Version & ABI
-    check(std::strcmp(avf_version(), "1.5.0") == 0, "expected version 1.5.0");
+    check(std::strcmp(avf_version(), "1.5.1") == 0, "expected version 1.5.1");
     check(avf_abi_version() == AVF_ABI_VERSION, "ABI version mismatch");
 
     // 2. Embedded catalog v2

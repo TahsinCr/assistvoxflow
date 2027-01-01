@@ -208,11 +208,11 @@ mod tests {
 
     #[test]
     fn metadata_and_url_match_version() {
-        assert_eq!(VERSION, "1.5.0");
+        assert_eq!(VERSION, "1.5.1");
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             assert_eq!(
                 npm_tarball_url().as_deref(),
-                Some("https://registry.npmjs.org/@tahsincr/assistvoxflow-cuda-linux-x64/-/assistvoxflow-cuda-linux-x64-1.5.0.tgz")
+                Some("https://registry.npmjs.org/@tahsincr/assistvoxflow-cuda-linux-x64/-/assistvoxflow-cuda-linux-x64-1.5.1.tgz")
             );
         }
         assert!(cache_dir().to_string_lossy().contains(VERSION));

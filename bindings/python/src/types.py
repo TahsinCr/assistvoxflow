@@ -55,6 +55,7 @@ class AudioDeviceInfo:
     is_playback: bool
     is_default: bool
     name: str
+    is_loopback: bool = False
 
 
 @dataclass(frozen=True, slots=True)
