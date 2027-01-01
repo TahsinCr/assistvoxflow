@@ -103,7 +103,7 @@ def run_subproc(cmd: list[str], label: str) -> None:
 
 
 def main() -> int:
-    os.environ.setdefault("ASSISTVOXFLOW_CACHE", str(MODELS_DIR))
+    os.environ.setdefault("ASSISTVOXFLOW_CACHE_DIR", str(MODELS_DIR.parent))
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     test_python_pipeline()
     run_subproc(["node", str(ROOT / "tools" / "e2e" / "run_e2e.mjs")], "Node.js E2E")

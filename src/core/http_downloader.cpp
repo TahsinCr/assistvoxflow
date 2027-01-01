@@ -5,7 +5,6 @@
 #include "core/http_downloader.hpp"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -17,7 +16,6 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -50,25 +48,18 @@ namespace assistvoxflow::core::detail {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Global active-download coordinator & hardware profiler
-// ---------------------------------------------------------------------------
 std::atomic<std::uint32_t> g_active_downloads{0};
 
 struct ActiveDownloadGuard {
     std::uint32_t snapshot = 1;
-    ActiveDownloadGuard() noexcept {
-        snapshot = g_active_downloads.fetch_add(1, std::memory_order_acq_rel) + 1;
-    }
-    ~ActiveDownloadGuard() noexcept {
-        g_active_downloads.fetch_sub(1, std::memory_order_acq_rel);
-    }
+    ActiveDownloadGuard() noexcept : snapshot(g_active_downloads.fetch_add(1, std::memory_order_acq_rel) + 1) {}
+    ~ActiveDownloadGuard() noexcept { g_active_downloads.fetch_sub(1, std::memory_order_acq_rel); }
     ActiveDownloadGuard(const ActiveDownloadGuard &) = delete;
     ActiveDownloadGuard & operator=(const ActiveDownloadGuard &) = delete;
 };
 
 struct SystemHardware {
-    std::uint32_t cpu_cores = 1;
+    std::uint32_t cpu_cores = 2;
     std::uint64_t total_ram_mb = 4096;
     bool is_mobile = false;
 };
@@ -78,28 +69,18 @@ SystemHardware detect_system_hardware() {
         SystemHardware h;
         const unsigned hc = std::thread::hardware_concurrency();
         h.cpu_cores = hc > 0 ? static_cast<std::uint32_t>(hc) : 2u;
-
 #if defined(_WIN32)
         MEMORYSTATUSEX ms{};
         ms.dwLength = sizeof(ms);
-        if (GlobalMemoryStatusEx(&ms)) {
-            h.total_ram_mb = static_cast<std::uint64_t>(ms.ullTotalPhys / (1024ULL * 1024ULL));
-        }
+        if (GlobalMemoryStatusEx(&ms)) h.total_ram_mb = static_cast<std::uint64_t>(ms.ullTotalPhys >> 20);
 #elif defined(__APPLE__)
-        std::uint64_t mem_bytes = 0;
-        std::size_t sz = sizeof(mem_bytes);
-        if (::sysctlbyname("hw.memsize", &mem_bytes, &sz, nullptr, 0) == 0 && mem_bytes > 0) {
-            h.total_ram_mb = mem_bytes / (1024ULL * 1024ULL);
-        }
+        std::uint64_t mem = 0;
+        std::size_t sz = sizeof(mem);
+        if (::sysctlbyname("hw.memsize", &mem, &sz, nullptr, 0) == 0 && mem > 0) h.total_ram_mb = mem >> 20;
 #else
-        const long pages = ::sysconf(_SC_PHYS_PAGES);
-        const long page_sz = ::sysconf(_SC_PAGE_SIZE);
-        if (pages > 0 && page_sz > 0) {
-            h.total_ram_mb = (static_cast<std::uint64_t>(pages) *
-                              static_cast<std::uint64_t>(page_sz)) / (1024ULL * 1024ULL);
-        }
+        const long pages = ::sysconf(_SC_PHYS_PAGES), psz = ::sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && psz > 0) h.total_ram_mb = (static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(psz)) >> 20;
 #endif
-
 #if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
         h.is_mobile = true;
 #else
@@ -115,27 +96,22 @@ bool is_cancelled(const std::atomic<bool> * flag) noexcept {
 }
 
 bool sleep_cancellable_ms(int total_ms, const std::atomic<bool> * cancel_flag) {
-    constexpr int kStepMs = 25;
-    for (int elapsed = 0; elapsed < total_ms; elapsed += kStepMs) {
+    for (int t = 0; t < total_ms; t += 25) {
         if (is_cancelled(cancel_flag)) return false;
-        const int rem = std::min(kStepMs, total_ms - elapsed);
-        std::this_thread::sleep_for(std::chrono::milliseconds(rem));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(25, total_ms - t)));
     }
     return !is_cancelled(cancel_flag);
 }
 
 std::string to_lower_ascii(std::string_view s) {
     std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
 
 std::string trim_ascii(std::string_view s) {
-    std::size_t a = 0;
-    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    std::size_t b = s.size();
+    std::size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
     return std::string(s.substr(a, b - a));
 }
@@ -144,105 +120,55 @@ std::string sanitize_meta_token(std::string_view s) {
     std::string out;
     out.reserve(s.size());
     for (unsigned char c : s) {
-        if (c >= 0x20 && c <= 0x7e && c != '\r' && c != '\n') {
-            out.push_back(static_cast<char>(c));
-        }
+        if (c >= 0x20 && c <= 0x7e && c != '\r' && c != '\n') out.push_back(static_cast<char>(c));
     }
     return trim_ascii(out);
 }
 
-// ---------------------------------------------------------------------------
-// Disk space check & preallocation
-// ---------------------------------------------------------------------------
-bool check_free_space(
-    const std::filesystem::path & dir,
-    std::uint64_t needed_bytes,
-    bool is_mobile,
-    std::string & err_msg
-) {
-    if (needed_bytes == 0) return true;
+bool check_free_space(const std::filesystem::path & dir, std::uint64_t needed, bool is_mobile, std::string & err) {
+    if (needed == 0) return true;
     std::error_code ec;
     const auto sp = std::filesystem::space(dir, ec);
-    if (ec) return true;  // Best-effort check.
-    const std::uint64_t headroom = (is_mobile && needed_bytes < 64ULL * 1024ULL * 1024ULL)
-        ? (16ULL * 1024ULL * 1024ULL)
-        : (64ULL * 1024ULL * 1024ULL);
-    const std::uint64_t required = needed_bytes + headroom;
-    if (sp.available < required) {
-        err_msg = "insufficient disk space for download (need " +
-                  std::to_string((required + 1048575ULL) / (1024ULL * 1024ULL)) + " MiB, have " +
-                  std::to_string(sp.available / (1024ULL * 1024ULL)) + " MiB)";
+    if (ec) return true;
+    const std::uint64_t headroom = (is_mobile && needed < (64ULL << 20)) ? (16ULL << 20) : (64ULL << 20);
+    if (sp.available < needed + headroom) {
+        err = "insufficient disk space for download (need " +
+              std::to_string((needed + headroom + 1048575ULL) >> 20) + " MiB, have " +
+              std::to_string(sp.available >> 20) + " MiB)";
         return false;
     }
     return true;
 }
 
-bool preallocate_part_file(const std::filesystem::path & part_path, std::uint64_t total_bytes, std::string & err_msg) {
+bool preallocate_part_file(const std::filesystem::path & part_path, std::uint64_t total_bytes, std::string & err) {
 #if defined(_WIN32)
-    HANDLE h = CreateFileW(
-        part_path.wstring().c_str(),
-        GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        err_msg = "failed to create temp file for writing";
-        return false;
-    }
+    HANDLE h = CreateFileW(part_path.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = "failed to create temp file"; return false; }
+    bool ok = true;
     if (total_bytes > 0) {
         LARGE_INTEGER li{};
         li.QuadPart = static_cast<LONGLONG>(total_bytes);
-        if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) {
-            CloseHandle(h);
-            err_msg = "failed to preallocate temp file";
-            return false;
-        }
+        ok = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) && SetEndOfFile(h);
+        if (!ok) err = "failed to preallocate temp file";
     }
     CloseHandle(h);
-    return true;
+    return ok;
 #else
     const int fd = ::open(part_path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
-    if (fd < 0) {
-        err_msg = "failed to create temp file for writing";
-        return false;
-    }
+    if (fd < 0) { err = "failed to create temp file"; return false; }
     bool ok = true;
     if (total_bytes > 0) {
 #  if defined(__linux__) && !defined(__ANDROID__)
         const int frc = ::posix_fallocate(fd, 0, static_cast<off_t>(total_bytes));
-        if (frc != 0) {
-            if (frc == ENOSPC) {
-                ok = false;
-                err_msg = "insufficient disk space while preallocating temp file";
-            } else {
-                // Fallback for filesystems that do not support posix_fallocate (e.g. FAT/tmpfs).
-                if (::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) {
-                    ok = false;
-                    err_msg = "failed to preallocate temp file";
-                }
-            }
-        }
+        if (frc == ENOSPC) { ok = false; err = "insufficient disk space while preallocating temp file"; }
+        else if (frc != 0 && ::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) { ok = false; err = "failed to preallocate temp file"; }
 #  elif defined(__APPLE__)
-        fstore_t store{};
-        store.fst_flags = F_ALLOCATECONTIG;
-        store.fst_posmode = F_PEOFPOSMODE;
-        store.fst_offset = 0;
-        store.fst_length = static_cast<off_t>(total_bytes);
-        if (::fcntl(fd, F_PREALLOCATE, &store) == -1) {
-            store.fst_flags = F_ALLOCATEALL;
-            ::fcntl(fd, F_PREALLOCATE, &store);
-        }
-        if (::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) {
-            ok = false;
-            err_msg = "failed to preallocate temp file";
-        }
+        fstore_t st{F_ALLOCATECONTIG, F_PEOFPOSMODE, 0, static_cast<off_t>(total_bytes), 0};
+        if (::fcntl(fd, F_PREALLOCATE, &st) == -1) { st.fst_flags = F_ALLOCATEALL; ::fcntl(fd, F_PREALLOCATE, &st); }
+        if (::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) { ok = false; err = "failed to preallocate temp file"; }
 #  else
-        if (::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) {
-            ok = false;
-            err_msg = "failed to preallocate temp file";
-        }
+        if (::ftruncate(fd, static_cast<off_t>(total_bytes)) != 0) { ok = false; err = "failed to preallocate temp file"; }
 #  endif
     }
     ::close(fd);
@@ -250,25 +176,13 @@ bool preallocate_part_file(const std::filesystem::path & part_path, std::uint64_
 #endif
 }
 
-// ---------------------------------------------------------------------------
-// Crash-safe segmented resume metadata (.part.meta)
-// ---------------------------------------------------------------------------
 struct DownloadChunk {
-    std::uint64_t start = 0;
-    std::uint64_t end = 0;   // inclusive
-    std::uint64_t done = 0;  // bytes written in [start, end]
+    std::uint64_t start = 0, end = 0, done = 0;
     std::uint32_t retries = 0;
     bool in_flight = false;
-
-    [[nodiscard]] std::uint64_t length() const noexcept {
-        return (end >= start) ? (end - start + 1) : 0;
-    }
-    [[nodiscard]] bool finished() const noexcept {
-        return done >= length();
-    }
-    [[nodiscard]] std::uint64_t next_offset() const noexcept {
-        return start + done;
-    }
+    [[nodiscard]] std::uint64_t length() const noexcept { return (end >= start) ? (end - start + 1) : 0; }
+    [[nodiscard]] bool finished() const noexcept { return done >= length(); }
+    [[nodiscard]] std::uint64_t next_offset() const noexcept { return start + done; }
 };
 
 struct SegmentMeta {
@@ -283,40 +197,32 @@ std::filesystem::path meta_path_for(const std::filesystem::path & part_path) {
 
 bool load_segment_meta(const std::filesystem::path & part_path, SegmentMeta & out) {
     std::ifstream ifs(meta_path_for(part_path), std::ios::binary);
-    if (!ifs) return false;
     std::string line;
-    if (!std::getline(ifs, line) || trim_ascii(line) != "v1") return false;
-
+    if (!ifs || !std::getline(ifs, line) || trim_ascii(line) != "v1") return false;
     SegmentMeta m;
-    std::size_t expected_count = 0;
+    std::size_t expected = 0;
     while (std::getline(ifs, line)) {
         const std::string t = trim_ascii(line);
         if (t.empty()) continue;
-        if (t.rfind("total=", 0) == 0) {
-            m.total_bytes = std::strtoull(t.c_str() + 6, nullptr, 10);
-        } else if (t.rfind("etag=", 0) == 0) {
-            m.etag = sanitize_meta_token(std::string_view(t).substr(5));
-        } else if (t.rfind("count=", 0) == 0) {
-            expected_count = static_cast<std::size_t>(std::strtoull(t.c_str() + 6, nullptr, 10));
-            if (expected_count == 0 || expected_count > 1024) return false;
-            m.chunks.reserve(expected_count);
+        if (t.rfind("total=", 0) == 0) m.total_bytes = std::strtoull(t.c_str() + 6, nullptr, 10);
+        else if (t.rfind("etag=", 0) == 0) m.etag = sanitize_meta_token(std::string_view(t).substr(5));
+        else if (t.rfind("count=", 0) == 0) {
+            expected = static_cast<std::size_t>(std::strtoull(t.c_str() + 6, nullptr, 10));
+            if (expected == 0 || expected > 1024) return false;
+            m.chunks.reserve(expected);
         } else {
             DownloadChunk c;
-            char * p1 = nullptr;
-            char * p2 = nullptr;
-            char * p3 = nullptr;
+            char * p1 = nullptr, * p2 = nullptr, * p3 = nullptr;
             c.start = std::strtoull(t.c_str(), &p1, 10);
-            if (!p1 || *p1 == '\0') return false;
+            if (!p1 || !*p1) return false;
             c.end = std::strtoull(p1, &p2, 10);
-            if (!p2 || *p2 == '\0') return false;
+            if (!p2 || !*p2) return false;
             c.done = std::strtoull(p2, &p3, 10);
             if (c.end < c.start || c.done > c.length()) return false;
             m.chunks.push_back(c);
         }
     }
-    if (m.total_bytes == 0 || m.chunks.empty() || m.chunks.size() != expected_count) return false;
-
-    // Validate full contiguous coverage [0, total_bytes - 1]
+    if (m.total_bytes == 0 || m.chunks.size() != expected) return false;
     std::uint64_t cursor = 0;
     for (const auto & c : m.chunks) {
         if (c.start != cursor || c.end >= m.total_bytes) return false;
@@ -333,127 +239,27 @@ void save_segment_meta(const std::filesystem::path & part_path, const SegmentMet
     {
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs) return;
-        ofs << "v1\n"
-            << "total=" << meta.total_bytes << "\n"
-            << "etag=" << sanitize_meta_token(meta.etag) << "\n"
-            << "count=" << meta.chunks.size() << "\n";
-        for (const auto & c : meta.chunks) {
-            ofs << c.start << ' ' << c.end << ' ' << c.done << '\n';
-        }
-        ofs.flush();
-        if (!ofs) return;
+        ofs << "v1\ntotal=" << meta.total_bytes << "\netag=" << sanitize_meta_token(meta.etag)
+            << "\ncount=" << meta.chunks.size() << "\n";
+        for (const auto & c : meta.chunks) ofs << c.start << ' ' << c.end << ' ' << c.done << '\n';
+        if (!ofs.flush()) return;
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, mp, ec);
-    if (ec) {
-        std::filesystem::remove(mp, ec);
-        ec.clear();
-        std::filesystem::rename(tmp, mp, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
-    }
+    if (!atomic_replace_file(tmp, mp, ec)) std::filesystem::remove(tmp, ec);
 }
 
 std::vector<DownloadChunk> build_chunk_plan(std::uint64_t total_bytes, std::uint64_t chunk_bytes) {
     std::vector<DownloadChunk> chunks;
-    if (total_bytes == 0) return chunks;
     const std::uint64_t step = std::max<std::uint64_t>(chunk_bytes, 16ULL * 1024ULL);
-    std::uint64_t offset = 0;
-    while (offset < total_bytes) {
-        const std::uint64_t remaining = total_bytes - offset;
-        const std::uint64_t len = (remaining <= step + (step / 4)) ? remaining : step;
-        DownloadChunk c;
-        c.start = offset;
-        c.end = offset + len - 1;
-        c.done = 0;
-        chunks.push_back(c);
-        offset += len;
+    for (std::uint64_t off = 0; off < total_bytes;) {
+        const std::uint64_t rem = total_bytes - off;
+        const std::uint64_t len = (rem <= step + (step / 4)) ? rem : step;
+        chunks.push_back({off, off + len - 1, 0, 0, false});
+        off += len;
     }
     return chunks;
 }
 
-// ---------------------------------------------------------------------------
-// Monotonic throttled progress reporter (thread-safe)
-// ---------------------------------------------------------------------------
-class ProgressTracker {
-public:
-    ProgressTracker(
-        std::uint64_t initial_downloaded,
-        std::uint64_t total_bytes,
-        const HttpProgressFn & cb,
-        const std::atomic<bool> * external_cancel
-    ) : downloaded_(initial_downloaded),
-        total_(total_bytes),
-        cb_(cb),
-        external_cancel_(external_cancel),
-        last_reported_(initial_downloaded),
-        last_tp_(std::chrono::steady_clock::now()) {}
-
-    void set_total(std::uint64_t total) noexcept {
-        total_.store(total, std::memory_order_relaxed);
-    }
-
-    void reset_downloaded(std::uint64_t value) noexcept {
-        downloaded_.store(value, std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lk(mu_);
-        last_reported_ = value;
-        last_tp_ = std::chrono::steady_clock::now();
-    }
-
-    [[nodiscard]] bool cancelled() const noexcept {
-        return internal_cancel_.load(std::memory_order_relaxed) || is_cancelled(external_cancel_);
-    }
-
-    void request_cancel() noexcept {
-        internal_cancel_.store(true, std::memory_order_relaxed);
-    }
-
-    [[nodiscard]] std::uint64_t downloaded() const noexcept {
-        return downloaded_.load(std::memory_order_relaxed);
-    }
-
-    [[nodiscard]] std::uint64_t total() const noexcept {
-        return total_.load(std::memory_order_relaxed);
-    }
-
-    bool add_bytes(std::uint64_t delta, bool force = false) {
-        const std::uint64_t cur = downloaded_.fetch_add(delta, std::memory_order_relaxed) + delta;
-        if (cancelled()) return false;
-        if (!cb_) return true;
-        const std::uint64_t tot = total_.load(std::memory_order_relaxed);
-        const bool done = (tot > 0 && cur >= tot);
-        std::lock_guard<std::mutex> lk(mu_);
-        const auto now = std::chrono::steady_clock::now();
-        const bool elapsed = (now - last_tp_) >= std::chrono::milliseconds(100);
-        const bool step = (cur >= last_reported_ + (512ULL * 1024ULL));
-        if (force || done || (cur > last_reported_ && (elapsed || step))) {
-            last_reported_ = cur;
-            last_tp_ = now;
-            if (!cb_(cur, tot)) {
-                internal_cancel_.store(true, std::memory_order_relaxed);
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool emit_now() {
-        return add_bytes(0, true);
-    }
-
-private:
-    std::atomic<std::uint64_t> downloaded_{0};
-    std::atomic<std::uint64_t> total_{0};
-    std::atomic<bool> internal_cancel_{false};
-    const HttpProgressFn & cb_;
-    const std::atomic<bool> * external_cancel_ = nullptr;
-    std::mutex mu_;
-    std::uint64_t last_reported_ = 0;
-    std::chrono::steady_clock::time_point last_tp_;
-};
-
-// ---------------------------------------------------------------------------
-// Server capability probe result
-// ---------------------------------------------------------------------------
 struct ProbeInfo {
     bool reachable = false;
     bool retryable = false;
@@ -465,29 +271,192 @@ struct ProbeInfo {
     std::string error_message;
 };
 
-// Parse "Content-Range: bytes 0-0/12345" -> returns total (12345) or 0 if unknown.
 std::uint64_t parse_content_range_total(std::string_view val) {
     const std::size_t slash = val.rfind('/');
     if (slash == std::string_view::npos || slash + 1 >= val.size()) return 0;
-    const std::string total_str = trim_ascii(val.substr(slash + 1));
-    if (total_str.empty() || total_str == "*") return 0;
+    const std::string s = trim_ascii(val.substr(slash + 1));
+    if (s.empty() || s == "*") return 0;
     char * endp = nullptr;
-    const unsigned long long v = std::strtoull(total_str.c_str(), &endp, 10);
-    if (!endp || endp == total_str.c_str()) return 0;
-    return static_cast<std::uint64_t>(v);
+    const unsigned long long v = std::strtoull(s.c_str(), &endp, 10);
+    return (endp && endp != s.c_str()) ? static_cast<std::uint64_t>(v) : 0;
 }
+
+class ProgressTracker {
+public:
+    ProgressTracker(std::uint64_t init, std::uint64_t total, const HttpProgressFn & cb, const std::atomic<bool> * ext_cancel)
+        : downloaded_(init), total_(total), cb_(cb), ext_cancel_(ext_cancel),
+          last_reported_(init), last_tp_(std::chrono::steady_clock::now()) {}
+
+    void set_total(std::uint64_t t) noexcept { total_.store(t, std::memory_order_relaxed); }
+    void reset_downloaded(std::uint64_t v) noexcept {
+        downloaded_.store(v, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(mu_);
+        last_reported_ = v;
+        last_tp_ = std::chrono::steady_clock::now();
+    }
+    [[nodiscard]] bool cancelled() const noexcept {
+        return internal_cancel_.load(std::memory_order_relaxed) || is_cancelled(ext_cancel_);
+    }
+    [[nodiscard]] std::uint64_t total() const noexcept { return total_.load(std::memory_order_relaxed); }
+
+    bool add_bytes(std::uint64_t delta, bool force = false) {
+        const std::uint64_t cur = downloaded_.fetch_add(delta, std::memory_order_relaxed) + delta;
+        if (cancelled()) return false;
+        if (!cb_) return true;
+        const std::uint64_t tot = total_.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto now = std::chrono::steady_clock::now();
+        if (force || (tot > 0 && cur >= tot) ||
+            (cur > last_reported_ && ((now - last_tp_) >= std::chrono::milliseconds(100) || cur >= last_reported_ + (512ULL << 10)))) {
+            last_reported_ = cur;
+            last_tp_ = now;
+            if (!cb_(cur, tot)) {
+                internal_cancel_.store(true, std::memory_order_relaxed);
+                return false;
+            }
+        }
+        return true;
+    }
+    bool emit_now() { return add_bytes(0, true); }
+
+private:
+    std::atomic<std::uint64_t> downloaded_{0}, total_{0};
+    std::atomic<bool> internal_cancel_{false};
+    const HttpProgressFn & cb_;
+    const std::atomic<bool> * ext_cancel_ = nullptr;
+    std::mutex mu_;
+    std::uint64_t last_reported_ = 0;
+    std::chrono::steady_clock::time_point last_tp_;
+};
 
 #if !defined(AVF_USE_NSURLSESSION)
 
+// Shared parallel session setup & finalization (used by both WinHTTP and curl_multi)
+enum class PrepState { Ready, AlreadyDone, Error };
+
+PrepState prepare_parallel_session(
+    const ProbeInfo & probe,
+    const std::filesystem::path & part_path,
+    const HardwareDownloadPlan & plan,
+    SegmentMeta & meta,
+    std::uint64_t & out_initial_done,
+    bool & out_resumed,
+    HttpDownloadResult & out_result
+) {
+    std::error_code ec;
+    out_resumed = false;
+    if (std::filesystem::is_regular_file(part_path, ec) &&
+        static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec)) == probe.total_bytes &&
+        load_segment_meta(part_path, meta) &&
+        meta.total_bytes == probe.total_bytes &&
+        (probe.etag.empty() || meta.etag.empty() || meta.etag == probe.etag)) {
+        out_resumed = true;
+    } else {
+        remove_download_metadata(part_path);
+        std::string err;
+        if (!check_free_space(part_path.parent_path(), probe.total_bytes, plan.is_mobile, err) ||
+            !preallocate_part_file(part_path, probe.total_bytes, err)) {
+            out_result.status = HttpDownloadStatus::Io;
+            out_result.message = err;
+            return PrepState::Error;
+        }
+        meta = {probe.total_bytes, probe.etag, build_chunk_plan(probe.total_bytes, plan.chunk_bytes)};
+        save_segment_meta(part_path, meta);
+    }
+    out_initial_done = 0;
+    for (const auto & c : meta.chunks) out_initial_done += c.done;
+    out_resumed = (out_resumed && out_initial_done > 0);
+    if (out_initial_done >= probe.total_bytes) {
+        remove_download_metadata(part_path);
+        out_result.status = HttpDownloadStatus::Ok;
+        out_result.bytes_downloaded = probe.total_bytes;
+        out_result.total_bytes = probe.total_bytes;
+        out_result.connections_used = 1;
+        out_result.resumed = out_resumed;
+        return PrepState::AlreadyDone;
+    }
+    return PrepState::Ready;
+}
+
+HttpDownloadResult finalize_parallel_session(
+    const std::filesystem::path & part_path,
+    const SegmentMeta & meta,
+    std::uint64_t expected_total,
+    std::uint32_t max_conns_seen,
+    bool resumed,
+    bool need_fallback,
+    bool cancelled,
+    HttpDownloadStatus fatal_status,
+    const std::string & fatal_msg,
+    ProgressTracker & tracker,
+    bool & out_fallback_single
+) {
+    HttpDownloadResult res;
+    res.used_parallel = true;
+    res.resumed = resumed;
+    res.total_bytes = expected_total;
+    res.connections_used = max_conns_seen;
+    for (const auto & c : meta.chunks) res.bytes_downloaded += c.done;
+
+    if (need_fallback) {
+        remove_download_metadata(part_path);
+        out_fallback_single = true;
+        res.status = HttpDownloadStatus::Network;
+        res.message = "server ignored Range header";
+        return res;
+    }
+    if (cancelled || fatal_status == HttpDownloadStatus::Cancelled) {
+        save_segment_meta(part_path, meta);
+        res.status = HttpDownloadStatus::Cancelled;
+        res.message = "download cancelled";
+        return res;
+    }
+    if (fatal_status != HttpDownloadStatus::Ok || res.bytes_downloaded < expected_total) {
+        save_segment_meta(part_path, meta);
+        res.status = (fatal_status != HttpDownloadStatus::Ok) ? fatal_status : HttpDownloadStatus::Network;
+        res.message = fatal_msg.empty() ? "incomplete parallel download" : fatal_msg;
+        return res;
+    }
+    remove_download_metadata(part_path);
+    tracker.emit_now();
+    res.status = HttpDownloadStatus::Ok;
+    return res;
+}
+
+template <typename ProbeFn>
+ProbeInfo retry_probe(ProbeFn && fn, std::uint32_t max_retries, const std::atomic<bool> * cancel_flag, bool & out_cancelled) {
+    out_cancelled = false;
+    ProbeInfo probe;
+    const std::uint32_t tries = std::max<std::uint32_t>(1u, max_retries);
+    for (std::uint32_t i = 1; i <= tries; ++i) {
+        if (is_cancelled(cancel_flag)) { out_cancelled = true; return probe; }
+        probe = fn();
+        if (probe.reachable || !probe.retryable || i == tries) break;
+        if (!sleep_cancellable_ms(400 * (1 << (i - 1)), cancel_flag)) { out_cancelled = true; return probe; }
+    }
+    return probe;
+}
+
 // ===========================================================================
-// WINDOWS NATIVE WinHTTP PARALLEL ENGINE
+// WINDOWS NATIVE WinHTTP ENGINE
 // ===========================================================================
 #if defined(_WIN32)
 
+struct WinHttpHandle {
+    HINTERNET h = nullptr;
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET handle) noexcept : h(handle) {}
+    ~WinHttpHandle() { reset(); }
+    WinHttpHandle(const WinHttpHandle &) = delete;
+    WinHttpHandle & operator=(const WinHttpHandle &) = delete;
+    void reset(HINTERNET next = nullptr) noexcept { if (h) WinHttpCloseHandle(h); h = next; }
+    explicit operator bool() const noexcept { return h != nullptr; }
+    operator HINTERNET() const noexcept { return h; }
+};
+
 struct ParsedUrlWin {
-    std::wstring host;
+    std::wstring host, path;
     INTERNET_PORT port = INTERNET_DEFAULT_HTTPS_PORT;
-    std::wstring path;
     bool secure = true;
 };
 
@@ -514,69 +483,65 @@ bool parse_url_win(std::string_view url, ParsedUrlWin & out) {
     if (wurl.empty()) return false;
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
-    uc.dwHostNameLength = static_cast<DWORD>(-1);
-    uc.dwUrlPathLength = static_cast<DWORD>(-1);
-    uc.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) {
-        return false;
-    }
+    uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc)) return false;
     out.host.assign(uc.lpszHostName, uc.dwHostNameLength);
     out.path.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
-    if (uc.dwExtraInfoLength > 0) {
-        out.path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
-    }
+    if (uc.dwExtraInfoLength > 0) out.path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     out.port = uc.nPort;
     out.secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
     return !out.host.empty();
 }
 
-std::string query_winhttp_header_utf8(HINTERNET hReq, DWORD query_id, LPCWSTR custom_name = WINHTTP_HEADER_NAME_BY_INDEX) {
+std::string query_win_header(HINTERNET hReq, DWORD id) {
     DWORD sz = 0;
-    WinHttpQueryHeaders(hReq, query_id, custom_name, WINHTTP_NO_OUTPUT_BUFFER, &sz, WINHTTP_NO_HEADER_INDEX);
+    WinHttpQueryHeaders(hReq, id, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &sz, WINHTTP_NO_HEADER_INDEX);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || sz == 0) return {};
     std::wstring buf(sz / sizeof(wchar_t), L'\0');
-    if (!WinHttpQueryHeaders(hReq, query_id, custom_name, buf.data(), &sz, WINHTTP_NO_HEADER_INDEX)) return {};
+    if (!WinHttpQueryHeaders(hReq, id, WINHTTP_HEADER_NAME_BY_INDEX, buf.data(), &sz, WINHTTP_NO_HEADER_INDEX)) return {};
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
     return wide_to_utf8(buf);
 }
 
-std::string query_winhttp_effective_url(HINTERNET hReq, const std::string & fallback) {
+DWORD query_win_status(HINTERNET hReq) {
+    DWORD status = 0, sz = sizeof(status);
+    WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
+    return status;
+}
+
+std::string query_win_effective_url(HINTERNET hReq, const std::string & fallback) {
     DWORD sz = 0;
     WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, nullptr, &sz);
     if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || sz == 0) return fallback;
     std::wstring buf(sz / sizeof(wchar_t), L'\0');
     if (!WinHttpQueryOption(hReq, WINHTTP_OPTION_URL, buf.data(), &sz)) return fallback;
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
-    std::string resolved = wide_to_utf8(buf);
+    const std::string resolved = wide_to_utf8(buf);
     return resolved.empty() ? fallback : resolved;
 }
 
-HINTERNET open_winhttp_session(const std::string & user_agent, DWORD max_conns) {
-    const std::wstring wua = utf8_to_wide(user_agent.empty() ? "AssistVoxFlow/1.5" : user_agent);
-    HINTERNET hSession = WinHttpOpen(
-        wua.c_str(),
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0);
-    if (!hSession) return nullptr;
-    WinHttpSetTimeouts(hSession, 15000, 25000, 30000, 60000);
-    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(hSession, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy));
+HINTERNET open_winhttp_session(const std::string & ua, DWORD max_conns) {
+    const std::wstring wua = utf8_to_wide(ua.empty() ? "AssistVoxFlow/1.5" : ua);
+    HINTERNET s = WinHttpOpen(wua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) return nullptr;
+    WinHttpSetTimeouts(s, 15000, 25000, 30000, 60000);
+    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(s, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
     DWORD conns = std::max<DWORD>(max_conns, 8);
-    WinHttpSetOption(hSession, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &conns, sizeof(conns));
-    WinHttpSetOption(hSession, WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER, &conns, sizeof(conns));
-    return hSession;
+    WinHttpSetOption(s, WINHTTP_OPTION_MAX_CONNS_PER_SERVER, &conns, sizeof(conns));
+    WinHttpSetOption(s, WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER, &conns, sizeof(conns));
+    return s;
 }
 
-bool win_write_at_offset(HANDLE hFile, const std::uint8_t * data, std::size_t len, std::uint64_t offset) {
+bool win_write_at(HANDLE hFile, const std::uint8_t * data, std::size_t len, std::uint64_t offset) {
     if (len == 0) return true;
     LARGE_INTEGER li{};
     li.QuadPart = static_cast<LONGLONG>(offset);
     if (!SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN)) return false;
     while (len > 0) {
-        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len, 16U * 1024U * 1024U));
         DWORD written = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(len, 16U << 20));
         if (!WriteFile(hFile, data, chunk, &written, nullptr) || written == 0) return false;
         data += written;
         len -= written;
@@ -585,415 +550,166 @@ bool win_write_at_offset(HANDLE hFile, const std::uint8_t * data, std::size_t le
 }
 
 ProbeInfo probe_url_win(HINTERNET hSession, const std::string & url) {
-    ProbeInfo info;
-    info.effective_url = url;
     ParsedUrlWin pu;
-    if (!parse_url_win(url, pu)) {
-        info.error_message = "invalid download URL";
-        return info;
-    }
+    if (!parse_url_win(url, pu)) return {false, false, false, 0, 0, url, {}, "invalid download URL"};
 
-    auto run_probe = [&](const wchar_t * verb, const wchar_t * extra_headers) -> bool {
-        HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-        if (!hConnect) {
+    auto run_one = [&](const wchar_t * verb, const wchar_t * hdrs) -> ProbeInfo {
+        ProbeInfo info;
+        info.effective_url = url;
+        WinHttpHandle conn(WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0));
+        if (!conn) { info.retryable = true; info.error_message = "WinHttpConnect failed"; return info; }
+        WinHttpHandle req(WinHttpOpenRequest(conn, verb, pu.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, pu.secure ? WINHTTP_FLAG_SECURE : 0));
+        const DWORD hlen = hdrs ? static_cast<DWORD>(std::wcslen(hdrs)) : 0;
+        if (!req || !WinHttpSendRequest(req, hdrs ? hdrs : WINHTTP_NO_ADDITIONAL_HEADERS, hlen,
+                                        WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(req, nullptr)) {
             info.retryable = true;
-            info.error_message = "WinHttpConnect failed";
-            return false;
+            info.error_message = "WinHTTP probe failed";
+            return info;
         }
-        HINTERNET hReq = WinHttpOpenRequest(
-            hConnect, verb, pu.path.c_str(), nullptr,
-            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-            pu.secure ? WINHTTP_FLAG_SECURE : 0);
-        if (!hReq) {
-            WinHttpCloseHandle(hConnect);
-            info.retryable = true;
-            info.error_message = "WinHttpOpenRequest failed";
-            return false;
-        }
-        const DWORD hlen = extra_headers ? static_cast<DWORD>(std::wcslen(extra_headers)) : 0;
-        const BOOL ok = WinHttpSendRequest(
-            hReq,
-            extra_headers ? extra_headers : WINHTTP_NO_ADDITIONAL_HEADERS,
-            hlen,
-            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(hReq, nullptr);
-        if (!ok) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            info.retryable = true;
-            info.error_message = "WinHTTP probe request failed";
-            return false;
-        }
-
-        DWORD status = 0;
-        DWORD sz = sizeof(status);
-        WinHttpQueryHeaders(
-            hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX);
-        info.http_status = static_cast<long>(status);
-        info.effective_url = query_winhttp_effective_url(hReq, url);
-
-        if (status == 200 || status == 206) {
+        const DWORD st = query_win_status(req);
+        info.http_status = static_cast<long>(st);
+        info.effective_url = query_win_effective_url(req, url);
+        if (st == 200 || st == 206) {
             info.reachable = true;
-            const std::string etag = sanitize_meta_token(query_winhttp_header_utf8(hReq, WINHTTP_QUERY_ETAG));
-            if (!etag.empty()) {
-                info.etag = etag;
-            } else if (info.etag.empty()) {
-                info.etag = sanitize_meta_token(query_winhttp_header_utf8(hReq, WINHTTP_QUERY_LAST_MODIFIED));
-            }
-            if (status == 206) {
-                const std::string cr = query_winhttp_header_utf8(hReq, WINHTTP_QUERY_CONTENT_RANGE);
-                const std::uint64_t cr_total = parse_content_range_total(cr);
-                if (cr_total > 0) {
-                    info.total_bytes = cr_total;
-                    info.supports_range = true;
-                }
+            info.etag = sanitize_meta_token(query_win_header(req, WINHTTP_QUERY_ETAG));
+            if (info.etag.empty()) info.etag = sanitize_meta_token(query_win_header(req, WINHTTP_QUERY_LAST_MODIFIED));
+            if (st == 206) {
+                const std::uint64_t t = parse_content_range_total(query_win_header(req, WINHTTP_QUERY_CONTENT_RANGE));
+                if (t > 0) { info.total_bytes = t; info.supports_range = true; }
             } else {
-                const std::string cl = trim_ascii(query_winhttp_header_utf8(hReq, WINHTTP_QUERY_CONTENT_LENGTH));
-                if (!cl.empty()) {
-                    info.total_bytes = std::strtoull(cl.c_str(), nullptr, 10);
-                }
-                const std::string ar = to_lower_ascii(query_winhttp_header_utf8(hReq, WINHTTP_QUERY_ACCEPT_RANGES));
-                if (ar.find("bytes") != std::string::npos) {
-                    info.supports_range = true;
-                }
+                const std::string cl = trim_ascii(query_win_header(req, WINHTTP_QUERY_CONTENT_LENGTH));
+                if (!cl.empty()) info.total_bytes = std::strtoull(cl.c_str(), nullptr, 10);
+                info.supports_range = to_lower_ascii(query_win_header(req, WINHTTP_QUERY_ACCEPT_RANGES)).find("bytes") != std::string::npos;
             }
         } else {
-            info.retryable = (status == 429 || status >= 500);
-            info.error_message = "HTTP status " + std::to_string(status);
+            info.retryable = (st == 429 || st >= 500);
+            info.error_message = "HTTP status " + std::to_string(st);
         }
-
-        WinHttpCloseHandle(hReq);
-        WinHttpCloseHandle(hConnect);
-        return true;
+        return info;
     };
 
-    // 1. Lightweight HEAD probe
-    run_probe(L"HEAD", nullptr);
-    if (info.reachable && info.supports_range && info.total_bytes > 0) {
-        return info;
-    }
-
-    // 2. Fallback 1-byte Range GET probe (handles servers blocking HEAD or omitting Accept-Ranges on HEAD)
-    if (!info.reachable || !info.supports_range || info.total_bytes == 0) {
-        ProbeInfo saved = info;
-        info = ProbeInfo{};
-        info.effective_url = url;
-        run_probe(L"GET", L"Range: bytes=0-0\r\n");
-        if (!info.reachable && saved.reachable) {
-            info = saved;
-        }
-    }
-    return info;
+    ProbeInfo head = run_one(L"HEAD", nullptr);
+    if (head.reachable && head.supports_range && head.total_bytes > 0) return head;
+    ProbeInfo range = run_one(L"GET", L"Range: bytes=0-0\r\n");
+    return range.reachable ? range : head;
 }
 
 HttpDownloadResult download_single_stream_win(
-    HINTERNET hSession,
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
-    std::uint64_t known_total,
-    const std::string & known_etag,
-    const HardwareDownloadPlan & plan,
-    std::uint32_t max_retries,
-    const std::atomic<bool> * cancel_flag,
-    const HttpProgressFn & on_progress
+    HINTERNET hSession, const std::string & url, const std::filesystem::path & part_path,
+    std::uint64_t resume_from, std::uint64_t known_total, const std::string & known_etag,
+    const HardwareDownloadPlan & plan, std::uint32_t max_retries,
+    const std::atomic<bool> * cancel_flag, const HttpProgressFn & on_progress
 ) {
-    HttpDownloadResult result;
-    result.connections_used = 1;
-    result.used_parallel = false;
-    result.resumed = (resume_from > 0);
-
+    HttpDownloadResult res;
+    res.resumed = (resume_from > 0);
     std::uint64_t offset = resume_from;
     ProgressTracker tracker(offset, known_total, on_progress, cancel_flag);
+    const std::uint32_t tries = std::max<std::uint32_t>(1u, max_retries);
 
-    for (std::uint32_t attempt = 1; attempt <= std::max<std::uint32_t>(1, max_retries); ++attempt) {
-        if (tracker.cancelled()) {
-            result.status = HttpDownloadStatus::Cancelled;
-            result.message = "download cancelled";
-            return result;
-        }
+    for (std::uint32_t attempt = 1; attempt <= tries; ++attempt) {
+        if (tracker.cancelled()) { res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; return res; }
         ParsedUrlWin pu;
-        if (!parse_url_win(url, pu)) {
-            result.status = HttpDownloadStatus::InvalidArg;
-            result.message = "invalid download URL";
-            return result;
-        }
-
-        HINTERNET hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-        if (!hConnect) {
-            if (attempt == max_retries) {
-                result.status = HttpDownloadStatus::Network;
-                result.message = "WinHttpConnect failed";
-                return result;
-            }
+        if (!parse_url_win(url, pu)) { res.status = HttpDownloadStatus::InvalidArg; res.message = "invalid URL"; return res; }
+        WinHttpHandle conn(WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0));
+        WinHttpHandle req(conn ? WinHttpOpenRequest(conn, L"GET", pu.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                    WINHTTP_DEFAULT_ACCEPT_TYPES, pu.secure ? WINHTTP_FLAG_SECURE : 0) : nullptr);
+        const std::wstring hdrs = offset > 0 ? (L"Range: bytes=" + std::to_wstring(offset) + L"-\r\n") : L"";
+        const bool ok = req && WinHttpSendRequest(req, hdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdrs.c_str(),
+                                                  static_cast<DWORD>(hdrs.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+                            && WinHttpReceiveResponse(req, nullptr);
+        if (!ok) {
+            if (attempt == tries) { res.status = HttpDownloadStatus::Network; res.message = "WinHTTP request failed"; return res; }
             if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled";
-                return result;
+                res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; return res;
             }
             continue;
         }
-        HINTERNET hReq = WinHttpOpenRequest(
-            hConnect, L"GET", pu.path.c_str(), nullptr,
-            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-            pu.secure ? WINHTTP_FLAG_SECURE : 0);
-        if (!hReq) {
-            WinHttpCloseHandle(hConnect);
-            if (attempt == max_retries) {
-                result.status = HttpDownloadStatus::Network;
-                result.message = "WinHttpOpenRequest failed";
-                return result;
-            }
-            if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled";
-                return result;
-            }
-            continue;
-        }
-
-        std::wstring headers;
-        if (offset > 0) {
-            headers = L"Range: bytes=" + std::to_wstring(offset) + L"-\r\n";
-        }
-        const BOOL sent = WinHttpSendRequest(
-            hReq,
-            headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
-            headers.empty() ? 0 : static_cast<DWORD>(headers.size()),
-            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(hReq, nullptr);
-        if (!sent) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            if (attempt == max_retries) {
-                result.status = HttpDownloadStatus::Network;
-                result.message = "WinHTTP request failed";
-                return result;
-            }
-            if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled";
-                return result;
-            }
-            continue;
-        }
-
-        DWORD status_code = 0;
-        DWORD sc_sz = sizeof(status_code);
-        WinHttpQueryHeaders(
-            hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_sz, WINHTTP_NO_HEADER_INDEX);
-
-        if (status_code == 416 && offset > 0) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
+        const DWORD st = query_win_status(req);
+        if (st == 416 && offset > 0) {
             remove_download_metadata(part_path);
-            result.status = HttpDownloadStatus::Ok;
-            result.bytes_downloaded = offset;
-            result.total_bytes = known_total > 0 ? known_total : offset;
             tracker.emit_now();
-            return result;
+            res.bytes_downloaded = offset;
+            res.total_bytes = known_total > 0 ? known_total : offset;
+            return res;
         }
-        if (status_code < 200 || status_code >= 300) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            const bool retryable = (status_code == 429 || status_code >= 500);
-            if (!retryable || attempt == max_retries) {
-                result.status = HttpDownloadStatus::Network;
-                result.message = "HTTP status " + std::to_string(status_code);
-                return result;
+        if (st < 200 || st >= 300) {
+            if (!(st == 429 || st >= 500) || attempt == tries) {
+                res.status = HttpDownloadStatus::Network; res.message = "HTTP status " + std::to_string(st); return res;
             }
             if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled";
-                return result;
+                res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; return res;
             }
             continue;
         }
-
-        const bool appending = (offset > 0 && status_code == 206);
-        if (!appending) {
-            offset = 0;
-            tracker.reset_downloaded(0);
-            result.resumed = false;
-        }
-        const std::string cl = trim_ascii(query_winhttp_header_utf8(hReq, WINHTTP_QUERY_CONTENT_LENGTH));
-        const std::uint64_t content_len = cl.empty() ? 0 : std::strtoull(cl.c_str(), nullptr, 10);
-        const std::uint64_t total = (content_len > 0) ? (offset + content_len) : known_total;
+        const bool appending = (offset > 0 && st == 206);
+        if (!appending) { offset = 0; tracker.reset_downloaded(0); res.resumed = false; }
+        const std::string cl = trim_ascii(query_win_header(req, WINHTTP_QUERY_CONTENT_LENGTH));
+        const std::uint64_t total = cl.empty() ? known_total : (offset + std::strtoull(cl.c_str(), nullptr, 10));
         if (total > 0) tracker.set_total(total);
 
         std::string space_err;
         if (total > offset && !check_free_space(part_path.parent_path(), total - offset, plan.is_mobile, space_err)) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            result.status = HttpDownloadStatus::Io;
-            result.message = space_err;
-            return result;
+            res.status = HttpDownloadStatus::Io; res.message = space_err; return res;
         }
-
-        const std::size_t file_buf_sz = plan.is_mobile ? (256 * 1024) : (1024 * 1024);
-        std::vector<char> file_buf(file_buf_sz);
+        std::vector<char> fbuf(plan.is_mobile ? (256 << 10) : (1 << 20)), rbuf(plan.socket_buf_bytes);
         std::ofstream ofs;
-        ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
+        ofs.rdbuf()->pubsetbuf(fbuf.data(), static_cast<std::streamsize>(fbuf.size()));
         ofs.open(part_path, std::ios::binary | (appending ? std::ios::app : std::ios::trunc));
-        if (!ofs) {
-            WinHttpCloseHandle(hReq);
-            WinHttpCloseHandle(hConnect);
-            result.status = HttpDownloadStatus::Io;
-            result.message = "failed to open temp file for writing";
-            return result;
-        }
+        if (!ofs) { res.status = HttpDownloadStatus::Io; res.message = "failed to open temp file"; return res; }
 
-        std::vector<char> buf(plan.socket_buf_bytes);
-        bool net_err = false;
-        bool io_err = false;
-        std::uint64_t written_total = offset;
-
+        bool net_err = false, io_err = false;
+        std::uint64_t written = offset;
         for (;;) {
-            if (tracker.cancelled()) {
-                ofs.flush();
-                ofs.close();
-                WinHttpCloseHandle(hReq);
-                WinHttpCloseHandle(hConnect);
-                if (total > 0 && written_total > 0 && written_total < total) {
-                    SegmentMeta sm{total, known_etag, {{0, total - 1, written_total, 0, false}}};
-                    save_segment_meta(part_path, sm);
-                }
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled";
-                result.bytes_downloaded = written_total;
-                result.total_bytes = total;
-                return result;
-            }
-            DWORD read_bytes = 0;
-            if (!WinHttpReadData(hReq, buf.data(), static_cast<DWORD>(buf.size()), &read_bytes)) {
-                net_err = true;
-                break;
-            }
-            if (read_bytes == 0) break;
-            ofs.write(buf.data(), static_cast<std::streamsize>(read_bytes));
-            if (!ofs) {
-                io_err = true;
-                break;
-            }
-            written_total += read_bytes;
-            if (!tracker.add_bytes(read_bytes)) {
-                ofs.flush();
-                ofs.close();
-                WinHttpCloseHandle(hReq);
-                WinHttpCloseHandle(hConnect);
-                if (total > 0 && written_total > 0 && written_total < total) {
-                    SegmentMeta sm{total, known_etag, {{0, total - 1, written_total, 0, false}}};
-                    save_segment_meta(part_path, sm);
-                }
-                result.status = HttpDownloadStatus::Cancelled;
-                result.message = "download cancelled by progress callback";
-                result.bytes_downloaded = written_total;
-                result.total_bytes = total;
-                return result;
-            }
+            if (tracker.cancelled()) break;
+            DWORD got = 0;
+            if (!WinHttpReadData(req, rbuf.data(), static_cast<DWORD>(rbuf.size()), &got)) { net_err = true; break; }
+            if (got == 0) break;
+            ofs.write(rbuf.data(), static_cast<std::streamsize>(got));
+            if (!ofs) { io_err = true; break; }
+            written += got;
+            if (!tracker.add_bytes(got)) break;
         }
-
         ofs.flush();
         if (!ofs) io_err = true;
         ofs.close();
-        WinHttpCloseHandle(hReq);
-        WinHttpCloseHandle(hConnect);
 
-        if (io_err) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = "disk write failed";
-            return result;
+        if (io_err) { res.status = HttpDownloadStatus::Io; res.message = "disk write failed"; return res; }
+        if (tracker.cancelled()) {
+            if (total > 0 && written > 0 && written < total) save_segment_meta(part_path, {total, known_etag, {{0, total - 1, written, 0, false}}});
+            res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; res.bytes_downloaded = written; res.total_bytes = total; return res;
         }
         if (!net_err) {
             remove_download_metadata(part_path);
             tracker.emit_now();
-            result.status = HttpDownloadStatus::Ok;
-            result.bytes_downloaded = written_total;
-            result.total_bytes = total > 0 ? total : written_total;
-            return result;
+            res.bytes_downloaded = written; res.total_bytes = total > 0 ? total : written; return res;
         }
-
-        // Save progress and retry
-        offset = written_total;
-        if (total > 0 && written_total > 0 && written_total < total) {
-            SegmentMeta sm{total, known_etag, {{0, total - 1, written_total, 0, false}}};
-            save_segment_meta(part_path, sm);
-        }
-        if (attempt == max_retries) {
-            result.status = HttpDownloadStatus::Network;
-            result.message = "WinHttpReadData failed";
-            return result;
-        }
-        if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-            result.status = HttpDownloadStatus::Cancelled;
-            result.message = "download cancelled";
-            return result;
+        offset = written;
+        if (total > 0 && written > 0 && written < total) save_segment_meta(part_path, {total, known_etag, {{0, total - 1, written, 0, false}}});
+        if (attempt == tries || !sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
+            res.status = tracker.cancelled() ? HttpDownloadStatus::Cancelled : HttpDownloadStatus::Network;
+            res.message = tracker.cancelled() ? "download cancelled" : "WinHttpReadData failed";
+            return res;
         }
     }
-
-    result.status = HttpDownloadStatus::Network;
-    result.message = "download failed after retries";
-    return result;
+    res.status = HttpDownloadStatus::Network; res.message = "download failed after retries"; return res;
 }
 
 HttpDownloadResult download_parallel_win(
-    HINTERNET hSession,
-    const std::string & original_url,
-    const ProbeInfo & probe,
-    const std::filesystem::path & part_path,
-    const HttpDownloadOptions & options,
-    const HardwareDownloadPlan & initial_plan,
-    const std::atomic<bool> * cancel_flag,
-    const HttpProgressFn & on_progress,
-    bool & out_fallback_single
+    HINTERNET hSession, const std::string & original_url, const ProbeInfo & probe,
+    const std::filesystem::path & part_path, const HttpDownloadOptions & options,
+    const HardwareDownloadPlan & plan, const std::atomic<bool> * cancel_flag,
+    const HttpProgressFn & on_progress, bool & out_fallback_single
 ) {
     out_fallback_single = false;
-    HttpDownloadResult result;
-    result.used_parallel = true;
-    result.total_bytes = probe.total_bytes;
-
-    // Prepare or resume segment metadata
     SegmentMeta meta;
-    std::error_code ec;
-    bool resumed = false;
-    if (std::filesystem::is_regular_file(part_path, ec) &&
-        static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec)) == probe.total_bytes &&
-        load_segment_meta(part_path, meta) &&
-        meta.total_bytes == probe.total_bytes &&
-        (probe.etag.empty() || meta.etag.empty() || meta.etag == probe.etag)) {
-        resumed = true;
-    } else {
-        remove_download_metadata(part_path);
-        std::string space_err;
-        if (!check_free_space(part_path.parent_path(), probe.total_bytes, initial_plan.is_mobile, space_err)) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = space_err;
-            return result;
-        }
-        std::string pre_err;
-        if (!preallocate_part_file(part_path, probe.total_bytes, pre_err)) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = pre_err;
-            return result;
-        }
-        meta.total_bytes = probe.total_bytes;
-        meta.etag = probe.etag;
-        meta.chunks = build_chunk_plan(probe.total_bytes, initial_plan.chunk_bytes);
-        save_segment_meta(part_path, meta);
-    }
-
     std::uint64_t initial_done = 0;
-    for (const auto & c : meta.chunks) initial_done += c.done;
-    result.resumed = (resumed && initial_done > 0);
-    if (initial_done >= probe.total_bytes) {
-        remove_download_metadata(part_path);
-        if (on_progress) on_progress(probe.total_bytes, probe.total_bytes);
-        result.status = HttpDownloadStatus::Ok;
-        result.bytes_downloaded = probe.total_bytes;
-        result.connections_used = 1;
-        return result;
+    bool resumed = false;
+    HttpDownloadResult early;
+    const PrepState prep = prepare_parallel_session(probe, part_path, plan, meta, initial_done, resumed, early);
+    if (prep != PrepState::Ready) {
+        if (prep == PrepState::AlreadyDone && on_progress) on_progress(probe.total_bytes, probe.total_bytes);
+        return early;
     }
 
     ProgressTracker tracker(initial_done, probe.total_bytes, on_progress, cancel_flag);
@@ -1002,84 +718,45 @@ HttpDownloadResult download_parallel_win(
     std::mutex q_mu;
     std::string active_url = probe.effective_url.empty() ? original_url : probe.effective_url;
     bool reprobed = false;
-    std::atomic<bool> abort_all{false};
-    std::atomic<bool> fallback_single{false};
-    std::atomic<std::uint32_t> active_workers{0};
-    std::atomic<std::uint32_t> throttle_cap{initial_plan.connections};
-    std::atomic<std::uint32_t> max_workers_seen{1};
+    std::atomic<bool> abort_all{false}, fallback_single{false};
+    std::atomic<std::uint32_t> active_workers{0}, throttle_cap{plan.connections}, max_workers_seen{1};
     HttpDownloadStatus fatal_status = HttpDownloadStatus::Ok;
     std::string fatal_msg;
     auto last_meta_save = std::chrono::steady_clock::now();
 
     auto set_fatal = [&](HttpDownloadStatus st, std::string msg) {
         std::lock_guard<std::mutex> lk(q_mu);
-        if (fatal_status == HttpDownloadStatus::Ok) {
-            fatal_status = st;
-            fatal_msg = std::move(msg);
-        }
+        if (fatal_status == HttpDownloadStatus::Ok) { fatal_status = st; fatal_msg = std::move(msg); }
         abort_all.store(true, std::memory_order_release);
     };
 
-    const std::uint32_t worker_count = std::min<std::uint32_t>(
-        initial_plan.connections,
-        static_cast<std::uint32_t>(meta.chunks.size()));
-    result.connections_used = worker_count;
+    const std::uint32_t worker_count = std::min<std::uint32_t>(plan.connections, static_cast<std::uint32_t>(meta.chunks.size()));
 
     auto worker_fn = [&](std::uint32_t worker_idx) {
-        HANDLE hFile = CreateFileW(
-            part_path.wstring().c_str(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
-        if (hFile == INVALID_HANDLE_VALUE) {
-            set_fatal(HttpDownloadStatus::Io, "failed to open temp file in worker");
-            return;
-        }
+        HANDLE hFile = CreateFileW(part_path.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) { set_fatal(HttpDownloadStatus::Io, "failed to open temp file"); return; }
 
-        std::vector<std::uint8_t> read_buf(initial_plan.socket_buf_bytes);
-        std::vector<std::uint8_t> write_buf;
-        write_buf.reserve(initial_plan.write_buf_bytes);
-
-        HINTERNET hConnect = nullptr;
+        std::vector<std::uint8_t> rbuf(plan.socket_buf_bytes), wbuf;
+        wbuf.reserve(plan.write_buf_bytes);
+        WinHttpHandle hConnect;
         std::wstring conn_host;
         INTERNET_PORT conn_port = 0;
 
-        auto close_connect = [&]() {
-            if (hConnect) {
-                WinHttpCloseHandle(hConnect);
-                hConnect = nullptr;
-                conn_host.clear();
-                conn_port = 0;
-            }
-        };
-
         for (;;) {
             if (abort_all.load(std::memory_order_acquire) || tracker.cancelled()) break;
-
-            // Dynamic concurrency adaptation: yield if process-wide budget shrank.
             const auto dyn = plan_download_profile(probe.total_bytes, active_download_count(), options);
             const std::uint32_t cap = std::min(dyn.connections, throttle_cap.load(std::memory_order_relaxed));
             if (worker_idx >= cap && active_workers.load(std::memory_order_relaxed) >= cap) {
                 if (!sleep_cancellable_ms(100, cancel_flag)) break;
-                // Check if any unfinished chunks still remain before looping
                 bool any_left = false;
-                {
-                    std::lock_guard<std::mutex> lk(q_mu);
-                    for (const auto & c : meta.chunks) {
-                        if (!c.finished() && !c.in_flight) { any_left = true; break; }
-                    }
-                }
+                { std::lock_guard<std::mutex> lk(q_mu); for (const auto & c : meta.chunks) if (!c.finished() && !c.in_flight) { any_left = true; break; } }
                 if (!any_left) break;
                 continue;
             }
 
-            // Pick next available chunk
             std::size_t idx = meta.chunks.size();
-            std::uint64_t req_start = 0;
-            std::uint64_t req_end = 0;
+            std::uint64_t req_start = 0, req_end = 0;
             std::string url_copy;
             {
                 std::lock_guard<std::mutex> lk(q_mu);
@@ -1094,247 +771,118 @@ HttpDownloadResult download_parallel_win(
                     }
                 }
             }
-            if (idx == meta.chunks.size()) break;  // Queue drained
+            if (idx == meta.chunks.size()) break;
 
-            const std::uint32_t now_active = active_workers.fetch_add(1, std::memory_order_relaxed) + 1;
-            std::uint32_t prev_max = max_workers_seen.load(std::memory_order_relaxed);
-            while (now_active > prev_max && !max_workers_seen.compare_exchange_weak(prev_max, now_active)) {}
+            const std::uint32_t now_act = active_workers.fetch_add(1, std::memory_order_relaxed) + 1;
+            for (std::uint32_t pm = max_workers_seen.load(std::memory_order_relaxed);
+                 now_act > pm && !max_workers_seen.compare_exchange_weak(pm, now_act);) {}
 
             ParsedUrlWin pu;
-            if (!parse_url_win(url_copy, pu)) {
-                active_workers.fetch_sub(1, std::memory_order_relaxed);
-                set_fatal(HttpDownloadStatus::InvalidArg, "invalid resolved URL");
-                break;
-            }
+            if (!parse_url_win(url_copy, pu)) { active_workers.fetch_sub(1); set_fatal(HttpDownloadStatus::InvalidArg, "invalid URL"); break; }
             if (!hConnect || conn_host != pu.host || conn_port != pu.port) {
-                close_connect();
-                hConnect = WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0);
-                conn_host = pu.host;
-                conn_port = pu.port;
-            }
-            if (!hConnect) {
-                active_workers.fetch_sub(1, std::memory_order_relaxed);
-                bool can_retry = false;
-                std::uint32_t retry_n = 0;
-                {
-                    std::lock_guard<std::mutex> lk(q_mu);
-                    meta.chunks[idx].in_flight = false;
-                    if (meta.chunks[idx].retries < options.max_retries) {
-                        retry_n = ++meta.chunks[idx].retries;
-                        can_retry = true;
-                    }
-                }
-                if (can_retry) {
-                    sleep_cancellable_ms(400 * (1 << (retry_n - 1)), cancel_flag);
-                    continue;
-                }
-                set_fatal(HttpDownloadStatus::Network, "WinHttpConnect failed in worker");
-                break;
+                hConnect.reset(WinHttpConnect(hSession, pu.host.c_str(), pu.port, 0));
+                conn_host = pu.host; conn_port = pu.port;
             }
 
-            HINTERNET hReq = WinHttpOpenRequest(
-                hConnect, L"GET", pu.path.c_str(), nullptr,
-                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                pu.secure ? WINHTTP_FLAG_SECURE : 0);
-            if (!hReq) {
-                active_workers.fetch_sub(1, std::memory_order_relaxed);
-                close_connect();
-                bool can_retry = false;
-                std::uint32_t retry_n = 0;
-                {
-                    std::lock_guard<std::mutex> lk(q_mu);
-                    meta.chunks[idx].in_flight = false;
-                    if (meta.chunks[idx].retries < options.max_retries) {
-                        retry_n = ++meta.chunks[idx].retries;
-                        can_retry = true;
-                    }
-                }
-                if (can_retry) {
-                    sleep_cancellable_ms(400 * (1 << (retry_n - 1)), cancel_flag);
-                    continue;
-                }
-                set_fatal(HttpDownloadStatus::Network, "WinHttpOpenRequest failed in worker");
-                break;
-            }
+            WinHttpHandle hReq(hConnect ? WinHttpOpenRequest(hConnect, L"GET", pu.path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                             WINHTTP_DEFAULT_ACCEPT_TYPES, pu.secure ? WINHTTP_FLAG_SECURE : 0) : nullptr);
+            const std::wstring rhdr = L"Range: bytes=" + std::to_wstring(req_start) + L"-" + std::to_wstring(req_end) + L"\r\n";
+            const bool ok = hReq && WinHttpSendRequest(hReq, rhdr.c_str(), static_cast<DWORD>(rhdr.size()), WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+                                 && WinHttpReceiveResponse(hReq, nullptr);
+            const DWORD st = ok ? query_win_status(hReq) : 0;
 
-            const std::wstring range_hdr = L"Range: bytes=" + std::to_wstring(req_start) +
-                                           L"-" + std::to_wstring(req_end) + L"\r\n";
-            const BOOL ok = WinHttpSendRequest(
-                hReq, range_hdr.c_str(), static_cast<DWORD>(range_hdr.size()),
-                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-                WinHttpReceiveResponse(hReq, nullptr);
-
-            DWORD status_code = 0;
-            if (ok) {
-                DWORD sc_sz = sizeof(status_code);
-                WinHttpQueryHeaders(
-                    hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                    WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &sc_sz, WINHTTP_NO_HEADER_INDEX);
-            }
-
-            if (ok && status_code == 200) {
-                // Server ignored Range header; abort parallel and fall back to single-stream.
-                WinHttpCloseHandle(hReq);
+            if (ok && st == 200) {
                 active_workers.fetch_sub(1, std::memory_order_relaxed);
                 fallback_single.store(true, std::memory_order_release);
                 abort_all.store(true, std::memory_order_release);
                 break;
             }
 
-            bool chunk_net_err = (!ok || status_code != 206);
-            bool chunk_io_err = false;
-            std::uint64_t cur_offset = req_start;
-            std::uint64_t buf_start_offset = req_start;
-            write_buf.clear();
-
-            auto flush_write_buf = [&]() -> bool {
-                if (write_buf.empty()) return true;
-                if (!win_write_at_offset(hFile, write_buf.data(), write_buf.size(), buf_start_offset)) {
-                    return false;
-                }
-                buf_start_offset += write_buf.size();
-                write_buf.clear();
+            bool io_err = false;
+            std::uint64_t cur_off = req_start, buf_off = req_start;
+            wbuf.clear();
+            auto flush_wbuf = [&]() -> bool {
+                if (wbuf.empty()) return true;
+                if (!win_write_at(hFile, wbuf.data(), wbuf.size(), buf_off)) return false;
+                buf_off += wbuf.size();
+                wbuf.clear();
                 return true;
             };
 
-            if (!chunk_net_err) {
-                const std::uint64_t limit_end = req_end + 1;
+            if (ok && st == 206) {
+                const std::uint64_t limit = req_end + 1;
                 for (;;) {
                     if (abort_all.load(std::memory_order_acquire) || tracker.cancelled()) break;
                     DWORD got = 0;
-                    if (!WinHttpReadData(hReq, read_buf.data(), static_cast<DWORD>(read_buf.size()), &got)) {
-                        chunk_net_err = true;
-                        break;
-                    }
-                    if (got == 0) break;
-                    const std::uint64_t room = (cur_offset < limit_end) ? (limit_end - cur_offset) : 0;
-                    const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(got, room));
+                    if (!WinHttpReadData(hReq, rbuf.data(), static_cast<DWORD>(rbuf.size()), &got) || got == 0) break;
+                    const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(got, cur_off < limit ? limit - cur_off : 0));
                     if (take > 0) {
-                        if (write_buf.size() + take > initial_plan.write_buf_bytes) {
-                            if (!flush_write_buf()) { chunk_io_err = true; break; }
-                        }
-                        write_buf.insert(write_buf.end(), read_buf.data(), read_buf.data() + take);
-                        cur_offset += take;
-                        if (!tracker.add_bytes(take)) {
-                            abort_all.store(true, std::memory_order_release);
-                            break;
-                        }
+                        if (wbuf.size() + take > plan.write_buf_bytes && !flush_wbuf()) { io_err = true; break; }
+                        wbuf.insert(wbuf.end(), rbuf.data(), rbuf.data() + take);
+                        cur_off += take;
+                        if (!tracker.add_bytes(take)) { abort_all.store(true, std::memory_order_release); break; }
                     }
-                    if (cur_offset >= limit_end) break;
+                    if (cur_off >= limit) break;
                 }
-                if (!chunk_io_err && !flush_write_buf()) {
-                    chunk_io_err = true;
-                }
+                if (!io_err && !flush_wbuf()) io_err = true;
             }
-
-            WinHttpCloseHandle(hReq);
             active_workers.fetch_sub(1, std::memory_order_relaxed);
 
-            if (chunk_io_err) {
-                set_fatal(HttpDownloadStatus::Io, "disk write failed in worker");
-                break;
-            }
+            if (io_err) { set_fatal(HttpDownloadStatus::Io, "disk write failed"); break; }
 
-            const std::uint64_t newly_written = buf_start_offset - req_start;
-            bool need_retry = false;
+            bool need_retry = false, do_reprobe = false;
             std::uint32_t retry_n = 0;
-            bool do_reprobe = false;
             {
                 std::lock_guard<std::mutex> lk(q_mu);
-                meta.chunks[idx].done += newly_written;
+                meta.chunks[idx].done += (buf_off - req_start);
                 meta.chunks[idx].in_flight = false;
-
-                const bool completed = meta.chunks[idx].finished();
+                const bool done = meta.chunks[idx].finished();
                 const auto now = std::chrono::steady_clock::now();
-                if (completed || (now - last_meta_save) >= std::chrono::seconds(2)) {
+                if (done || (now - last_meta_save) >= std::chrono::seconds(2)) {
                     save_segment_meta(part_path, meta);
                     last_meta_save = now;
                 }
-
-                if (!completed && !abort_all.load(std::memory_order_acquire) && !tracker.cancelled()) {
-                    if (status_code == 429 || status_code == 503) {
-                        const std::uint32_t cur_cap = throttle_cap.load(std::memory_order_relaxed);
-                        if (cur_cap > 1) throttle_cap.store(std::max<std::uint32_t>(1, cur_cap / 2), std::memory_order_relaxed);
+                if (!done && !abort_all.load(std::memory_order_acquire) && !tracker.cancelled()) {
+                    if (st == 429 || st == 503) {
+                        const std::uint32_t c = throttle_cap.load(std::memory_order_relaxed);
+                        if (c > 1) throttle_cap.store(std::max<std::uint32_t>(1, c / 2), std::memory_order_relaxed);
                     }
-                    if ((status_code == 403 || status_code == 404 || status_code == 410) &&
-                        !reprobed && active_url != original_url) {
-                        reprobed = true;
-                        do_reprobe = true;
+                    if ((st == 403 || st == 404 || st == 410) && !reprobed && active_url != original_url) {
+                        reprobed = true; do_reprobe = true;
                     }
-                    const bool retryable = (!ok || status_code == 206 || status_code == 429 ||
-                                            status_code >= 500 || do_reprobe);
+                    const bool retryable = (!ok || st == 206 || st == 429 || st >= 500 || do_reprobe);
                     if (retryable && meta.chunks[idx].retries < options.max_retries) {
-                        retry_n = ++meta.chunks[idx].retries;
-                        need_retry = true;
-                    } else if (!retryable || meta.chunks[idx].retries >= options.max_retries) {
+                        retry_n = ++meta.chunks[idx].retries; need_retry = true;
+                    } else {
                         if (fatal_status == HttpDownloadStatus::Ok) {
                             fatal_status = HttpDownloadStatus::Network;
-                            fatal_msg = ok
-                                ? ("chunk HTTP status " + std::to_string(status_code))
-                                : "WinHTTP chunk transfer failed";
+                            fatal_msg = ok ? ("chunk HTTP status " + std::to_string(st)) : "WinHTTP chunk failed";
                         }
                         abort_all.store(true, std::memory_order_release);
                     }
                 }
             }
-
             if (do_reprobe) {
-                ProbeInfo refreshed = probe_url_win(hSession, original_url);
-                if (refreshed.reachable && !refreshed.effective_url.empty()) {
-                    std::lock_guard<std::mutex> lk(q_mu);
-                    active_url = refreshed.effective_url;
-                }
+                ProbeInfo rp = probe_url_win(hSession, original_url);
+                if (rp.reachable && !rp.effective_url.empty()) { std::lock_guard<std::mutex> lk(q_mu); active_url = rp.effective_url; }
             }
             if (need_retry) {
-                close_connect();
+                hConnect.reset();
                 sleep_cancellable_ms(400 * (1 << (retry_n - 1)), cancel_flag);
             }
         }
-
-        close_connect();
         CloseHandle(hFile);
     };
 
     std::vector<std::thread> workers;
     workers.reserve(worker_count);
-    for (std::uint32_t i = 0; i < worker_count; ++i) {
-        workers.emplace_back(worker_fn, i);
-    }
-    for (auto & t : workers) {
-        if (t.joinable()) t.join();
-    }
+    for (std::uint32_t i = 0; i < worker_count; ++i) workers.emplace_back(worker_fn, i);
+    for (auto & t : workers) if (t.joinable()) t.join();
 
-    result.connections_used = max_workers_seen.load(std::memory_order_relaxed);
-    std::uint64_t total_done = 0;
-    for (const auto & c : meta.chunks) total_done += c.done;
-    result.bytes_downloaded = total_done;
-
-    if (fallback_single.load(std::memory_order_acquire)) {
-        remove_download_metadata(part_path);
-        out_fallback_single = true;
-        result.status = HttpDownloadStatus::Network;
-        result.message = "server ignored Range header";
-        return result;
-    }
-
-    if (tracker.cancelled()) {
-        save_segment_meta(part_path, meta);
-        result.status = HttpDownloadStatus::Cancelled;
-        result.message = "download cancelled";
-        return result;
-    }
-
-    if (fatal_status != HttpDownloadStatus::Ok || total_done < probe.total_bytes) {
-        save_segment_meta(part_path, meta);
-        result.status = (fatal_status != HttpDownloadStatus::Ok) ? fatal_status : HttpDownloadStatus::Network;
-        result.message = fatal_msg.empty() ? "incomplete parallel download" : fatal_msg;
-        return result;
-    }
-
-    remove_download_metadata(part_path);
-    tracker.emit_now();
-    result.status = HttpDownloadStatus::Ok;
-    return result;
+    return finalize_parallel_session(
+        part_path, meta, probe.total_bytes, max_workers_seen.load(std::memory_order_relaxed),
+        resumed, fallback_single.load(std::memory_order_acquire), tracker.cancelled(),
+        fatal_status, fatal_msg, tracker, out_fallback_single);
 }
 
 #else
@@ -1348,10 +896,7 @@ using CurlMultiHandle = void;
 struct CurlMsgAbi {
     int msg;
     CurlHandle * easy_handle;
-    union {
-        void * whatever;
-        int result;
-    } data;
+    union { void * whatever; int result; } data;
 };
 
 struct CurlApi {
@@ -1363,7 +908,6 @@ struct CurlApi {
     int (*easy_getinfo)(CurlHandle *, int, ...) = nullptr;
     void (*easy_cleanup)(CurlHandle *) = nullptr;
     const char * (*easy_strerror)(int) = nullptr;
-
     CurlMultiHandle * (*multi_init)() = nullptr;
     int (*multi_add_handle)(CurlMultiHandle *, CurlHandle *) = nullptr;
     int (*multi_remove_handle)(CurlMultiHandle *, CurlHandle *) = nullptr;
@@ -1374,20 +918,23 @@ struct CurlApi {
     int (*multi_setopt)(CurlMultiHandle *, int, ...) = nullptr;
     int (*multi_cleanup)(CurlMultiHandle *) = nullptr;
 
-    [[nodiscard]] bool loaded_easy() const noexcept {
-        return easy_init && easy_setopt && easy_perform && easy_getinfo && easy_cleanup;
-    }
+    [[nodiscard]] bool loaded_easy() const noexcept { return easy_init && easy_setopt && easy_perform && easy_getinfo && easy_cleanup; }
     [[nodiscard]] bool loaded_multi() const noexcept {
         return loaded_easy() && multi_init && multi_add_handle && multi_remove_handle &&
                multi_perform && (multi_poll || multi_wait) && multi_info_read && multi_cleanup;
     }
 };
 
+template <typename Fn>
+void load_sym(void * handle, const char * name, Fn & out) {
+    out = reinterpret_cast<Fn>(::dlsym(handle, name));
+}
+
 const CurlApi & load_curl() {
     static const CurlApi api = []() {
         CurlApi a;
 #if defined(AVF_USE_LINKED_CURL)
-        a.global_init = [](long flags) -> int { return static_cast<int>(::curl_global_init(flags)); };
+        a.global_init = [](long f) -> int { return static_cast<int>(::curl_global_init(f)); };
         a.easy_init = []() -> CurlHandle * { return ::curl_easy_init(); };
         a.easy_setopt = reinterpret_cast<decltype(a.easy_setopt)>(&::curl_easy_setopt);
         a.easy_perform = [](CurlHandle * h) -> int { return static_cast<int>(::curl_easy_perform(static_cast<CURL *>(h))); };
@@ -1395,127 +942,89 @@ const CurlApi & load_curl() {
         a.easy_cleanup = [](CurlHandle * h) { ::curl_easy_cleanup(static_cast<CURL *>(h)); };
         a.easy_strerror = [](int c) -> const char * { return ::curl_easy_strerror(static_cast<CURLcode>(c)); };
         a.multi_init = []() -> CurlMultiHandle * { return ::curl_multi_init(); };
-        a.multi_add_handle = [](CurlMultiHandle * m, CurlHandle * e) -> int {
-            return static_cast<int>(::curl_multi_add_handle(static_cast<CURLM *>(m), static_cast<CURL *>(e)));
-        };
-        a.multi_remove_handle = [](CurlMultiHandle * m, CurlHandle * e) -> int {
-            return static_cast<int>(::curl_multi_remove_handle(static_cast<CURLM *>(m), static_cast<CURL *>(e)));
-        };
-        a.multi_perform = [](CurlMultiHandle * m, int * r) -> int {
-            return static_cast<int>(::curl_multi_perform(static_cast<CURLM *>(m), r));
-        };
+        a.multi_add_handle = [](CurlMultiHandle * m, CurlHandle * e) -> int { return static_cast<int>(::curl_multi_add_handle(static_cast<CURLM *>(m), static_cast<CURL *>(e))); };
+        a.multi_remove_handle = [](CurlMultiHandle * m, CurlHandle * e) -> int { return static_cast<int>(::curl_multi_remove_handle(static_cast<CURLM *>(m), static_cast<CURL *>(e))); };
+        a.multi_perform = [](CurlMultiHandle * m, int * r) -> int { return static_cast<int>(::curl_multi_perform(static_cast<CURLM *>(m), r)); };
         a.multi_poll = reinterpret_cast<decltype(a.multi_poll)>(&::curl_multi_poll);
         a.multi_wait = reinterpret_cast<decltype(a.multi_wait)>(&::curl_multi_wait);
         a.multi_info_read = reinterpret_cast<decltype(a.multi_info_read)>(&::curl_multi_info_read);
         a.multi_setopt = reinterpret_cast<decltype(a.multi_setopt)>(&::curl_multi_setopt);
-        a.multi_cleanup = [](CurlMultiHandle * m) -> int {
-            return static_cast<int>(::curl_multi_cleanup(static_cast<CURLM *>(m)));
-        };
+        a.multi_cleanup = [](CurlMultiHandle * m) -> int { return static_cast<int>(::curl_multi_cleanup(static_cast<CURLM *>(m))); };
 #else
-        auto resolve = [](void * handle, const char * sym) -> void * {
-            return ::dlsym(handle, sym);
-        };
-        // First check if host process already linked libcurl (common on Android/embedded builds).
-        void * source_handle = nullptr;
-        if (resolve(RTLD_DEFAULT, "curl_easy_init") != nullptr) {
-            source_handle = RTLD_DEFAULT;
-        } else {
+        void * src = ::dlsym(RTLD_DEFAULT, "curl_easy_init") ? RTLD_DEFAULT : nullptr;
+        if (!src) {
 #  if defined(__APPLE__)
-            const char * candidates[] = {"/usr/lib/libcurl.4.dylib", "/usr/lib/libcurl.dylib", "libcurl.4.dylib", "libcurl.dylib"};
+            const char * cands[] = {"/usr/lib/libcurl.4.dylib", "/usr/lib/libcurl.dylib", "libcurl.4.dylib", "libcurl.dylib"};
 #  elif defined(__ANDROID__)
-            const char * candidates[] = {"libcurl.so", "libcurl.so.4"};
+            const char * cands[] = {"libcurl.so", "libcurl.so.4"};
 #  else
-            const char * candidates[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"};
+            const char * cands[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"};
 #  endif
-            for (const char * name : candidates) {
-                a.so = ::dlopen(name, RTLD_LAZY | RTLD_LOCAL);
-                if (a.so) {
-                    source_handle = a.so;
-                    break;
-                }
-            }
+            for (const char * n : cands) { if ((a.so = ::dlopen(n, RTLD_LAZY | RTLD_LOCAL))) { src = a.so; break; } }
         }
-        if (!source_handle) return a;
-        a.global_init = reinterpret_cast<decltype(a.global_init)>(resolve(source_handle, "curl_global_init"));
-        a.easy_init = reinterpret_cast<decltype(a.easy_init)>(resolve(source_handle, "curl_easy_init"));
-        a.easy_setopt = reinterpret_cast<decltype(a.easy_setopt)>(resolve(source_handle, "curl_easy_setopt"));
-        a.easy_perform = reinterpret_cast<decltype(a.easy_perform)>(resolve(source_handle, "curl_easy_perform"));
-        a.easy_getinfo = reinterpret_cast<decltype(a.easy_getinfo)>(resolve(source_handle, "curl_easy_getinfo"));
-        a.easy_cleanup = reinterpret_cast<decltype(a.easy_cleanup)>(resolve(source_handle, "curl_easy_cleanup"));
-        a.easy_strerror = reinterpret_cast<decltype(a.easy_strerror)>(resolve(source_handle, "curl_easy_strerror"));
-        a.multi_init = reinterpret_cast<decltype(a.multi_init)>(resolve(source_handle, "curl_multi_init"));
-        a.multi_add_handle = reinterpret_cast<decltype(a.multi_add_handle)>(resolve(source_handle, "curl_multi_add_handle"));
-        a.multi_remove_handle = reinterpret_cast<decltype(a.multi_remove_handle)>(resolve(source_handle, "curl_multi_remove_handle"));
-        a.multi_perform = reinterpret_cast<decltype(a.multi_perform)>(resolve(source_handle, "curl_multi_perform"));
-        a.multi_poll = reinterpret_cast<decltype(a.multi_poll)>(resolve(source_handle, "curl_multi_poll"));
-        a.multi_wait = reinterpret_cast<decltype(a.multi_wait)>(resolve(source_handle, "curl_multi_wait"));
-        a.multi_info_read = reinterpret_cast<decltype(a.multi_info_read)>(resolve(source_handle, "curl_multi_info_read"));
-        a.multi_setopt = reinterpret_cast<decltype(a.multi_setopt)>(resolve(source_handle, "curl_multi_setopt"));
-        a.multi_cleanup = reinterpret_cast<decltype(a.multi_cleanup)>(resolve(source_handle, "curl_multi_cleanup"));
+        if (!src) return a;
+        load_sym(src, "curl_global_init", a.global_init);
+        load_sym(src, "curl_easy_init", a.easy_init);
+        load_sym(src, "curl_easy_setopt", a.easy_setopt);
+        load_sym(src, "curl_easy_perform", a.easy_perform);
+        load_sym(src, "curl_easy_getinfo", a.easy_getinfo);
+        load_sym(src, "curl_easy_cleanup", a.easy_cleanup);
+        load_sym(src, "curl_easy_strerror", a.easy_strerror);
+        load_sym(src, "curl_multi_init", a.multi_init);
+        load_sym(src, "curl_multi_add_handle", a.multi_add_handle);
+        load_sym(src, "curl_multi_remove_handle", a.multi_remove_handle);
+        load_sym(src, "curl_multi_perform", a.multi_perform);
+        load_sym(src, "curl_multi_poll", a.multi_poll);
+        load_sym(src, "curl_multi_wait", a.multi_wait);
+        load_sym(src, "curl_multi_info_read", a.multi_info_read);
+        load_sym(src, "curl_multi_setopt", a.multi_setopt);
+        load_sym(src, "curl_multi_cleanup", a.multi_cleanup);
 #endif
-        if (a.global_init) {
-            a.global_init(3L);  // CURL_GLOBAL_DEFAULT
-        }
+        if (a.global_init) a.global_init(3L);
         return a;
     }();
     return api;
 }
 
-// Verified stable libcurl ABI numeric constants (curl.h / multi.h)
-constexpr int DL_CURLOPT_WRITEDATA = 10001;
-constexpr int DL_CURLOPT_URL = 10002;
-constexpr int DL_CURLOPT_RANGE = 10007;
-constexpr int DL_CURLOPT_USERAGENT = 10018;
-constexpr int DL_CURLOPT_HEADERDATA = 10029;
-constexpr int DL_CURLOPT_XFERINFODATA = 10057;
-constexpr int DL_CURLOPT_PRIVATE = 10103;
-constexpr int DL_CURLOPT_LOW_SPEED_LIMIT = 19;
-constexpr int DL_CURLOPT_LOW_SPEED_TIME = 20;
-constexpr int DL_CURLOPT_NOPROGRESS = 43;
-constexpr int DL_CURLOPT_NOBODY = 44;
-constexpr int DL_CURLOPT_FAILONERROR = 45;
-constexpr int DL_CURLOPT_FOLLOWLOCATION = 52;
-constexpr int DL_CURLOPT_MAXREDIRS = 68;
-constexpr int DL_CURLOPT_CONNECTTIMEOUT = 78;
-constexpr int DL_CURLOPT_BUFFERSIZE = 98;
-constexpr int DL_CURLOPT_NOSIGNAL = 99;
-constexpr int DL_CURLOPT_TCP_KEEPALIVE = 213;
-constexpr int DL_CURLOPT_TCP_KEEPIDLE = 214;
-constexpr int DL_CURLOPT_TCP_KEEPINTVL = 215;
-constexpr int DL_CURLOPT_PIPEWAIT = 237;
-constexpr int DL_CURLOPT_WRITEFUNCTION = 20011;
-constexpr int DL_CURLOPT_HEADERFUNCTION = 20079;
-constexpr int DL_CURLOPT_XFERINFOFUNCTION = 20219;
-constexpr int DL_CURLOPT_RESUME_FROM_LARGE = 30116;
+// Verified libcurl ABI constants (curl.h / multi.h)
+enum : int {
+    DL_CURLOPT_WRITEDATA = 10001, DL_CURLOPT_URL = 10002, DL_CURLOPT_RANGE = 10007,
+    DL_CURLOPT_USERAGENT = 10018, DL_CURLOPT_HEADERDATA = 10029, DL_CURLOPT_XFERINFODATA = 10057,
+    DL_CURLOPT_PRIVATE = 10103, DL_CURLOPT_LOW_SPEED_LIMIT = 19, DL_CURLOPT_LOW_SPEED_TIME = 20,
+    DL_CURLOPT_NOPROGRESS = 43, DL_CURLOPT_NOBODY = 44, DL_CURLOPT_FAILONERROR = 45,
+    DL_CURLOPT_FOLLOWLOCATION = 52, DL_CURLOPT_MAXREDIRS = 68, DL_CURLOPT_CONNECTTIMEOUT = 78,
+    DL_CURLOPT_BUFFERSIZE = 98, DL_CURLOPT_NOSIGNAL = 99, DL_CURLOPT_TCP_KEEPALIVE = 213,
+    DL_CURLOPT_TCP_KEEPIDLE = 214, DL_CURLOPT_TCP_KEEPINTVL = 215, DL_CURLOPT_PIPEWAIT = 237,
+    DL_CURLOPT_WRITEFUNCTION = 20011, DL_CURLOPT_HEADERFUNCTION = 20079,
+    DL_CURLOPT_XFERINFOFUNCTION = 20219, DL_CURLOPT_RESUME_FROM_LARGE = 30116,
+    DL_CURLINFO_EFFECTIVE_URL = 0x100001, DL_CURLINFO_RESPONSE_CODE = 0x200002,
+    DL_CURLINFO_CONTENT_LENGTH_DOWNLOAD_T = 0x60000f,
+    DL_CURLMOPT_PIPELINING = 3, DL_CURLMOPT_MAX_HOST_CONNECTIONS = 7, DL_CURLMOPT_MAX_TOTAL_CONNECTIONS = 13,
+    DL_CURLMSG_DONE = 1,
+    DL_CURLE_COULDNT_CONNECT = 7, DL_CURLE_PARTIAL_FILE = 18, DL_CURLE_WRITE_ERROR = 23,
+    DL_CURLE_OPERATION_TIMEDOUT = 28, DL_CURLE_RANGE_ERROR = 33, DL_CURLE_ABORTED_BY_CALLBACK = 42,
+    DL_CURLE_GOT_NOTHING = 52, DL_CURLE_RECV_ERROR = 56,
+};
 
-constexpr int DL_CURLINFO_EFFECTIVE_URL = 0x100001;
-constexpr int DL_CURLINFO_RESPONSE_CODE = 0x200002;
-constexpr int DL_CURLINFO_CONTENT_LENGTH_DOWNLOAD_T = 0x60000f;
+bool is_retryable_curl(int rc, long code) noexcept {
+    return code == 429 || code == 500 || code == 502 || code == 503 || code == 504 ||
+           rc == DL_CURLE_COULDNT_CONNECT || rc == DL_CURLE_PARTIAL_FILE ||
+           rc == DL_CURLE_OPERATION_TIMEDOUT || rc == DL_CURLE_GOT_NOTHING || rc == DL_CURLE_RECV_ERROR;
+}
 
-constexpr int DL_CURLMOPT_PIPELINING = 3;
-constexpr int DL_CURLMOPT_MAX_HOST_CONNECTIONS = 7;
-constexpr int DL_CURLMOPT_MAX_TOTAL_CONNECTIONS = 13;
-constexpr long DL_CURLPIPE_MULTIPLEX = 2L;
-constexpr int DL_CURLMSG_DONE = 1;
-
-constexpr int DL_CURLE_COULDNT_CONNECT = 7;
-constexpr int DL_CURLE_PARTIAL_FILE = 18;
-constexpr int DL_CURLE_WRITE_ERROR = 23;
-constexpr int DL_CURLE_OPERATION_TIMEDOUT = 28;
-constexpr int DL_CURLE_RANGE_ERROR = 33;
-constexpr int DL_CURLE_ABORTED_BY_CALLBACK = 42;
-constexpr int DL_CURLE_GOT_NOTHING = 52;
-constexpr int DL_CURLE_RECV_ERROR = 56;
-
-bool is_retryable_curl(int rc, long http_code) noexcept {
-    if (http_code == 429 || http_code == 500 || http_code == 502 || http_code == 503 || http_code == 504) {
-        return true;
-    }
-    return rc == DL_CURLE_COULDNT_CONNECT ||
-           rc == DL_CURLE_PARTIAL_FILE ||
-           rc == DL_CURLE_OPERATION_TIMEDOUT ||
-           rc == DL_CURLE_GOT_NOTHING ||
-           rc == DL_CURLE_RECV_ERROR;
+void apply_common_curl_opts(const CurlApi & curl, CurlHandle * h, const std::string & url, const std::string & ua, long buf_sz) {
+    curl.easy_setopt(h, DL_CURLOPT_URL, url.c_str());
+    curl.easy_setopt(h, DL_CURLOPT_USERAGENT, ua.c_str());
+    curl.easy_setopt(h, DL_CURLOPT_FOLLOWLOCATION, 1L);
+    curl.easy_setopt(h, DL_CURLOPT_MAXREDIRS, 10L);
+    curl.easy_setopt(h, DL_CURLOPT_NOSIGNAL, 1L);
+    curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPALIVE, 1L);
+    curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPIDLE, 30L);
+    curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPINTVL, 15L);
+    curl.easy_setopt(h, DL_CURLOPT_CONNECTTIMEOUT, 20L);
+    curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_TIME, 30L);
+    if (buf_sz > 0) curl.easy_setopt(h, DL_CURLOPT_BUFFERSIZE, buf_sz);
 }
 
 bool pwrite_all(int fd, const std::uint8_t * data, std::size_t len, std::uint64_t offset) {
@@ -1525,10 +1034,7 @@ bool pwrite_all(int fd, const std::uint8_t * data, std::size_t len, std::uint64_
 #else
         const ssize_t w = ::pwrite(fd, data, len, static_cast<off_t>(offset));
 #endif
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
+        if (w < 0) { if (errno == EINTR) continue; return false; }
         if (w == 0) return false;
         data += static_cast<std::size_t>(w);
         len -= static_cast<std::size_t>(w);
@@ -1539,114 +1045,70 @@ bool pwrite_all(int fd, const std::uint8_t * data, std::size_t len, std::uint64_
 
 struct CurlProbeState {
     long status_code = 0;
-    bool accept_ranges = false;
-    std::uint64_t content_length = 0;
-    std::uint64_t content_range_total = 0;
-    std::string etag;
-    std::string last_modified;
-    bool abort_body_on_200 = false;
-    bool aborted_cleanly = false;
+    bool accept_ranges = false, abort_body_on_200 = false, aborted_cleanly = false;
+    std::uint64_t content_length = 0, content_range_total = 0;
+    std::string etag, last_modified;
 };
 
-std::size_t curl_probe_header_cb(char * ptr, std::size_t size, std::size_t nmemb, void * ud) {
+std::size_t curl_probe_header_cb(char * ptr, std::size_t sz, std::size_t nm, void * ud) {
     auto * st = static_cast<CurlProbeState *>(ud);
-    const std::size_t total = size * nmemb;
-    const std::string_view line(ptr, total);
+    const std::size_t n = sz * nm;
+    const std::string_view line(ptr, n);
     if (line.rfind("HTTP/", 0) == 0) {
-        // Reset per-response headers across redirects
-        st->accept_ranges = false;
-        st->content_length = 0;
-        st->content_range_total = 0;
-        st->etag.clear();
-        st->last_modified.clear();
-        const std::size_t sp = line.find(' ');
-        if (sp != std::string_view::npos) {
+        st->accept_ranges = false; st->content_length = 0; st->content_range_total = 0;
+        st->etag.clear(); st->last_modified.clear();
+        if (const std::size_t sp = line.find(' '); sp != std::string_view::npos)
             st->status_code = std::strtol(line.data() + sp + 1, nullptr, 10);
-        }
-        return total;
+        return n;
     }
     const std::size_t colon = line.find(':');
-    if (colon == std::string_view::npos) return total;
-    const std::string key = to_lower_ascii(trim_ascii(line.substr(0, colon)));
-    const std::string val = trim_ascii(line.substr(colon + 1));
-    if (key == "accept-ranges") {
-        if (to_lower_ascii(val).find("bytes") != std::string::npos) {
-            st->accept_ranges = true;
-        }
-    } else if (key == "content-length") {
-        st->content_length = std::strtoull(val.c_str(), nullptr, 10);
-    } else if (key == "content-range") {
-        const std::uint64_t t = parse_content_range_total(val);
-        if (t > 0) st->content_range_total = t;
-    } else if (key == "etag") {
-        st->etag = sanitize_meta_token(val);
-    } else if (key == "last-modified") {
-        st->last_modified = sanitize_meta_token(val);
-    }
-    return total;
+    if (colon == std::string_view::npos) return n;
+    const std::string k = to_lower_ascii(trim_ascii(line.substr(0, colon)));
+    const std::string v = trim_ascii(line.substr(colon + 1));
+    if (k == "accept-ranges") st->accept_ranges = (to_lower_ascii(v).find("bytes") != std::string::npos);
+    else if (k == "content-length") st->content_length = std::strtoull(v.c_str(), nullptr, 10);
+    else if (k == "content-range") { if (auto t = parse_content_range_total(v); t > 0) st->content_range_total = t; }
+    else if (k == "etag") st->etag = sanitize_meta_token(v);
+    else if (k == "last-modified") st->last_modified = sanitize_meta_token(v);
+    return n;
 }
 
-std::size_t curl_probe_write_cb(char *, std::size_t size, std::size_t nmemb, void * ud) {
+std::size_t curl_probe_write_cb(char *, std::size_t sz, std::size_t nm, void * ud) {
     auto * st = static_cast<CurlProbeState *>(ud);
-    if (st->abort_body_on_200 && st->status_code == 200) {
-        st->aborted_cleanly = true;
-        return 0;  // Stop immediately; headers already captured.
-    }
-    return size * nmemb;
+    if (st->abort_body_on_200 && st->status_code == 200) { st->aborted_cleanly = true; return 0; }
+    return sz * nm;
 }
 
-ProbeInfo probe_url_curl(
-    const CurlApi & curl,
-    const std::string & url,
-    const std::string & user_agent,
-    const std::atomic<bool> * cancel_flag
-) {
-    auto run_probe = [&](bool range_get) -> ProbeInfo {
+ProbeInfo probe_url_curl(const CurlApi & curl, const std::string & url, const std::string & ua, const std::atomic<bool> * cancel_flag) {
+    auto run_one = [&](bool range_get) -> ProbeInfo {
         ProbeInfo info;
         info.effective_url = url;
-        if (is_cancelled(cancel_flag)) {
-            info.error_message = "download cancelled";
-            return info;
-        }
+        if (is_cancelled(cancel_flag)) { info.error_message = "download cancelled"; return info; }
         CurlHandle * h = curl.easy_init();
-        if (!h) {
-            info.retryable = true;
-            info.error_message = "curl_easy_init failed";
-            return info;
-        }
+        if (!h) { info.retryable = true; info.error_message = "curl_easy_init failed"; return info; }
         CurlProbeState st;
         st.abort_body_on_200 = range_get;
-        curl.easy_setopt(h, DL_CURLOPT_URL, url.c_str());
-        curl.easy_setopt(h, DL_CURLOPT_USERAGENT, user_agent.c_str());
-        curl.easy_setopt(h, DL_CURLOPT_FOLLOWLOCATION, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_MAXREDIRS, 10L);
-        curl.easy_setopt(h, DL_CURLOPT_NOSIGNAL, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_CONNECTTIMEOUT, 15L);
+        apply_common_curl_opts(curl, h, url, ua, 0);
         curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_TIME, 20L);
         curl.easy_setopt(h, DL_CURLOPT_HEADERFUNCTION, &curl_probe_header_cb);
         curl.easy_setopt(h, DL_CURLOPT_HEADERDATA, &st);
         curl.easy_setopt(h, DL_CURLOPT_WRITEFUNCTION, &curl_probe_write_cb);
         curl.easy_setopt(h, DL_CURLOPT_WRITEDATA, &st);
-        if (range_get) {
-            curl.easy_setopt(h, DL_CURLOPT_RANGE, "0-0");
-        } else {
-            curl.easy_setopt(h, DL_CURLOPT_NOBODY, 1L);
-        }
+        if (range_get) curl.easy_setopt(h, DL_CURLOPT_RANGE, "0-0");
+        else curl.easy_setopt(h, DL_CURLOPT_NOBODY, 1L);
 
         const int rc = curl.easy_perform(h);
         long code = 0;
-        curl.easy_getinfo(h, DL_CURLINFO_RESPONSE_CODE, &code);
         const char * eff = nullptr;
+        long long cl = -1;
+        curl.easy_getinfo(h, DL_CURLINFO_RESPONSE_CODE, &code);
         curl.easy_getinfo(h, DL_CURLINFO_EFFECTIVE_URL, &eff);
+        curl.easy_getinfo(h, DL_CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
         if (eff && eff[0]) info.effective_url = eff;
-        long long cl_info = -1;
-        curl.easy_getinfo(h, DL_CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl_info);
         curl.easy_cleanup(h);
-
         info.http_status = code;
-        const bool ok_rc = (rc == 0) || (rc == DL_CURLE_WRITE_ERROR && st.aborted_cleanly);
-        if (ok_rc && (code == 200 || code == 206)) {
+        if (((rc == 0) || (rc == DL_CURLE_WRITE_ERROR && st.aborted_cleanly)) && (code == 200 || code == 206)) {
             info.reachable = true;
             info.etag = !st.etag.empty() ? st.etag : st.last_modified;
             if (code == 206 && st.content_range_total > 0) {
@@ -1654,171 +1116,97 @@ ProbeInfo probe_url_curl(
                 info.total_bytes = st.content_range_total;
             } else {
                 info.supports_range = st.accept_ranges;
-                info.total_bytes = st.content_length > 0
-                    ? st.content_length
-                    : (cl_info > 0 ? static_cast<std::uint64_t>(cl_info) : 0);
+                info.total_bytes = st.content_length > 0 ? st.content_length : (cl > 0 ? static_cast<std::uint64_t>(cl) : 0);
             }
         } else {
             info.retryable = is_retryable_curl(rc, code);
-            info.error_message = (code > 0)
-                ? ("HTTP status " + std::to_string(code))
-                : (curl.easy_strerror ? std::string(curl.easy_strerror(rc)) : "probe failed");
+            info.error_message = code > 0 ? ("HTTP status " + std::to_string(code))
+                                          : (curl.easy_strerror ? std::string(curl.easy_strerror(rc)) : "probe failed");
         }
         return info;
     };
 
-    ProbeInfo head = run_probe(false);
-    if (head.reachable && head.supports_range && head.total_bytes > 0) {
-        return head;
-    }
-    ProbeInfo range = run_probe(true);
-    if (range.reachable) return range;
-    return head;
+    ProbeInfo head = run_one(false);
+    if (head.reachable && head.supports_range && head.total_bytes > 0) return head;
+    ProbeInfo range = run_one(true);
+    return range.reachable ? range : head;
 }
 
-// Single-stream curl_easy downloader (used for small files or Range-unsupported servers)
 struct CurlSingleState {
     std::filesystem::path part_path;
     std::ofstream * ofs = nullptr;
-    std::uint64_t resume_offset = 0;
-    std::uint64_t written_session = 0;
+    std::uint64_t resume_offset = 0, written_session = 0;
     ProgressTracker * tracker = nullptr;
-    bool opened = false;
-    bool cancelled = false;
-    bool io_error = false;
-    bool saw_200_reset = false;
-    long status_code = 0;
+    bool opened = false, cancelled = false, io_error = false, saw_200_reset = false;
 };
 
-std::size_t curl_single_header_cb(char * ptr, std::size_t size, std::size_t nmemb, void * ud) {
+std::size_t curl_single_header_cb(char * ptr, std::size_t sz, std::size_t nm, void * ud) {
     auto * st = static_cast<CurlSingleState *>(ud);
-    const std::size_t total = size * nmemb;
-    const std::string_view line(ptr, total);
+    const std::size_t n = sz * nm;
+    const std::string_view line(ptr, n);
     if (line.rfind("HTTP/", 0) == 0) {
-        const std::size_t sp = line.find(' ');
-        if (sp != std::string_view::npos) {
-            st->status_code = std::strtol(line.data() + sp + 1, nullptr, 10);
-            if (st->status_code == 200 && st->resume_offset > 0) {
-                st->saw_200_reset = true;
-            } else if (st->status_code == 206) {
-                st->saw_200_reset = false;
-            }
+        if (const std::size_t sp = line.find(' '); sp != std::string_view::npos) {
+            const long code = std::strtol(line.data() + sp + 1, nullptr, 10);
+            if (code == 200 && st->resume_offset > 0) st->saw_200_reset = true;
+            else if (code == 206) st->saw_200_reset = false;
         }
     }
-    return total;
+    return n;
 }
 
-std::size_t curl_single_write_cb(char * ptr, std::size_t size, std::size_t nmemb, void * ud) {
+std::size_t curl_single_write_cb(char * ptr, std::size_t sz, std::size_t nm, void * ud) {
     auto * st = static_cast<CurlSingleState *>(ud);
-    if (st->tracker->cancelled()) {
-        st->cancelled = true;
-        return 0;
-    }
+    if (st->tracker->cancelled()) { st->cancelled = true; return 0; }
     if (!st->opened) {
-        const bool truncate = (st->resume_offset == 0) || st->saw_200_reset;
-        if (truncate) {
-            st->resume_offset = 0;
-            st->tracker->reset_downloaded(0);
-        }
-        st->ofs->open(st->part_path, std::ios::binary | (truncate ? std::ios::trunc : std::ios::app));
-        if (!(*st->ofs)) {
-            st->io_error = true;
-            return 0;
-        }
+        const bool trunc = (st->resume_offset == 0) || st->saw_200_reset;
+        if (trunc) { st->resume_offset = 0; st->tracker->reset_downloaded(0); }
+        st->ofs->open(st->part_path, std::ios::binary | (trunc ? std::ios::trunc : std::ios::app));
+        if (!(*st->ofs)) { st->io_error = true; return 0; }
         st->opened = true;
     }
-    const std::size_t total = size * nmemb;
-    st->ofs->write(ptr, static_cast<std::streamsize>(total));
-    if (!(*st->ofs)) {
-        st->io_error = true;
-        return 0;
-    }
-    st->written_session += total;
-    if (!st->tracker->add_bytes(total)) {
-        st->cancelled = true;
-        return 0;
-    }
-    return total;
+    const std::size_t n = sz * nm;
+    st->ofs->write(ptr, static_cast<std::streamsize>(n));
+    if (!(*st->ofs)) { st->io_error = true; return 0; }
+    st->written_session += n;
+    if (!st->tracker->add_bytes(n)) { st->cancelled = true; return 0; }
+    return n;
 }
 
-int curl_single_xfer_cb(void * clientp, long long dltotal, long long, long long, long long) {
-    auto * st = static_cast<CurlSingleState *>(clientp);
-    if (st->tracker->cancelled()) {
-        st->cancelled = true;
-        return 1;
-    }
-    if (st->opened && dltotal > 0 && st->tracker->total() == 0) {
+int curl_single_xfer_cb(void * ud, long long dltotal, long long, long long, long long) {
+    auto * st = static_cast<CurlSingleState *>(ud);
+    if (st->tracker->cancelled()) { st->cancelled = true; return 1; }
+    if (st->opened && dltotal > 0 && st->tracker->total() == 0)
         st->tracker->set_total(st->resume_offset + static_cast<std::uint64_t>(dltotal));
-    }
     return 0;
 }
 
 HttpDownloadResult download_single_stream_curl(
-    const CurlApi & curl,
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    std::uint64_t resume_from,
-    std::uint64_t known_total,
-    const std::string & known_etag,
-    const HttpDownloadOptions & options,
-    const HardwareDownloadPlan & plan,
-    const std::atomic<bool> * cancel_flag,
-    const HttpProgressFn & on_progress
+    const CurlApi & curl, const std::string & url, const std::filesystem::path & part_path,
+    std::uint64_t resume_from, std::uint64_t known_total, const std::string & known_etag,
+    const HttpDownloadOptions & options, const HardwareDownloadPlan & plan,
+    const std::atomic<bool> * cancel_flag, const HttpProgressFn & on_progress
 ) {
-    HttpDownloadResult result;
-    result.connections_used = 1;
-    result.used_parallel = false;
-    result.resumed = (resume_from > 0);
-
+    HttpDownloadResult res;
+    res.resumed = (resume_from > 0);
     std::uint64_t offset = resume_from;
     ProgressTracker tracker(offset, known_total, on_progress, cancel_flag);
-    const std::uint32_t max_attempts = std::max<std::uint32_t>(1, options.max_retries);
+    const std::uint32_t tries = std::max<std::uint32_t>(1u, options.max_retries);
 
-    for (std::uint32_t attempt = 1; attempt <= max_attempts; ++attempt) {
-        if (tracker.cancelled()) {
-            result.status = HttpDownloadStatus::Cancelled;
-            result.message = "download cancelled";
-            return result;
-        }
+    for (std::uint32_t attempt = 1; attempt <= tries; ++attempt) {
+        if (tracker.cancelled()) { res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; return res; }
         std::string space_err;
-        if (known_total > offset &&
-            !check_free_space(part_path.parent_path(), known_total - offset, plan.is_mobile, space_err)) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = space_err;
-            return result;
+        if (known_total > offset && !check_free_space(part_path.parent_path(), known_total - offset, plan.is_mobile, space_err)) {
+            res.status = HttpDownloadStatus::Io; res.message = space_err; return res;
         }
-
-        const std::size_t file_buf_sz = plan.is_mobile ? (256 * 1024) : (1024 * 1024);
-        std::vector<char> file_buf(file_buf_sz);
+        std::vector<char> fbuf(plan.is_mobile ? (256 << 10) : (1 << 20));
         std::ofstream ofs;
-        ofs.rdbuf()->pubsetbuf(file_buf.data(), static_cast<std::streamsize>(file_buf.size()));
+        ofs.rdbuf()->pubsetbuf(fbuf.data(), static_cast<std::streamsize>(fbuf.size()));
 
         CurlHandle * h = curl.easy_init();
-        if (!h) {
-            result.status = HttpDownloadStatus::Network;
-            result.message = "curl_easy_init failed";
-            return result;
-        }
-
-        CurlSingleState st;
-        st.part_path = part_path;
-        st.ofs = &ofs;
-        st.resume_offset = offset;
-        st.tracker = &tracker;
-
-        curl.easy_setopt(h, DL_CURLOPT_URL, url.c_str());
-        curl.easy_setopt(h, DL_CURLOPT_USERAGENT, options.user_agent.c_str());
-        curl.easy_setopt(h, DL_CURLOPT_FOLLOWLOCATION, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_MAXREDIRS, 10L);
+        if (!h) { res.status = HttpDownloadStatus::Network; res.message = "curl_easy_init failed"; return res; }
+        CurlSingleState st{part_path, &ofs, offset, 0, &tracker};
+        apply_common_curl_opts(curl, h, url, options.user_agent, static_cast<long>(plan.socket_buf_bytes));
         curl.easy_setopt(h, DL_CURLOPT_FAILONERROR, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_NOSIGNAL, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPALIVE, 1L);
-        curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPIDLE, 30L);
-        curl.easy_setopt(h, DL_CURLOPT_TCP_KEEPINTVL, 15L);
-        curl.easy_setopt(h, DL_CURLOPT_BUFFERSIZE, static_cast<long>(plan.socket_buf_bytes));
-        curl.easy_setopt(h, DL_CURLOPT_CONNECTTIMEOUT, 20L);
-        curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_LIMIT, 1024L);
-        curl.easy_setopt(h, DL_CURLOPT_LOW_SPEED_TIME, 30L);
         curl.easy_setopt(h, DL_CURLOPT_HEADERFUNCTION, &curl_single_header_cb);
         curl.easy_setopt(h, DL_CURLOPT_HEADERDATA, &st);
         curl.easy_setopt(h, DL_CURLOPT_WRITEFUNCTION, &curl_single_write_cb);
@@ -1826,546 +1214,265 @@ HttpDownloadResult download_single_stream_curl(
         curl.easy_setopt(h, DL_CURLOPT_NOPROGRESS, 0L);
         curl.easy_setopt(h, DL_CURLOPT_XFERINFOFUNCTION, &curl_single_xfer_cb);
         curl.easy_setopt(h, DL_CURLOPT_XFERINFODATA, &st);
-        if (offset > 0) {
-            curl.easy_setopt(h, DL_CURLOPT_RESUME_FROM_LARGE, static_cast<long long>(offset));
-        }
+        if (offset > 0) curl.easy_setopt(h, DL_CURLOPT_RESUME_FROM_LARGE, static_cast<long long>(offset));
 
         const int rc = curl.easy_perform(h);
         long http_code = 0;
         curl.easy_getinfo(h, DL_CURLINFO_RESPONSE_CODE, &http_code);
         curl.easy_cleanup(h);
+        if (ofs.is_open()) { ofs.flush(); if (!ofs) st.io_error = true; ofs.close(); }
 
-        if (ofs.is_open()) {
-            ofs.flush();
-            if (!ofs) st.io_error = true;
-            ofs.close();
-        }
-
-        const std::uint64_t final_pos = st.resume_offset + st.written_session;
-        const std::uint64_t tot = tracker.total();
-        if (st.saw_200_reset) result.resumed = false;
-
+        const std::uint64_t pos = st.resume_offset + st.written_session, tot = tracker.total();
+        if (st.saw_200_reset) res.resumed = false;
         if (st.cancelled || rc == DL_CURLE_ABORTED_BY_CALLBACK || tracker.cancelled()) {
-            if (tot > 0 && final_pos > 0 && final_pos < tot) {
-                SegmentMeta sm{tot, known_etag, {{0, tot - 1, final_pos, 0, false}}};
-                save_segment_meta(part_path, sm);
-            }
-            result.status = HttpDownloadStatus::Cancelled;
-            result.message = "download cancelled";
-            result.bytes_downloaded = final_pos;
-            result.total_bytes = tot;
-            return result;
+            if (tot > 0 && pos > 0 && pos < tot) save_segment_meta(part_path, {tot, known_etag, {{0, tot - 1, pos, 0, false}}});
+            res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; res.bytes_downloaded = pos; res.total_bytes = tot; return res;
         }
-        if (st.io_error) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = "failed while writing downloaded bytes";
-            return result;
-        }
+        if (st.io_error) { res.status = HttpDownloadStatus::Io; res.message = "disk write failed"; return res; }
         if ((rc == DL_CURLE_RANGE_ERROR || http_code == 416) && offset > 0) {
-            remove_download_metadata(part_path);
-            tracker.emit_now();
-            result.status = HttpDownloadStatus::Ok;
-            result.bytes_downloaded = offset;
-            result.total_bytes = tot > 0 ? tot : offset;
-            return result;
+            remove_download_metadata(part_path); tracker.emit_now();
+            res.bytes_downloaded = offset; res.total_bytes = tot > 0 ? tot : offset; return res;
         }
         if (rc == 0) {
-            remove_download_metadata(part_path);
-            tracker.emit_now();
-            result.status = HttpDownloadStatus::Ok;
-            result.bytes_downloaded = final_pos;
-            result.total_bytes = tot > 0 ? tot : final_pos;
-            return result;
+            remove_download_metadata(part_path); tracker.emit_now();
+            res.bytes_downloaded = pos; res.total_bytes = tot > 0 ? tot : pos; return res;
         }
-
-        // Save progress for resume
-        if (tot > 0 && final_pos > 0 && final_pos < tot) {
-            SegmentMeta sm{tot, known_etag, {{0, tot - 1, final_pos, 0, false}}};
-            save_segment_meta(part_path, sm);
-        }
-        offset = final_pos;
-        if (!is_retryable_curl(rc, http_code) || attempt == max_attempts) {
-            result.status = HttpDownloadStatus::Network;
-            result.message = "download failed";
-            if (curl.easy_strerror) {
-                result.message += ": ";
-                result.message += curl.easy_strerror(rc);
-            }
-            if (http_code > 0) {
-                result.message += " (HTTP " + std::to_string(http_code) + ")";
-            }
-            return result;
+        if (tot > 0 && pos > 0 && pos < tot) save_segment_meta(part_path, {tot, known_etag, {{0, tot - 1, pos, 0, false}}});
+        offset = pos;
+        if (!is_retryable_curl(rc, http_code) || attempt == tries) {
+            res.status = HttpDownloadStatus::Network;
+            res.message = "download failed";
+            if (curl.easy_strerror) { res.message += ": "; res.message += curl.easy_strerror(rc); }
+            if (http_code > 0) res.message += " (HTTP " + std::to_string(http_code) + ")";
+            return res;
         }
         if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-            result.status = HttpDownloadStatus::Cancelled;
-            result.message = "download cancelled";
-            return result;
+            res.status = HttpDownloadStatus::Cancelled; res.message = "download cancelled"; return res;
         }
     }
-
-    result.status = HttpDownloadStatus::Network;
-    result.message = "download failed after retries";
-    return result;
+    res.status = HttpDownloadStatus::Network; res.message = "download failed after retries"; return res;
 }
 
-// Single-thread curl_multi segmented chunk downloader
 struct MultiChunkSlot {
     CurlHandle * easy = nullptr;
     std::size_t chunk_index = 0;
     int fd = -1;
-    std::uint64_t req_start = 0;
-    std::uint64_t req_end = 0;
-    std::uint64_t cur_offset = 0;
-    std::uint64_t buf_start_offset = 0;
-    std::size_t write_buf_cap = 256 * 1024;
+    std::uint64_t req_start = 0, req_end = 0, cur_offset = 0, buf_start_offset = 0;
+    std::size_t write_buf_cap = 256 << 10;
     std::vector<std::uint8_t> write_buf;
     std::string range_str;
     long status_code = 0;
-    bool got_200_instead_of_206 = false;
-    bool io_error = false;
-    bool cancelled = false;
+    bool got_200 = false, io_error = false, cancelled = false;
     ProgressTracker * tracker = nullptr;
 
     bool flush() {
         if (write_buf.empty()) return true;
-        if (!pwrite_all(fd, write_buf.data(), write_buf.size(), buf_start_offset)) {
-            io_error = true;
-            return false;
-        }
+        if (!pwrite_all(fd, write_buf.data(), write_buf.size(), buf_start_offset)) { io_error = true; return false; }
         buf_start_offset += write_buf.size();
         write_buf.clear();
         return true;
     }
 };
 
-std::size_t curl_multi_header_cb(char * ptr, std::size_t size, std::size_t nmemb, void * ud) {
-    auto * slot = static_cast<MultiChunkSlot *>(ud);
-    const std::size_t total = size * nmemb;
-    const std::string_view line(ptr, total);
+std::size_t curl_multi_header_cb(char * ptr, std::size_t sz, std::size_t nm, void * ud) {
+    auto * s = static_cast<MultiChunkSlot *>(ud);
+    const std::size_t n = sz * nm;
+    const std::string_view line(ptr, n);
     if (line.rfind("HTTP/", 0) == 0) {
-        const std::size_t sp = line.find(' ');
-        if (sp != std::string_view::npos) {
-            slot->status_code = std::strtol(line.data() + sp + 1, nullptr, 10);
-        }
+        if (const std::size_t sp = line.find(' '); sp != std::string_view::npos)
+            s->status_code = std::strtol(line.data() + sp + 1, nullptr, 10);
     }
-    return total;
+    return n;
 }
 
-std::size_t curl_multi_write_cb(char * ptr, std::size_t size, std::size_t nmemb, void * ud) {
-    auto * slot = static_cast<MultiChunkSlot *>(ud);
-    if (slot->tracker->cancelled()) {
-        slot->cancelled = true;
-        return 0;
-    }
-    if (slot->status_code == 200) {
-        slot->got_200_instead_of_206 = true;
-        return 0;
-    }
-    if (slot->status_code != 206) {
-        return 0;  // Never write non-206 body bytes into .part
-    }
-    const std::size_t incoming = size * nmemb;
-    const std::uint64_t limit_end = slot->req_end + 1;
-    const std::uint64_t room = (slot->cur_offset < limit_end) ? (limit_end - slot->cur_offset) : 0;
-    const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(incoming, room));
+std::size_t curl_multi_write_cb(char * ptr, std::size_t sz, std::size_t nm, void * ud) {
+    auto * s = static_cast<MultiChunkSlot *>(ud);
+    if (s->tracker->cancelled()) { s->cancelled = true; return 0; }
+    if (s->status_code == 200) { s->got_200 = true; return 0; }
+    if (s->status_code != 206) return 0;
+    const std::size_t n = sz * nm;
+    const std::uint64_t limit = s->req_end + 1;
+    const std::size_t take = static_cast<std::size_t>(std::min<std::uint64_t>(n, s->cur_offset < limit ? limit - s->cur_offset : 0));
     if (take > 0) {
-        if (slot->write_buf.size() + take > slot->write_buf_cap) {
-            if (!slot->flush()) return 0;
-        }
-        const auto * bytes = reinterpret_cast<const std::uint8_t *>(ptr);
-        slot->write_buf.insert(slot->write_buf.end(), bytes, bytes + take);
-        slot->cur_offset += take;
-        if (!slot->tracker->add_bytes(take)) {
-            slot->cancelled = true;
-            return 0;
-        }
+        if (s->write_buf.size() + take > s->write_buf_cap && !s->flush()) return 0;
+        const auto * b = reinterpret_cast<const std::uint8_t *>(ptr);
+        s->write_buf.insert(s->write_buf.end(), b, b + take);
+        s->cur_offset += take;
+        if (!s->tracker->add_bytes(take)) { s->cancelled = true; return 0; }
     }
-    return incoming;
+    return n;
 }
 
 HttpDownloadResult download_parallel_curl(
-    const CurlApi & curl,
-    const std::string & original_url,
-    const ProbeInfo & probe,
-    const std::filesystem::path & part_path,
-    const HttpDownloadOptions & options,
-    const HardwareDownloadPlan & initial_plan,
-    const std::atomic<bool> * cancel_flag,
-    const HttpProgressFn & on_progress,
-    bool & out_fallback_single
+    const CurlApi & curl, const std::string & original_url, const ProbeInfo & probe,
+    const std::filesystem::path & part_path, const HttpDownloadOptions & options,
+    const HardwareDownloadPlan & plan, const std::atomic<bool> * cancel_flag,
+    const HttpProgressFn & on_progress, bool & out_fallback_single
 ) {
     out_fallback_single = false;
-    HttpDownloadResult result;
-    result.used_parallel = true;
-    result.total_bytes = probe.total_bytes;
-
-    // Load or initialize resumable segment metadata
     SegmentMeta meta;
-    std::error_code ec;
-    bool resumed = false;
-    if (std::filesystem::is_regular_file(part_path, ec) &&
-        static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec)) == probe.total_bytes &&
-        load_segment_meta(part_path, meta) &&
-        meta.total_bytes == probe.total_bytes &&
-        (probe.etag.empty() || meta.etag.empty() || meta.etag == probe.etag)) {
-        resumed = true;
-    } else {
-        remove_download_metadata(part_path);
-        std::string space_err;
-        if (!check_free_space(part_path.parent_path(), probe.total_bytes, initial_plan.is_mobile, space_err)) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = space_err;
-            return result;
-        }
-        std::string pre_err;
-        if (!preallocate_part_file(part_path, probe.total_bytes, pre_err)) {
-            result.status = HttpDownloadStatus::Io;
-            result.message = pre_err;
-            return result;
-        }
-        meta.total_bytes = probe.total_bytes;
-        meta.etag = probe.etag;
-        meta.chunks = build_chunk_plan(probe.total_bytes, initial_plan.chunk_bytes);
-        save_segment_meta(part_path, meta);
-    }
-
     std::uint64_t initial_done = 0;
-    for (const auto & c : meta.chunks) initial_done += c.done;
-    result.resumed = (resumed && initial_done > 0);
-    if (initial_done >= probe.total_bytes) {
-        remove_download_metadata(part_path);
-        if (on_progress) on_progress(probe.total_bytes, probe.total_bytes);
-        result.status = HttpDownloadStatus::Ok;
-        result.bytes_downloaded = probe.total_bytes;
-        result.connections_used = 1;
-        return result;
+    bool resumed = false;
+    HttpDownloadResult early;
+    const PrepState prep = prepare_parallel_session(probe, part_path, plan, meta, initial_done, resumed, early);
+    if (prep != PrepState::Ready) {
+        if (prep == PrepState::AlreadyDone && on_progress) on_progress(probe.total_bytes, probe.total_bytes);
+        return early;
     }
 
     const int fd = ::open(part_path.c_str(), O_RDWR);
-    if (fd < 0) {
-        result.status = HttpDownloadStatus::Io;
-        result.message = "failed to open preallocated temp file";
-        return result;
-    }
-
+    if (fd < 0) return {HttpDownloadStatus::Io, "failed to open temp file", initial_done, probe.total_bytes, 1, true, resumed};
     CurlMultiHandle * multi = curl.multi_init();
-    if (!multi) {
-        ::close(fd);
-        result.status = HttpDownloadStatus::Network;
-        result.message = "curl_multi_init failed";
-        return result;
-    }
-
-    // Configure curl_multi connection pool
+    if (!multi) { ::close(fd); return {HttpDownloadStatus::Network, "curl_multi_init failed", initial_done, probe.total_bytes, 1, true, resumed}; }
     if (curl.multi_setopt) {
-        curl.multi_setopt(multi, DL_CURLMOPT_PIPELINING, DL_CURLPIPE_MULTIPLEX);
-        curl.multi_setopt(multi, DL_CURLMOPT_MAX_HOST_CONNECTIONS,
-                          static_cast<long>(std::max<std::uint32_t>(initial_plan.total_connection_budget, 8)));
-        curl.multi_setopt(multi, DL_CURLMOPT_MAX_TOTAL_CONNECTIONS,
-                          static_cast<long>(std::max<std::uint32_t>(initial_plan.total_connection_budget, 8)));
+        const long max_c = static_cast<long>(std::max<std::uint32_t>(plan.total_connection_budget, 8));
+        curl.multi_setopt(multi, DL_CURLMOPT_PIPELINING, 2L);  // CURLPIPE_MULTIPLEX
+        curl.multi_setopt(multi, DL_CURLMOPT_MAX_HOST_CONNECTIONS, max_c);
+        curl.multi_setopt(multi, DL_CURLMOPT_MAX_TOTAL_CONNECTIONS, max_c);
     }
 
     ProgressTracker tracker(initial_done, probe.total_bytes, on_progress, cancel_flag);
     if (initial_done > 0) tracker.emit_now();
 
     std::string active_url = probe.effective_url.empty() ? original_url : probe.effective_url;
-    bool reprobed = false;
-    std::uint32_t throttle_cap = initial_plan.total_connection_budget;
-    std::uint32_t max_in_flight_seen = 1;
-
-    struct PendingRetry {
-        std::size_t chunk_index = 0;
-        std::chrono::steady_clock::time_point ready_at;
-    };
-    std::vector<PendingRetry> retry_wait;
+    bool reprobed = false, need_fallback = false;
+    std::uint32_t throttle_cap = plan.total_connection_budget, max_seen = 1;
+    std::vector<std::pair<std::size_t, std::chrono::steady_clock::time_point>> retry_wait;
     std::vector<std::unique_ptr<MultiChunkSlot>> active_slots;
+    HttpDownloadStatus fatal_status = HttpDownloadStatus::Ok;
+    std::string fatal_msg;
+    auto last_meta_save = std::chrono::steady_clock::now();
 
-    auto is_waiting_retry = [&](std::size_t idx) -> bool {
-        for (const auto & pr : retry_wait) {
-            if (pr.chunk_index == idx) return true;
-        }
-        return false;
+    auto is_waiting = [&](std::size_t i) {
+        return std::any_of(retry_wait.begin(), retry_wait.end(), [i](const auto & p) { return p.first == i; });
     };
 
     auto launch_chunk = [&](std::size_t idx, const HardwareDownloadPlan & cur_plan) -> bool {
-        auto slot = std::make_unique<MultiChunkSlot>();
-        slot->chunk_index = idx;
-        slot->fd = fd;
-        slot->req_start = meta.chunks[idx].next_offset();
-        slot->req_end = meta.chunks[idx].end;
-        slot->cur_offset = slot->req_start;
-        slot->buf_start_offset = slot->req_start;
-        slot->write_buf_cap = cur_plan.write_buf_bytes;
-        slot->write_buf.reserve(cur_plan.write_buf_bytes);
-        slot->range_str = std::to_string(slot->req_start) + "-" + std::to_string(slot->req_end);
-        slot->tracker = &tracker;
-
+        auto s = std::make_unique<MultiChunkSlot>();
+        s->chunk_index = idx; s->fd = fd;
+        s->req_start = s->cur_offset = s->buf_start_offset = meta.chunks[idx].next_offset();
+        s->req_end = meta.chunks[idx].end;
+        s->write_buf_cap = cur_plan.write_buf_bytes;
+        s->write_buf.reserve(cur_plan.write_buf_bytes);
+        s->range_str = std::to_string(s->req_start) + "-" + std::to_string(s->req_end);
+        s->tracker = &tracker;
         CurlHandle * e = curl.easy_init();
         if (!e) return false;
-        slot->easy = e;
-
-        curl.easy_setopt(e, DL_CURLOPT_URL, active_url.c_str());
-        curl.easy_setopt(e, DL_CURLOPT_USERAGENT, options.user_agent.c_str());
-        curl.easy_setopt(e, DL_CURLOPT_RANGE, slot->range_str.c_str());
-        curl.easy_setopt(e, DL_CURLOPT_FOLLOWLOCATION, 1L);
-        curl.easy_setopt(e, DL_CURLOPT_MAXREDIRS, 10L);
+        s->easy = e;
+        apply_common_curl_opts(curl, e, active_url, options.user_agent, static_cast<long>(cur_plan.socket_buf_bytes));
+        curl.easy_setopt(e, DL_CURLOPT_RANGE, s->range_str.c_str());
         curl.easy_setopt(e, DL_CURLOPT_FAILONERROR, 1L);
-        curl.easy_setopt(e, DL_CURLOPT_NOSIGNAL, 1L);
-        curl.easy_setopt(e, DL_CURLOPT_TCP_KEEPALIVE, 1L);
-        curl.easy_setopt(e, DL_CURLOPT_TCP_KEEPIDLE, 30L);
-        curl.easy_setopt(e, DL_CURLOPT_TCP_KEEPINTVL, 15L);
-        curl.easy_setopt(e, DL_CURLOPT_PIPEWAIT, 0L);  // Prefer genuine parallel sockets for max throughput
-        curl.easy_setopt(e, DL_CURLOPT_BUFFERSIZE, static_cast<long>(cur_plan.socket_buf_bytes));
-        curl.easy_setopt(e, DL_CURLOPT_CONNECTTIMEOUT, 20L);
-        curl.easy_setopt(e, DL_CURLOPT_LOW_SPEED_LIMIT, 1024L);
-        curl.easy_setopt(e, DL_CURLOPT_LOW_SPEED_TIME, 30L);
+        curl.easy_setopt(e, DL_CURLOPT_PIPEWAIT, 0L);
         curl.easy_setopt(e, DL_CURLOPT_NOPROGRESS, 1L);
         curl.easy_setopt(e, DL_CURLOPT_HEADERFUNCTION, &curl_multi_header_cb);
-        curl.easy_setopt(e, DL_CURLOPT_HEADERDATA, slot.get());
+        curl.easy_setopt(e, DL_CURLOPT_HEADERDATA, s.get());
         curl.easy_setopt(e, DL_CURLOPT_WRITEFUNCTION, &curl_multi_write_cb);
-        curl.easy_setopt(e, DL_CURLOPT_WRITEDATA, slot.get());
-        curl.easy_setopt(e, DL_CURLOPT_PRIVATE, slot.get());
-
-        if (curl.multi_add_handle(multi, e) != 0) {
-            curl.easy_cleanup(e);
-            return false;
-        }
+        curl.easy_setopt(e, DL_CURLOPT_WRITEDATA, s.get());
+        curl.easy_setopt(e, DL_CURLOPT_PRIVATE, s.get());
+        if (curl.multi_add_handle(multi, e) != 0) { curl.easy_cleanup(e); return false; }
         meta.chunks[idx].in_flight = true;
-        active_slots.push_back(std::move(slot));
-        if (active_slots.size() > max_in_flight_seen) {
-            max_in_flight_seen = static_cast<std::uint32_t>(active_slots.size());
-        }
+        active_slots.push_back(std::move(s));
+        max_seen = std::max<std::uint32_t>(max_seen, static_cast<std::uint32_t>(active_slots.size()));
         return true;
     };
 
-    HttpDownloadStatus fatal_status = HttpDownloadStatus::Ok;
-    std::string fatal_msg;
-    bool need_fallback = false;
-    auto last_meta_save = std::chrono::steady_clock::now();
-
     for (;;) {
-        if (tracker.cancelled()) {
-            fatal_status = HttpDownloadStatus::Cancelled;
-            fatal_msg = "download cancelled";
-            break;
-        }
-
-        // Release any retries whose backoff timer elapsed
+        if (tracker.cancelled()) { fatal_status = HttpDownloadStatus::Cancelled; break; }
         const auto now = std::chrono::steady_clock::now();
-        retry_wait.erase(
-            std::remove_if(retry_wait.begin(), retry_wait.end(), [&](const PendingRetry & pr) {
-                return pr.ready_at <= now;
-            }),
-            retry_wait.end());
+        retry_wait.erase(std::remove_if(retry_wait.begin(), retry_wait.end(), [&](const auto & p) { return p.second <= now; }), retry_wait.end());
 
-        // Dynamic concurrency scaling: re-check process-wide active download count before launching new chunks!
-        const auto dyn_plan = plan_download_profile(probe.total_bytes, active_download_count(), options);
-        const std::uint32_t target_conns = std::max<std::uint32_t>(
-            1u, std::min(dyn_plan.connections, throttle_cap));
-
-        while (active_slots.size() < target_conns) {
-            std::size_t next_idx = meta.chunks.size();
+        const auto dyn = plan_download_profile(probe.total_bytes, active_download_count(), options);
+        const std::uint32_t target = std::max<std::uint32_t>(1u, std::min(dyn.connections, throttle_cap));
+        while (active_slots.size() < target) {
+            std::size_t next = meta.chunks.size();
             for (std::size_t i = 0; i < meta.chunks.size(); ++i) {
-                if (!meta.chunks[i].finished() && !meta.chunks[i].in_flight && !is_waiting_retry(i)) {
-                    next_idx = i;
-                    break;
-                }
+                if (!meta.chunks[i].finished() && !meta.chunks[i].in_flight && !is_waiting(i)) { next = i; break; }
             }
-            if (next_idx == meta.chunks.size()) break;
-            if (!launch_chunk(next_idx, dyn_plan)) {
-                fatal_status = HttpDownloadStatus::Network;
-                fatal_msg = "failed to schedule curl_multi chunk handle";
-                break;
-            }
+            if (next == meta.chunks.size()) break;
+            if (!launch_chunk(next, dyn)) { fatal_status = HttpDownloadStatus::Network; fatal_msg = "failed to schedule chunk"; break; }
         }
         if (fatal_status != HttpDownloadStatus::Ok) break;
-
         if (active_slots.empty()) {
-            if (retry_wait.empty()) break;  // All chunks finished!
-            // Wait briefly for next scheduled retry (responsive to cancel)
-            if (!sleep_cancellable_ms(40, cancel_flag)) {
-                fatal_status = HttpDownloadStatus::Cancelled;
-                fatal_msg = "download cancelled";
-                break;
-            }
+            if (retry_wait.empty()) break;
+            if (!sleep_cancellable_ms(40, cancel_flag)) { fatal_status = HttpDownloadStatus::Cancelled; break; }
             continue;
         }
 
-        int still_running = 0;
-        const int mrc = curl.multi_perform(multi, &still_running);
-        if (mrc != 0) {
-            fatal_status = HttpDownloadStatus::Network;
-            fatal_msg = "curl_multi_perform failed";
-            break;
-        }
+        int running = 0;
+        if (curl.multi_perform(multi, &running) != 0) { fatal_status = HttpDownloadStatus::Network; fatal_msg = "curl_multi_perform failed"; break; }
 
-        // Drain completed handles
         int msgs_left = 0;
         while (CurlMsgAbi * msg = curl.multi_info_read(multi, &msgs_left)) {
             if (msg->msg != DL_CURLMSG_DONE) continue;
-            CurlHandle * done_easy = msg->easy_handle;
+            CurlHandle * done_e = msg->easy_handle;
             const int easy_rc = msg->data.result;
-            long http_code = 0;
-            curl.easy_getinfo(done_easy, DL_CURLINFO_RESPONSE_CODE, &http_code);
+            long code = 0;
+            curl.easy_getinfo(done_e, DL_CURLINFO_RESPONSE_CODE, &code);
+            auto it = std::find_if(active_slots.begin(), active_slots.end(), [&](const auto & p) { return p->easy == done_e; });
+            curl.multi_remove_handle(multi, done_e);
+            curl.easy_cleanup(done_e);
+            if (it == active_slots.end()) continue;
 
-            auto it = std::find_if(active_slots.begin(), active_slots.end(), [&](const auto & p) {
-                return p->easy == done_easy;
-            });
-            if (it == active_slots.end()) {
-                curl.multi_remove_handle(multi, done_easy);
-                curl.easy_cleanup(done_easy);
-                continue;
-            }
-
-            std::unique_ptr<MultiChunkSlot> slot = std::move(*it);
+            std::unique_ptr<MultiChunkSlot> s = std::move(*it);
             active_slots.erase(it);
-            curl.multi_remove_handle(multi, done_easy);
-            curl.easy_cleanup(done_easy);
-
-            // Flush any buffered bytes for this slot
-            if (!slot->io_error) slot->flush();
-            const std::uint64_t written = slot->buf_start_offset - slot->req_start;
-            auto & chunk = meta.chunks[slot->chunk_index];
-            chunk.done += written;
+            if (!s->io_error) s->flush();
+            auto & chunk = meta.chunks[s->chunk_index];
+            chunk.done += (s->buf_start_offset - s->req_start);
             chunk.in_flight = false;
 
-            if (slot->got_200_instead_of_206) {
-                need_fallback = true;
-                break;
-            }
-            if (slot->io_error) {
-                fatal_status = HttpDownloadStatus::Io;
-                fatal_msg = "disk write failed";
-                break;
-            }
-            if (slot->cancelled || tracker.cancelled()) {
-                fatal_status = HttpDownloadStatus::Cancelled;
-                fatal_msg = "download cancelled";
-                break;
-            }
+            if (s->got_200) { need_fallback = true; break; }
+            if (s->io_error) { fatal_status = HttpDownloadStatus::Io; fatal_msg = "disk write failed"; break; }
+            if (s->cancelled || tracker.cancelled()) { fatal_status = HttpDownloadStatus::Cancelled; break; }
+            if (chunk.finished()) { save_segment_meta(part_path, meta); last_meta_save = std::chrono::steady_clock::now(); continue; }
 
-            if (chunk.finished()) {
-                save_segment_meta(part_path, meta);
-                last_meta_save = std::chrono::steady_clock::now();
-                continue;
-            }
-
-            // Chunk did not finish: handle rate limiting, presigned URL refresh, or retry
-            if (http_code == 429 || http_code == 503) {
-                if (throttle_cap > 1) throttle_cap = std::max<std::uint32_t>(1u, throttle_cap / 2);
-            }
-            bool refreshed_url = false;
-            if ((http_code == 403 || http_code == 404 || http_code == 410) &&
-                !reprobed && active_url != original_url) {
+            if (code == 429 || code == 503) throttle_cap = std::max<std::uint32_t>(1u, throttle_cap / 2);
+            bool refreshed = false;
+            if ((code == 403 || code == 404 || code == 410) && !reprobed && active_url != original_url) {
                 reprobed = true;
                 ProbeInfo rp = probe_url_curl(curl, original_url, options.user_agent, cancel_flag);
-                if (rp.reachable && !rp.effective_url.empty()) {
-                    active_url = rp.effective_url;
-                    refreshed_url = true;
-                }
+                if (rp.reachable && !rp.effective_url.empty()) { active_url = rp.effective_url; refreshed = true; }
             }
-
-            const bool retryable = is_retryable_curl(easy_rc, http_code) ||
-                                   (easy_rc == 0 && http_code == 206) || refreshed_url;
-            if (retryable && chunk.retries < options.max_retries) {
+            if ((is_retryable_curl(easy_rc, code) || (easy_rc == 0 && code == 206) || refreshed) && chunk.retries < options.max_retries) {
                 ++chunk.retries;
-                const int backoff_ms = 400 * (1 << (chunk.retries - 1));
-                retry_wait.push_back({
-                    slot->chunk_index,
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(backoff_ms),
-                });
+                retry_wait.push_back({s->chunk_index, std::chrono::steady_clock::now() + std::chrono::milliseconds(400 * (1 << (chunk.retries - 1)))});
                 save_segment_meta(part_path, meta);
                 last_meta_save = std::chrono::steady_clock::now();
             } else {
                 fatal_status = HttpDownloadStatus::Network;
                 fatal_msg = "chunk download failed";
-                if (curl.easy_strerror && easy_rc != 0) {
-                    fatal_msg += ": ";
-                    fatal_msg += curl.easy_strerror(easy_rc);
-                }
-                if (http_code > 0) {
-                    fatal_msg += " (HTTP " + std::to_string(http_code) + ")";
-                }
+                if (curl.easy_strerror && easy_rc != 0) { fatal_msg += ": "; fatal_msg += curl.easy_strerror(easy_rc); }
+                if (code > 0) fatal_msg += " (HTTP " + std::to_string(code) + ")";
                 break;
             }
         }
-
         if (need_fallback || fatal_status != HttpDownloadStatus::Ok) break;
 
-        // Periodic checkpoint for very large chunks
         if ((std::chrono::steady_clock::now() - last_meta_save) >= std::chrono::seconds(3)) {
-            // Snapshot durable bytes currently flushed on disk (done + slot flushed delta)
             SegmentMeta snap = meta;
-            for (const auto & s : active_slots) {
-                const std::uint64_t flushed_delta = s->buf_start_offset - s->req_start;
-                snap.chunks[s->chunk_index].done =
-                    std::min(snap.chunks[s->chunk_index].length(),
-                             meta.chunks[s->chunk_index].done + flushed_delta);
-            }
+            for (const auto & s : active_slots)
+                snap.chunks[s->chunk_index].done = std::min(snap.chunks[s->chunk_index].length(), meta.chunks[s->chunk_index].done + (s->buf_start_offset - s->req_start));
             save_segment_meta(part_path, snap);
             last_meta_save = std::chrono::steady_clock::now();
         }
-
-        // Event-driven wait (zero busy spin, < 50 ms cancel responsiveness)
-        if (still_running > 0) {
-            int numfds = 0;
-            if (curl.multi_poll) {
-                curl.multi_poll(multi, nullptr, 0, 50, &numfds);
-            } else if (curl.multi_wait) {
-                curl.multi_wait(multi, nullptr, 0, 50, &numfds);
-                if (numfds == 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                }
-            }
+        if (running > 0) {
+            int nfds = 0;
+            if (curl.multi_poll) curl.multi_poll(multi, nullptr, 0, 50, &nfds);
+            else if (curl.multi_wait) { curl.multi_wait(multi, nullptr, 0, 50, &nfds); if (nfds == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
         }
     }
 
-    // Flush & cleanly detach any remaining active handles
-    for (auto & slot : active_slots) {
-        if (!slot->io_error && !need_fallback) {
-            slot->flush();
-            const std::uint64_t written = slot->buf_start_offset - slot->req_start;
-            meta.chunks[slot->chunk_index].done += written;
-        }
-        meta.chunks[slot->chunk_index].in_flight = false;
-        curl.multi_remove_handle(multi, slot->easy);
-        curl.easy_cleanup(slot->easy);
+    for (auto & s : active_slots) {
+        if (!s->io_error && !need_fallback) { s->flush(); meta.chunks[s->chunk_index].done += (s->buf_start_offset - s->req_start); }
+        meta.chunks[s->chunk_index].in_flight = false;
+        curl.multi_remove_handle(multi, s->easy);
+        curl.easy_cleanup(s->easy);
     }
-    active_slots.clear();
     curl.multi_cleanup(multi);
     ::close(fd);
 
-    result.connections_used = max_in_flight_seen;
-    std::uint64_t total_done = 0;
-    for (const auto & c : meta.chunks) total_done += c.done;
-    result.bytes_downloaded = total_done;
-
-    if (need_fallback) {
-        remove_download_metadata(part_path);
-        out_fallback_single = true;
-        result.status = HttpDownloadStatus::Network;
-        result.message = "server ignored Range header";
-        return result;
-    }
-
-    if (fatal_status == HttpDownloadStatus::Cancelled || tracker.cancelled()) {
-        save_segment_meta(part_path, meta);
-        result.status = HttpDownloadStatus::Cancelled;
-        result.message = "download cancelled";
-        return result;
-    }
-
-    if (fatal_status != HttpDownloadStatus::Ok || total_done < probe.total_bytes) {
-        save_segment_meta(part_path, meta);
-        result.status = (fatal_status != HttpDownloadStatus::Ok) ? fatal_status : HttpDownloadStatus::Network;
-        result.message = fatal_msg.empty() ? "incomplete parallel download" : fatal_msg;
-        return result;
-    }
-
-    remove_download_metadata(part_path);
-    tracker.emit_now();
-    result.status = HttpDownloadStatus::Ok;
-    return result;
+    return finalize_parallel_session(
+        part_path, meta, probe.total_bytes, max_seen, resumed,
+        need_fallback, tracker.cancelled(), fatal_status, fatal_msg, tracker, out_fallback_single);
 }
 
 #endif  // _WIN32
@@ -2373,12 +1480,7 @@ HttpDownloadResult download_parallel_curl(
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Public detail API
-// ---------------------------------------------------------------------------
-std::uint32_t active_download_count() noexcept {
-    return g_active_downloads.load(std::memory_order_acquire);
-}
+std::uint32_t active_download_count() noexcept { return g_active_downloads.load(std::memory_order_acquire); }
 
 void remove_download_metadata(const std::filesystem::path & part_path) {
     std::error_code ec;
@@ -2387,213 +1489,131 @@ void remove_download_metadata(const std::filesystem::path & part_path) {
     std::filesystem::remove(std::filesystem::path(mp.string() + ".tmp"), ec);
 }
 
+bool atomic_replace_file(const std::filesystem::path & src, const std::filesystem::path & dst, std::error_code & ec) {
+    ec.clear();
+    std::filesystem::rename(src, dst, ec);
+    if (!ec) return true;
+    std::error_code rm_ec;
+    std::filesystem::remove(dst, rm_ec);
+    ec.clear();
+    std::filesystem::rename(src, dst, ec);
+    return !ec;
+}
+
 HardwareDownloadPlan plan_download_profile(
-    std::uint64_t total_bytes,
-    std::uint32_t active_downloads,
-    const HttpDownloadOptions & options
+    std::uint64_t total_bytes, std::uint32_t active_downloads, const HttpDownloadOptions & options
 ) {
     const SystemHardware hw = detect_system_hardware();
     const std::uint32_t active = std::max<std::uint32_t>(1u, active_downloads);
-
     HardwareDownloadPlan p;
     p.cpu_cores = hw.cpu_cores;
     p.total_ram_mb = hw.total_ram_mb;
     p.is_mobile = hw.is_mobile;
     p.active_downloads = active;
 
-    // Hardware-adaptive process-wide connection budget & per-file cap
     std::uint32_t max_per_file = 6u;
-    if (hw.is_mobile) {
-        p.total_connection_budget = 4u;
-        max_per_file = 4u;
-    } else if (hw.cpu_cores >= 8u && hw.total_ram_mb >= 8192ULL) {
-        p.total_connection_budget = 12u;
-        max_per_file = 8u;
-    } else {
-        p.total_connection_budget = 8u;
-        max_per_file = 6u;
-    }
+    if (hw.is_mobile) { p.total_connection_budget = 4u; max_per_file = 4u; }
+    else if (hw.cpu_cores >= 8u && hw.total_ram_mb >= 8192ULL) { p.total_connection_budget = 12u; max_per_file = 8u; }
+    else { p.total_connection_budget = 8u; max_per_file = 6u; }
     if (options.max_connections > 0) {
         max_per_file = std::clamp<std::uint32_t>(options.max_connections, 1u, 16u);
         p.total_connection_budget = std::max(p.total_connection_budget, max_per_file);
     }
 
-    // Memory-aware buffer tuning (shrinks automatically on mobile or multi-file downloads)
     const bool constrained = hw.is_mobile || active >= 3u;
 #if defined(_WIN32)
-    p.socket_buf_bytes = constrained ? (128 * 1024) : (256 * 1024);
+    p.socket_buf_bytes = constrained ? (128u << 10) : (256u << 10);
 #else
-    p.socket_buf_bytes = constrained ? (128 * 1024) : (512 * 1024);
+    p.socket_buf_bytes = constrained ? (128u << 10) : (512u << 10);
 #endif
-    p.write_buf_bytes = constrained ? (128 * 1024) : (256 * 1024);
+    p.write_buf_bytes = constrained ? (128u << 10) : (256u << 10);
+    p.min_parallel_bytes = options.min_parallel_bytes > 0 ? options.min_parallel_bytes : (8ULL << 20);
+    const std::uint64_t min_chunk = options.min_chunk_bytes > 0 ? options.min_chunk_bytes : (4ULL << 20);
 
-    // Parallelism thresholds
-    p.min_parallel_bytes = (options.min_parallel_bytes > 0)
-        ? options.min_parallel_bytes
-        : (8ULL * 1024ULL * 1024ULL);
-    const std::uint64_t min_chunk = (options.min_chunk_bytes > 0)
-        ? options.min_chunk_bytes
-        : (4ULL * 1024ULL * 1024ULL);
-
-    // Scale connections dynamically across concurrent downloads
-    std::uint32_t fair_share = std::max<std::uint32_t>(1u, p.total_connection_budget / active);
-    std::uint32_t conns = std::min(fair_share, max_per_file);
-
-    if (total_bytes > 0) {
-        if (total_bytes < p.min_parallel_bytes) {
-            conns = 1u;
-        } else {
-            const std::uint64_t max_by_size = std::max<std::uint64_t>(1ULL, total_bytes / min_chunk);
-            conns = static_cast<std::uint32_t>(std::min<std::uint64_t>(conns, max_by_size));
-        }
-        // Choose work-stealing chunk size: target ~4 chunks per connection, clamped to [min_chunk, 32 MiB]
-        const std::uint64_t target_chunks = std::clamp<std::uint64_t>(
-            static_cast<std::uint64_t>(conns) * 4ULL, 1ULL, 64ULL);
-        const std::uint64_t ideal_chunk = total_bytes / target_chunks;
-        const std::uint64_t max_chunk = hw.is_mobile ? (16ULL * 1024ULL * 1024ULL) : (32ULL * 1024ULL * 1024ULL);
-        p.chunk_bytes = std::clamp<std::uint64_t>(ideal_chunk, min_chunk, std::max(min_chunk, max_chunk));
-    } else {
+    std::uint32_t conns = std::min(std::max<std::uint32_t>(1u, p.total_connection_budget / active), max_per_file);
+    if (total_bytes == 0 || total_bytes < p.min_parallel_bytes) {
         conns = 1u;
         p.chunk_bytes = min_chunk;
+    } else {
+        conns = static_cast<std::uint32_t>(std::min<std::uint64_t>(conns, std::max<std::uint64_t>(1ULL, total_bytes / min_chunk)));
+        const std::uint64_t target_chunks = std::clamp<std::uint64_t>(static_cast<std::uint64_t>(conns) * 4ULL, 1ULL, 64ULL);
+        const std::uint64_t max_chunk = hw.is_mobile ? (16ULL << 20) : (32ULL << 20);
+        p.chunk_bytes = std::clamp<std::uint64_t>(total_bytes / target_chunks, min_chunk, std::max(min_chunk, max_chunk));
     }
-
     p.connections = std::max<std::uint32_t>(1u, conns);
     return p;
 }
 
 HttpDownloadResult http_download_file(
-    const std::string & url,
-    const std::filesystem::path & part_path,
-    const HttpDownloadOptions & options,
-    const std::atomic<bool> * cancel_flag,
-    const HttpProgressFn & on_progress
+    const std::string & url, const std::filesystem::path & part_path, const HttpDownloadOptions & options,
+    const std::atomic<bool> * cancel_flag, const HttpProgressFn & on_progress
 ) {
-    if (url.empty()) {
-        return {HttpDownloadStatus::InvalidArg, "download URL must not be empty", 0, 0, 1, false, false};
-    }
-    if (is_cancelled(cancel_flag)) {
-        return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
-    }
-
+    if (url.empty()) return {HttpDownloadStatus::InvalidArg, "download URL must not be empty", 0, 0, 1, false, false};
+    if (is_cancelled(cancel_flag)) return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
 #if defined(__APPLE__) && defined(AVF_USE_NSURLSESSION)
     return http_download_file_apple(url, part_path, options, cancel_flag, on_progress);
 #else
     ActiveDownloadGuard active_guard;
-
     std::error_code ec;
     if (part_path.has_parent_path()) {
         std::filesystem::create_directories(part_path.parent_path(), ec);
-        if (ec) {
-            return {HttpDownloadStatus::Io, "failed to create download directory: " + ec.message(),
-                    0, 0, 1, false, false};
-        }
+        if (ec) return {HttpDownloadStatus::Io, "failed to create download dir: " + ec.message(), 0, 0, 1, false, false};
     }
 
-    // Helper: determine safe single-stream resume offset (never resume a multi-chunk sparse file sequentially)
-    auto compute_single_resume = [&](std::uint64_t probed_total, const std::string & probed_etag) -> std::uint64_t {
+    auto single_resume = [&](std::uint64_t probed_total, const std::string & probed_etag) -> std::uint64_t {
         if (!std::filesystem::is_regular_file(part_path, ec)) return 0;
-        const std::uint64_t existing_sz = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
-        if (existing_sz == 0) return 0;
-
+        const std::uint64_t sz = static_cast<std::uint64_t>(std::filesystem::file_size(part_path, ec));
+        if (sz == 0) return 0;
         SegmentMeta sm;
         if (load_segment_meta(part_path, sm)) {
-            // If previous attempt was multi-chunk, do NOT resume sequentially from file_size.
-            if (sm.chunks.size() != 1) {
-                remove_download_metadata(part_path);
-                return 0;
-            }
-            if ((probed_total > 0 && sm.total_bytes != probed_total) ||
+            if (sm.chunks.size() != 1 || (probed_total > 0 && sm.total_bytes != probed_total) ||
                 (!probed_etag.empty() && !sm.etag.empty() && sm.etag != probed_etag)) {
                 remove_download_metadata(part_path);
                 return 0;
             }
-            return std::min(existing_sz, sm.chunks[0].done);
+            return std::min(sz, sm.chunks[0].done);
         }
-        // No metadata sidecar: safe to resume sequential partial file if smaller than total (or total unknown)
-        if (probed_total == 0 || existing_sz <= probed_total) {
-            return existing_sz;
-        }
-        return 0;
+        return (probed_total == 0 || sz <= probed_total) ? sz : 0;
     };
 
+    bool probe_cancelled = false;
 #  if defined(_WIN32)
-    const auto initial_guess = plan_download_profile(options.expected_size_bytes, active_guard.snapshot, options);
-    HINTERNET hSession = open_winhttp_session(options.user_agent, initial_guess.total_connection_budget);
-    if (!hSession) {
-        return {HttpDownloadStatus::Network, "WinHttpOpen failed", 0, 0, 1, false, false};
-    }
+    const auto guess = plan_download_profile(options.expected_size_bytes, active_guard.snapshot, options);
+    WinHttpHandle hSession(open_winhttp_session(options.user_agent, guess.total_connection_budget));
+    if (!hSession) return {HttpDownloadStatus::Network, "WinHttpOpen failed", 0, 0, 1, false, false};
 
-    ProbeInfo probe;
-    for (std::uint32_t attempt = 1; attempt <= std::max<std::uint32_t>(1u, options.max_retries); ++attempt) {
-        if (is_cancelled(cancel_flag)) {
-            WinHttpCloseHandle(hSession);
-            return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
-        }
-        probe = probe_url_win(hSession, url);
-        if (probe.reachable || !probe.retryable || attempt == options.max_retries) break;
-        if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-            WinHttpCloseHandle(hSession);
-            return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
-        }
-    }
+    const ProbeInfo probe = retry_probe([&]() { return probe_url_win(hSession, url); }, options.max_retries, cancel_flag, probe_cancelled);
+    if (probe_cancelled) return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
 
     const std::uint64_t total_size = probe.total_bytes > 0 ? probe.total_bytes : options.expected_size_bytes;
     const auto plan = plan_download_profile(total_size, active_download_count(), options);
-
     if (probe.reachable && probe.supports_range && probe.total_bytes >= plan.min_parallel_bytes && plan.connections >= 2u) {
-        bool fallback_single = false;
-        auto res = download_parallel_win(
-            hSession, url, probe, part_path, options, plan, cancel_flag, on_progress, fallback_single);
-        if (!fallback_single) {
-            WinHttpCloseHandle(hSession);
-            return res;
-        }
+        bool fallback = false;
+        auto res = download_parallel_win(hSession, url, probe, part_path, options, plan, cancel_flag, on_progress, fallback);
+        if (!fallback) return res;
     }
-
-    const std::uint64_t single_resume = compute_single_resume(probe.total_bytes, probe.etag);
-    const std::string & target_url = (probe.reachable && !probe.effective_url.empty()) ? probe.effective_url : url;
-    auto res = download_single_stream_win(
-        hSession, target_url, part_path, single_resume, total_size, probe.etag,
-        plan, options.max_retries, cancel_flag, on_progress);
-    WinHttpCloseHandle(hSession);
-    return res;
-
-#  else  // POSIX (libcurl + curl_multi)
+    const std::string & target = (probe.reachable && !probe.effective_url.empty()) ? probe.effective_url : url;
+    return download_single_stream_win(hSession, target, part_path, single_resume(probe.total_bytes, probe.etag),
+                                      total_size, probe.etag, plan, options.max_retries, cancel_flag, on_progress);
+#  else
     const CurlApi & curl = load_curl();
-    if (!curl.loaded_easy()) {
-        return {HttpDownloadStatus::Unsupported, "system libcurl is not available", 0, 0, 1, false, false};
-    }
+    if (!curl.loaded_easy()) return {HttpDownloadStatus::Unsupported, "system libcurl is not available", 0, 0, 1, false, false};
 
-    ProbeInfo probe;
-    for (std::uint32_t attempt = 1; attempt <= std::max<std::uint32_t>(1u, options.max_retries); ++attempt) {
-        if (is_cancelled(cancel_flag)) {
-            return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
-        }
-        probe = probe_url_curl(curl, url, options.user_agent, cancel_flag);
-        if (probe.reachable || !probe.retryable || attempt == options.max_retries) break;
-        if (!sleep_cancellable_ms(400 * (1 << (attempt - 1)), cancel_flag)) {
-            return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
-        }
-    }
+    const ProbeInfo probe = retry_probe([&]() { return probe_url_curl(curl, url, options.user_agent, cancel_flag); },
+                                        options.max_retries, cancel_flag, probe_cancelled);
+    if (probe_cancelled) return {HttpDownloadStatus::Cancelled, "download cancelled", 0, 0, 1, false, false};
 
     const std::uint64_t total_size = probe.total_bytes > 0 ? probe.total_bytes : options.expected_size_bytes;
     const auto plan = plan_download_profile(total_size, active_download_count(), options);
-
     if (curl.loaded_multi() && probe.reachable && probe.supports_range &&
         probe.total_bytes >= plan.min_parallel_bytes && plan.connections >= 2u) {
-        bool fallback_single = false;
-        auto res = download_parallel_curl(
-            curl, url, probe, part_path, options, plan, cancel_flag, on_progress, fallback_single);
-        if (!fallback_single) {
-            return res;
-        }
+        bool fallback = false;
+        auto res = download_parallel_curl(curl, url, probe, part_path, options, plan, cancel_flag, on_progress, fallback);
+        if (!fallback) return res;
     }
-
-    const std::uint64_t single_resume = compute_single_resume(probe.total_bytes, probe.etag);
-    const std::string & target_url = (probe.reachable && !probe.effective_url.empty()) ? probe.effective_url : url;
-    return download_single_stream_curl(
-        curl, target_url, part_path, single_resume, total_size, probe.etag,
-        options, plan, cancel_flag, on_progress);
+    const std::string & target = (probe.reachable && !probe.effective_url.empty()) ? probe.effective_url : url;
+    return download_single_stream_curl(curl, target, part_path, single_resume(probe.total_bytes, probe.etag),
+                                       total_size, probe.etag, options, plan, cancel_flag, on_progress);
 #  endif
 #endif
 }

@@ -87,4 +87,4 @@ Session utterance limits range from 1 to 30,000 ms, with a maximum pre-roll of 2
 
 Cancelling a Python coroutine awaiting `aspeak()` does not interrupt native synthesis. Use `interrupt()` to stop speech. Close waits for active native uses of the handle, including calls whose coroutine has been cancelled. Invoke lifecycle operations outside session callbacks.
 
-Set `ASSISTVOXFLOW_CACHE` to share a model directory between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.
+Set `ASSISTVOXFLOW_CACHE_DIR` to share a cache root (`<root>/models`) between SDKs. Override native discovery with `ASSISTVOXFLOW_LIB` in Python and `ASSISTVOXFLOW_NODE_ADDON` in Node.js. Use a native runtime from the same SDK version.

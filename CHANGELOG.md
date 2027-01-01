@@ -16,6 +16,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - Changed cached model destination layout to `<cache_root>/<kind>/<model_name>/<filename>` (`safe_segment`) for collision-free storage.
 - Refactored `src/core/model_manager.cpp` to delegate model downloads to `core::detail::http_download_file()` (removing legacy inline single-stream WinHTTP/libcurl code) and clean up `.part.meta` sidecars on model deletion and checksum mismatch.
+- Consolidated `src/core/http_downloader.cpp` and `src/core/http_downloader_apple.mm` with RAII `WinHttpHandle`, shared parallel session setup/finalization, unified probe retry, shared `atomic_replace_file()`, and compact symbol/option helpers (cutting ~1,160 lines of boilerplate).
+- Removed legacy `ASSISTVOXFLOW_CACHE` fallback across C++, Python, Node.js, benchmarks, E2E scripts, and `docs/API.md` in favor of unified `ASSISTVOXFLOW_CACHE_DIR` and collision-free `<cache_dir>/<kind>/<name>/<filename>` paths.
 
 ### Fixed
 

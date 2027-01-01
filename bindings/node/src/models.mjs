@@ -60,8 +60,10 @@ export class ModelRegistry {
   constructor(cacheDir = null) {
     this._native = native;
     const localDataModels = path.join(process.cwd(), 'data', 'models');
-    const defaultDir = process.env.ASSISTVOXFLOW_CACHE ??
-      (existsSync(localDataModels) ? localDataModels : path.join(os.homedir(), '.cache', 'assistvoxflow'));
+    const envCache = process.env.ASSISTVOXFLOW_CACHE_DIR;
+    const defaultDir = envCache
+      ? path.join(envCache, 'models')
+      : (existsSync(localDataModels) ? localDataModels : path.join(os.homedir(), '.cache', 'assistvoxflow', 'models'));
     this.cacheDir = cacheDir ?? defaultDir;
     this._catalog = [...DEFAULT_CATALOG];
   }
@@ -115,7 +117,7 @@ export class ModelRegistry {
       return modelOrPath;
     }
     const spec = this.recommend(kind, modelOrPath, quant);
-    const dest = path.join(this.cacheDir, spec.kind, spec.filename);
+    const dest = path.join(this.cacheDir, spec.kind, spec.name, spec.filename);
     const expected = spec.sha256?.toLowerCase();
     let invalid = null;
     for (const cached of [path.join(this.cacheDir, spec.filename), dest]) {

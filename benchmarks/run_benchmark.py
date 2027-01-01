@@ -769,7 +769,7 @@ def main() -> int:
     args.stt_models = [m.strip() for m in args.stt_models.split(",") if m.strip()]
     suites = args.suites
 
-    os.environ.setdefault("ASSISTVOXFLOW_CACHE", str(MODELS_DIR))
+    os.environ.setdefault("ASSISTVOXFLOW_CACHE_DIR", str(MODELS_DIR.parent))
     hw = collect_hardware_info()
     print(f"[Hardware] {hw['cpu_model']} | RAM={hw['ram_mb']} MB | devices={[d['name'] for d in hw['compute_devices']]}", flush=True)
 

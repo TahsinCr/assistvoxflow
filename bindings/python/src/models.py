@@ -94,13 +94,13 @@ class ModelRegistry:
     """Hardware-aware model selector, downloader, and local cache manager."""
 
     def __init__(self, cache_dir: str | Path | None = None) -> None:
-        env_cache = os.environ.get("ASSISTVOXFLOW_CACHE")
+        env_cache = os.environ.get("ASSISTVOXFLOW_CACHE_DIR")
         if env_cache:
-            default_dir = Path(env_cache)
+            default_dir = Path(env_cache) / "models"
         elif (Path.cwd() / "data" / "models").is_dir():
             default_dir = Path.cwd() / "data" / "models"
         else:
-            default_dir = Path.home() / ".cache" / "assistvoxflow"
+            default_dir = Path.home() / ".cache" / "assistvoxflow" / "models"
         self.cache_dir: Path = Path(cache_dir) if cache_dir is not None else default_dir
         self._catalog: list[ModelSpec] = list(DEFAULT_CATALOG)
 
@@ -171,7 +171,7 @@ class ModelRegistry:
             return Path(model_or_path)
 
         spec = self.recommend(kind, model=str(model_or_path), quant=quant)
-        dest = self.cache_dir / spec.kind / spec.filename
+        dest = self.cache_dir / spec.kind / spec.name / spec.filename
         expected = spec.sha256.lower() if spec.sha256 else None
         invalid = None
         for cached in (self.cache_dir / spec.filename, dest):

@@ -277,12 +277,8 @@ void write_verified_sidecar(const std::filesystem::path & path, std::string_view
         if (!ofs) return;
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, sidecar, ec);
-    if (ec) {
-        std::filesystem::remove(sidecar, ec);
-        ec.clear();
-        std::filesystem::rename(tmp, sidecar, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
+    if (!detail::atomic_replace_file(tmp, sidecar, ec)) {
+        std::filesystem::remove(tmp, ec);
     }
 }
 
@@ -340,7 +336,6 @@ std::string load_catalog_json() {
 
 std::filesystem::path default_cache_root() {
     if (const char * env = std::getenv("ASSISTVOXFLOW_CACHE_DIR"); env && env[0]) return std::filesystem::path(env);
-    if (const char * env = std::getenv("ASSISTVOXFLOW_CACHE"); env && env[0]) return std::filesystem::path(env);
 #if defined(_WIN32)
     if (const char * local = std::getenv("LOCALAPPDATA"); local && local[0])
         return std::filesystem::path(local) / "assistvoxflow";
@@ -500,12 +495,8 @@ ModelManagerResult download_model(
         detail::remove_download_metadata(part_path);
         return {ModelManagerError::Checksum, "downloaded model SHA-256 verification failed", {}};
     }
-    std::filesystem::rename(part_path, dest, ec);
-    if (ec) {
-        std::filesystem::remove(dest, ec);
-        ec.clear();
-        std::filesystem::rename(part_path, dest, ec);
-        if (ec) return {ModelManagerError::Io, "failed to move verified model: " + ec.message(), {}};
+    if (!detail::atomic_replace_file(part_path, dest, ec)) {
+        return {ModelManagerError::Io, "failed to move verified model: " + ec.message(), {}};
     }
     if (!entry->sha256.empty()) {
         write_verified_sidecar(dest, entry->sha256);

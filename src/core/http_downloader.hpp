@@ -69,6 +69,9 @@ using HttpProgressFn = std::function<bool(std::uint64_t downloaded, std::uint64_
 // Remove sidecar metadata files (`.meta`, `.meta.tmp`) associated with `part_path`.
 void remove_download_metadata(const std::filesystem::path & part_path);
 
+// Cross-platform atomic file replace (handles Windows non-overwriting rename).
+bool atomic_replace_file(const std::filesystem::path & src, const std::filesystem::path & dst, std::error_code & ec);
+
 // Download `url` into `part_path` with:
 // - Automatic server capability probe (redirect resolution + Accept-Ranges / Content-Range / ETag)
 // - Dynamic hardware & multi-download concurrency scaling
