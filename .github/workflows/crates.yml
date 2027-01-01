@@ -2,6 +2,12 @@ name: Rust Crates (crates.io)
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish staged crates to crates.io after verification"
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ["v*"]
 
@@ -11,6 +17,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  ABSEIL_REV: 2065f4ded0558c6f89fee67c8e5228feb4eb960e
 
 jobs:
   verify:
@@ -22,9 +31,28 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
+
+      - uses: actions/cache@v6
+        id: abseil
+        with:
+          path: .ci-deps/install
+          key: abseil-ubuntu-24.04-${{ runner.arch }}-${{ env.ABSEIL_REV }}
+
+      - name: Build pinned Abseil
+        if: steps.abseil.outputs.cache-hit != 'true'
+        run: |
+          git init .ci-deps/abseil
+          git -C .ci-deps/abseil fetch --depth=1 https://github.com/abseil/abseil-cpp.git "$ABSEIL_REV"
+          git -C .ci-deps/abseil checkout --detach FETCH_HEAD
+          cmake -S .ci-deps/abseil -B .ci-deps/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
+          cmake --build .ci-deps/build --parallel 4
+          cmake --install .ci-deps/build --prefix "$PWD/.ci-deps/install"
 
       - name: Stage and verify Rust crate package
+        env:
+          CMAKE_PREFIX_PATH: ${{ github.workspace }}/.ci-deps/install
         run: python3 tools/package_rust_crates.py --package --verify
 
       - name: Verify crate versions match release tag
@@ -39,7 +67,7 @@ jobs:
   publish:
     name: Publish to crates.io
     needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-24.04
     environment: crates
     permissions:
@@ -51,7 +79,24 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config
+
+      - uses: actions/cache@v6
+        id: abseil
+        with:
+          path: .ci-deps/install
+          key: abseil-ubuntu-24.04-${{ runner.arch }}-${{ env.ABSEIL_REV }}
+
+      - name: Build pinned Abseil
+        if: steps.abseil.outputs.cache-hit != 'true'
+        run: |
+          git init .ci-deps/abseil
+          git -C .ci-deps/abseil fetch --depth=1 https://github.com/abseil/abseil-cpp.git "$ABSEIL_REV"
+          git -C .ci-deps/abseil checkout --detach FETCH_HEAD
+          cmake -S .ci-deps/abseil -B .ci-deps/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DABSL_PROPAGATE_CXX_STD=ON
+          cmake --build .ci-deps/build --parallel 4
+          cmake --install .ci-deps/build --prefix "$PWD/.ci-deps/install"
 
       - name: Stage standalone Rust crate
         run: python3 tools/package_rust_crates.py
@@ -63,6 +108,7 @@ jobs:
       - name: Publish assistvoxflow crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CMAKE_PREFIX_PATH: ${{ github.workspace }}/.ci-deps/install
         run: |
           cargo publish --manifest-path dist/crates/assistvoxflow/Cargo.toml --allow-dirty
           cargo publish --manifest-path dist/crates/assistvoxflow-cuda/Cargo.toml --allow-dirty

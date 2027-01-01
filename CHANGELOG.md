@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `.github/workflows/crates.yml` to restore/build the pinned Abseil prefix (`CMAKE_PREFIX_PATH`) needed by WebRTC AEC3/AGC2 during `cargo package --verify` and `cargo publish`, and added a `publish` input to `workflow_dispatch`.
+
 ## [1.5.1] - 2027-01-01
 
 ### Added
