@@ -40,6 +40,23 @@ int main() {
 
     constexpr size_t kFrame = 160; // 10 ms @ 16 kHz
 
+    // Stereo needs planar scratch, mono must work directly on caller buffers.
+    for (int channels : {1, 2}) {
+        auto cfg = avf_audio_proc_config_default();
+        cfg.sample_rate = 16000;
+        cfg.channels = channels;
+        cfg.enable_aec3 = cfg.enable_agc2 = cfg.enable_high_pass_filter = false;
+        avf_audio_proc_t * proc = nullptr;
+        AVF_CHECK(avf_audio_proc_create(&cfg, &proc) == AVF_OK);
+        std::vector<float> frame(kFrame * channels);
+        for (size_t i = 0; i < frame.size(); ++i) frame[i] = i % 2 ? 0.25f : -0.5f;
+        std::vector<float> out(frame.size());
+        AVF_CHECK(avf_audio_proc_analyze_render(proc, frame.data(), kFrame) == AVF_OK);
+        AVF_CHECK(avf_audio_proc_process_capture(proc, frame.data(), kFrame, out.data()) == AVF_OK);
+        AVF_CHECK(out == frame);
+        avf_audio_proc_free(proc);
+    }
+
     // 1. AEC3 Echo Cancellation test (broadband far-end + 10ms delayed echo)
     {
         avf_audio_proc_config_t cfg = avf_audio_proc_config_default();

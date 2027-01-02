@@ -21,7 +21,18 @@ Discover the compiled features, compute devices, and model variants through the 
 | C++17 | `avf::version()` | `avf::capabilities().abi_version` |
 | Python | `assistvoxflow.__version__` in PEP 440 format | `assistvoxflow.capabilities().abi_version` |
 | Node.js and TypeScript | Named `version` export from `assistvoxflow` | `capabilities().abiVersion` from `assistvoxflow/runtime` |
+| Rust | `version()` | `abi_version()` |
 | CLI | `assistvoxflow --version` | |
+
+### Native ABI policy
+
+The unreleased headers target ABI **2.0.0** (`0x020000`). Product releases may share an ABI. Rebuild native applications and bindings together when the ABI changes. The loader identifies this generation as `libassistvoxflow.so.2`, `libassistvoxflow.2.dylib` or `assistvoxflow-2.dll`. Never redirect an older loader name to this library.
+
+- Dynamic C loaders and Rust raw `sys` callers must compare `avf_abi_version()` with `AVF_ABI_VERSION` before any layout-dependent call. The high-level SDKs check this themselves. Keep the number unchanged for compatible releases. Breaks require a new ABI major and loader identity.
+- Use natural alignment, one-byte booleans and four-byte enums. Array elements have fixed offsets and stride. Device enumeration returns the available count and writes at most the supplied capacity. Consume the smaller count if devices change between calls.
+- In 1.5.1 the loopback flag moved the device name from byte 7 to byte 8 without changing the 264-byte stride. ABI 2 fixes the flag at 7 and the name at 8. Treat field moves, padding reuse, enum width changes and changes to embedded or by-value records as ABI breaks.
+- Initialize configurations with their default functions. For sized output records set `struct_size` to the caller's size. The size validates available storage. It cannot negotiate a by-value return or an array stride. Future pointer-only extensions must preserve the existing prefix and bound each access by the supplied size.
+- Rust session handlers can run on different native threads. With panic unwinding enabled, a panicking session or STT handler is disabled. A panicking download progress handler requests cancellation.
 
 ## Speech recognition
 
@@ -55,7 +66,7 @@ Session settings preserve explicit `NONE` streaming and `OFF` denoising. Select 
 
 In C, use `avf_session_stop()` when the session may be restarted. For terminal cleanup call `avf_session_destroy(&session)` with no concurrent operations. A null handle on return means that ownership was consumed. If the handle remains valid, retry cleanup. C++, Python and Node.js surface cleanup errors. Node.js uses `await session.close()` for terminal cleanup, including from an async resource scope. Match the runtime, headers and SDK ABI.
 
-Rebuild C and C++ applications against ABI 1.5.1. Dynamic loaders should compare `avf_abi_version()` with `AVF_ABI_VERSION` before resolving other functions. Terminal destruction uses a version-specific contract with its own symbol, `avf_session_destroy`. C++ destructors and Node.js finalizers attempt cleanup once. If a worker cannot be joined, resources it can still access are retained. Use explicit close to observe the outcome.
+Terminal destruction uses a version-specific contract with its own symbol, `avf_session_destroy`. C++ destructors and Node.js finalizers attempt cleanup once. If a worker cannot be joined, resources it can still access are retained. Use explicit close to observe the outcome.
 
 ## Models and versions
 

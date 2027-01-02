@@ -18,6 +18,8 @@ struct ResolvedDevice {
 
 void ensure_ggml_loaded();
 size_t device_count();
+// Fill the first n devices, where n is bounded by device_count().
+void fill_devices(avf_device_info_t * out, size_t n, bool include_memory);
 std::vector<avf_device_info_t> enumerate_devices(bool include_memory = true);
 
 int32_t clamp_threads(int32_t requested, uint32_t max_threads, int32_t fallback_threads);

@@ -51,6 +51,8 @@ typedef enum avf_barge_in_strategy_t {
 
 /* Release version of the loaded runtime. The string has static lifetime. */
 AVF_API const char * avf_version(void);
+/* Resolve this probe first when loading dynamically. Require exact AVF_ABI_VERSION
+ * before passing records or calling any by-value default initializer. */
 AVF_API uint32_t avf_abi_version(void);
 AVF_API const char * avf_status_string(avf_status_t status);
 AVF_API const char * avf_last_error(void);
@@ -71,8 +73,6 @@ AVF_API void avf_stt_result_free(avf_stt_result_t * res);
 /* -------------------------------------------------------------------------- */
 /* Level 1: Unified STT (Whisper GGML & Balbal CTC/PKM GGUF, auto-detected)   */
 /* -------------------------------------------------------------------------- */
-
-typedef struct avf_stt avf_stt_t;
 
 typedef struct avf_whisper_options_t {
     bool translate;
@@ -100,7 +100,6 @@ typedef struct avf_stt_config_t {
     float temperature;           /* <=0.0f => engine default (Whisper 0.0 / Balbal 1.0) */
     avf_whisper_options_t whisper;
     avf_balbal_options_t balbal;
-    /* Added in ABI 1.5.0 (guarded by struct_size) */
     uint32_t max_vram_mb;        /* 0 => auto; advisory VRAM budget */
     uint32_t max_threads;        /* 0 => auto; upper bound on CPU threads */
 } avf_stt_config_t;
@@ -162,7 +161,6 @@ typedef struct avf_stt_stream_config_t {
     bool adaptive_final_refinement;  /* Balbal only. Opt in to skip the last pass on stable, high-margin text. */
     avf_stt_stream_callback_t on_transcript;
     void * user_data;
-    /* Added in ABI 1.5.0 (guarded by struct_size; on_transcript preserved) */
     avf_stt_stream_event_callback_t on_stream_event;
 } avf_stt_stream_config_t;
 
@@ -185,8 +183,6 @@ AVF_API avf_status_t avf_stt_stream_flush(avf_stt_stream_t * stream,
 /* -------------------------------------------------------------------------- */
 /* Level 1: Independent Supertonic 3 TTS                                      */
 /* -------------------------------------------------------------------------- */
-
-typedef struct avf_tts avf_tts_t;
 
 typedef void (*avf_tts_pcm_callback_t)(const float * samples,
                                        size_t n_samples,
@@ -213,7 +209,6 @@ typedef struct avf_tts_config_t {
     int32_t stream_chunk_tolerance_pct; /* default 30 boundary-snap window (%) */
     int32_t stream_max_chunk_tokens;    /* Unicode code-point limit when chunking is enabled; 0 => 240 */
     bool stream_adaptive;               /* default true; scale chunk size dynamically by hardware RTF EMA */
-    /* Added in ABI 1.5.0 (guarded by struct_size) */
     uint32_t max_vram_mb;               /* 0 => auto; advisory VRAM budget */
     uint32_t max_threads;               /* 0 => auto; upper bound on CPU threads */
 } avf_tts_config_t;
@@ -267,8 +262,6 @@ AVF_API avf_status_t avf_tts_set_options(avf_tts_t * tts, const avf_tts_runtime_
 /* Level 1: Independent Silero VAD                                            */
 /* -------------------------------------------------------------------------- */
 
-typedef struct avf_vad avf_vad_t;
-
 typedef struct avf_vad_config_t {
     uint32_t struct_size;
     const char * model_path;
@@ -296,8 +289,6 @@ AVF_API float avf_vad_last_prob(const avf_vad_t * vad);
 /* -------------------------------------------------------------------------- */
 /* Level 1: Independent GTCRN Neural Denoiser                                 */
 /* -------------------------------------------------------------------------- */
-
-typedef struct avf_denoiser avf_denoiser_t;
 
 typedef struct avf_denoiser_config_t {
     uint32_t struct_size;
@@ -343,9 +334,6 @@ AVF_API avf_status_t avf_denoiser_denoise_offline(avf_denoiser_t * denoiser,
 /* -------------------------------------------------------------------------- */
 /* Level 1: Miniaudio Unified Audio I/O & Resampler                           */
 /* -------------------------------------------------------------------------- */
-
-typedef struct avf_resampler avf_resampler_t;
-typedef struct avf_audio_stream avf_audio_stream_t;
 
 typedef void (*avf_audio_capture_callback_t)(const float * samples_f32,
                                              size_t n_frames,
@@ -408,7 +396,6 @@ typedef struct avf_audio_stream_config_t {
     avf_resample_quality_t resample_quality;
     avf_audio_capture_callback_t on_capture; /* optional RT callback; NULL => ring buffer */
     void * user_data;
-    /* Added in ABI 1.5.0 (guarded by struct_size) */
     avf_device_event_callback_t on_device_event;
 } avf_audio_stream_config_t;
 
@@ -462,8 +449,6 @@ AVF_API void avf_audio_stream_clear_playback(avf_audio_stream_t * stream);
 /* Level 1: WebRTC Audio Processing (AEC3 + AGC2 + High-Pass Filter)          */
 /* -------------------------------------------------------------------------- */
 
-typedef struct avf_audio_proc avf_audio_proc_t;
-
 typedef struct avf_audio_proc_config_t {
     uint32_t struct_size;
     int32_t sample_rate;           /* 8000, 16000, 32000, or 48000 (default 16000) */
@@ -500,8 +485,6 @@ AVF_API avf_status_t avf_audio_proc_process_capture(avf_audio_proc_t * proc,
 /* -------------------------------------------------------------------------- */
 /* Level 2: Composable Live Duplex Voice Session                              */
 /* -------------------------------------------------------------------------- */
-
-typedef struct avf_session avf_session_t;
 
 typedef void (*avf_session_utterance_callback_t)(const avf_stt_result_t * result,
                                                  const float * pcm_16k,
@@ -557,7 +540,6 @@ typedef struct avf_session_config_t {
     int32_t barge_in_min_speech_ms;
     float barge_in_vad_threshold;
     avf_session_vad_callback_t on_vad_prob;
-    /* Added in ABI 1.5.0 (guarded by struct_size): standalone PCM, rich VAD, device events, timestamps */
     avf_session_processed_pcm_callback_t on_processed_pcm;
     avf_session_vad_event_callback_t on_vad_event;
     avf_device_event_callback_t on_device_event;
@@ -611,7 +593,6 @@ typedef struct avf_balbal_config_t {
     bool itn;                    /* default true */
     bool low_memory_idle;        /* default false */
     bool turkish_prefix_search;  /* default false */
-    /* Added in ABI 1.5.0 (guarded by struct_size) */
     uint32_t max_vram_mb;        /* 0 => auto; advisory VRAM budget */
     uint32_t max_threads;        /* 0 => auto; upper bound on CPU threads */
 } avf_balbal_config_t;
@@ -626,7 +607,7 @@ AVF_API avf_status_t avf_balbal_transcribe(avf_balbal_t * balbal,
                                            avf_stt_result_t * out_result);
 
 /* -------------------------------------------------------------------------- */
-/* ABI 1.5.0: Session Flush/Reset/Telemetry, Resource Usage & Model Manager   */
+/* Session Flush/Reset/Telemetry, Resource Usage & Model Manager              */
 /* -------------------------------------------------------------------------- */
 
 AVF_API avf_status_t avf_session_flush(avf_session_t * session);

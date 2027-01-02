@@ -68,17 +68,24 @@ def wheel_platform_tag() -> str:
     return sysconfig.get_platform().replace("-", "_").replace(".", "_")
 
 
+def abi_version() -> str:
+    return ".".join(
+        read_match("include/assistvoxflow/types.h", rf"^#define AVF_ABI_VERSION_{part} (\d+)$")
+        for part in ("MAJOR", "MINOR", "PATCH")
+    )
+
+
 def version(*, published: bool = False) -> str:
     release = read_match("include/assistvoxflow/types.h", r'^#define AVF_VERSION_STRING "([^"]+)"$')
     numeric = release.split("-", 1)[0]
     pep440 = python_version(release)
-    abi = ".".join(
-        read_match("include/assistvoxflow/types.h", rf"^#define AVF_ABI_VERSION_{part} (\d+)$")
-        for part in ("MAJOR", "MINOR", "PATCH")
-    )
+    abi = abi_version()
     pkg_json = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     versions = {
-        "ABI": (abi, numeric),
+        "Rust ABI": (".".join(
+            read_match("bindings/rust/assistvoxflow/sys.rs", rf"^pub const AVF_ABI_VERSION_{part}: u32 = (\d+);$")
+            for part in ("MAJOR", "MINOR", "PATCH")
+        ), abi),
         "CMake": (read_match("CMakeLists.txt", r"^project\(assistvoxflow VERSION ([\d.]+) "), numeric),
         "Python metadata": (read_match("pyproject.toml", r'^version = "([^"]+)"$'), pep440),
         "CUDA metadata": (read_match("packaging/python-cuda/pyproject.toml", r'^version = "([^"]+)"$'), pep440),

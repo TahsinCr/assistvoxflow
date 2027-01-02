@@ -4,6 +4,7 @@ use crate::sys;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_void;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VadEventType {
@@ -65,12 +66,26 @@ pub struct SessionTelemetry {
 
 type ProcessedPcmCb = Box<dyn FnMut(&[f32], i64) + Send>;
 
+// Capture, device and inference workers may enter different handlers concurrently.
+// A panicking handler poisons only its own slot and is skipped on subsequent calls.
+type Handler<T> = Option<Mutex<T>>;
+
+fn invoke<T>(handler: &Handler<T>, call: impl FnOnce(&mut T)) {
+    if let Some(slot) = handler {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(mut callback) = slot.lock() {
+                call(&mut callback);
+            }
+        }));
+    }
+}
+
 #[derive(Default)]
 struct Callbacks {
-    on_processed_pcm: Option<ProcessedPcmCb>,
-    on_vad_event: Option<Box<dyn FnMut(VadEvent) + Send>>,
-    on_device_event: Option<Box<dyn FnMut(DeviceEvent) + Send>>,
-    on_stream_event: Option<Box<dyn FnMut(SttStreamEvent) + Send>>,
+    on_processed_pcm: Handler<ProcessedPcmCb>,
+    on_vad_event: Handler<Box<dyn FnMut(VadEvent) + Send>>,
+    on_device_event: Handler<Box<dyn FnMut(DeviceEvent) + Send>>,
+    on_stream_event: Handler<Box<dyn FnMut(SttStreamEvent) + Send>>,
 }
 
 #[derive(Default)]
@@ -153,7 +168,7 @@ impl VoiceSessionConfig {
     where
         F: FnMut(&[f32], i64) + Send + 'static,
     {
-        self.callbacks.on_processed_pcm = Some(Box::new(f));
+        self.callbacks.on_processed_pcm = Some(Mutex::new(Box::new(f)));
         self
     }
 
@@ -161,7 +176,7 @@ impl VoiceSessionConfig {
     where
         F: FnMut(VadEvent) + Send + 'static,
     {
-        self.callbacks.on_vad_event = Some(Box::new(f));
+        self.callbacks.on_vad_event = Some(Mutex::new(Box::new(f)));
         self
     }
 
@@ -169,7 +184,7 @@ impl VoiceSessionConfig {
     where
         F: FnMut(DeviceEvent) + Send + 'static,
     {
-        self.callbacks.on_device_event = Some(Box::new(f));
+        self.callbacks.on_device_event = Some(Mutex::new(Box::new(f)));
         self
     }
 
@@ -177,24 +192,24 @@ impl VoiceSessionConfig {
     where
         F: FnMut(SttStreamEvent) + Send + 'static,
     {
-        self.callbacks.on_stream_event = Some(Box::new(f));
+        self.callbacks.on_stream_event = Some(Mutex::new(Box::new(f)));
         self
     }
 }
 
 extern "C" fn pcm_trampoline(pcm: *const f32, n: usize, ts_ms: i64, ud: *mut c_void) {
     if ud.is_null() || pcm.is_null() { return; }
-    let cbs = unsafe { &mut *(ud as *mut Callbacks) };
-    if let Some(f) = cbs.on_processed_pcm.as_mut() {
+    let cbs = unsafe { &*(ud as *const Callbacks) };
+    invoke(&cbs.on_processed_pcm, |f| {
         let slice = unsafe { std::slice::from_raw_parts(pcm, n) };
         f(slice, ts_ms);
-    }
+    });
 }
 
 extern "C" fn vad_trampoline(ev: *const sys::avf_vad_event_t, ud: *mut c_void) {
     if ud.is_null() || ev.is_null() { return; }
-    let cbs = unsafe { &mut *(ud as *mut Callbacks) };
-    if let Some(f) = cbs.on_vad_event.as_mut() {
+    let cbs = unsafe { &*(ud as *const Callbacks) };
+    invoke(&cbs.on_vad_event, |f| {
         let e = unsafe { &*ev };
         let event_type = match e.event_type {
             sys::AVF_VAD_EVENT_SPEECH_START => VadEventType::SpeechStart,
@@ -209,13 +224,13 @@ extern "C" fn vad_trampoline(ev: *const sys::avf_vad_event_t, ud: *mut c_void) {
             speech_duration_ms: e.speech_duration_ms,
             timestamp_ms: e.timestamp_ms,
         });
-    }
+    });
 }
 
 extern "C" fn dev_trampoline(ev: *const sys::avf_device_event_t, ud: *mut c_void) {
     if ud.is_null() || ev.is_null() { return; }
-    let cbs = unsafe { &mut *(ud as *mut Callbacks) };
-    if let Some(f) = cbs.on_device_event.as_mut() {
+    let cbs = unsafe { &*(ud as *const Callbacks) };
+    invoke(&cbs.on_device_event, |f| {
         let e = unsafe { &*ev };
         let event_type = match e.event_type {
             sys::AVF_DEVICE_EVENT_STARTED => DeviceEventType::Started,
@@ -231,13 +246,13 @@ extern "C" fn dev_trampoline(ev: *const sys::avf_device_event_t, ud: *mut c_void
             device_index: e.device_index,
             timestamp_ms: e.timestamp_ms,
         });
-    }
+    });
 }
 
 extern "C" fn stream_trampoline(ev: *const sys::avf_stt_stream_event_t, ud: *mut c_void) {
     if ud.is_null() || ev.is_null() { return; }
-    let cbs = unsafe { &mut *(ud as *mut Callbacks) };
-    if let Some(f) = cbs.on_stream_event.as_mut() {
+    let cbs = unsafe { &*(ud as *const Callbacks) };
+    invoke(&cbs.on_stream_event, |f| {
         let e = unsafe { &*ev };
         let confirmed_text = if e.confirmed_text.is_null() {
             String::new()
@@ -257,12 +272,12 @@ extern "C" fn stream_trampoline(ev: *const sys::avf_stt_stream_event_t, ud: *mut
             t1_ms: e.t1_ms,
             inference_ms: e.inference_ms,
         });
-    }
+    });
 }
 
 pub struct VoiceSession {
     ptr: *mut sys::avf_session_t,
-    _cbs: Box<Callbacks>,
+    callbacks: Option<Box<Callbacks>>,
 }
 
 unsafe impl Send for VoiceSession {}
@@ -273,12 +288,17 @@ impl Drop for VoiceSession {
             unsafe {
                 let _ = sys::avf_session_destroy(&mut self.ptr);
             }
+            if !self.ptr.is_null() {
+                // Native workers may still dereference user_data after a failed join.
+                std::mem::forget(self.callbacks.take());
+            }
         }
     }
 }
 
 impl VoiceSession {
     pub fn new(config: VoiceSessionConfig) -> Result<Self> {
+        crate::check_abi()?;
         let to_c = |p: &Option<PathBuf>| -> Result<Option<CString>> {
             match p {
                 Some(path) => Ok(Some(
@@ -351,7 +371,7 @@ impl VoiceSession {
 
         let mut ptr = std::ptr::null_mut();
         check_status(unsafe { sys::avf_session_create(&raw, &mut ptr) })?;
-        Ok(Self { ptr, _cbs: cbs })
+        Ok(Self { ptr, callbacks: Some(cbs) })
     }
 
     pub fn start(&self) -> Result<()> {
@@ -403,5 +423,22 @@ impl VoiceSession {
             last_stt_ms: raw.last_stt_ms,
             last_end_to_end_ms: raw.last_end_to_end_ms,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_panic_disables_only_that_handler() {
+        let mut callbacks = Callbacks {
+            on_processed_pcm: Some(Mutex::new(Box::new(|_, _| panic!("callback")))),
+            ..Callbacks::default()
+        };
+        let data = std::ptr::addr_of_mut!(callbacks).cast();
+        pcm_trampoline(&0.0, 1, 0, data);
+        assert!(callbacks.on_processed_pcm.as_ref().unwrap().is_poisoned());
+        pcm_trampoline(&0.0, 1, 0, data);
     }
 }

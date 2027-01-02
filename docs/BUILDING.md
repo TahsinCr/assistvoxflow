@@ -42,7 +42,7 @@ The Python wheel and npm tarball are typed SDK distributions for the matching na
 
 Verify SDKs by installing them outside the source tree against the installed native runtime. Run `python tools/package_release.py --check-version` to check the native header, CMake, both SDKs, and the published release links. Before tagging, add `--release-tag` to require a matching release entry in the changelog.
 
-The source and npm release version use SemVer. The Python distribution uses PEP 440, and CMake and the native ABI use the numeric release core. For `v1.5.1`, the Python distribution is `1.5.1` and the numeric version is `1.5.1`.
+The source and npm release version use SemVer. The Python distribution uses PEP 440, and the CMake package uses the numeric release core. The shared library derives its independent [ABI identity](API.md#native-abi-policy) from `include/assistvoxflow/types.h`. Stage each build in a clean install prefix.
 
 Run the Release workflow manually with **Publish** disabled to validate and collect artifacts. A matching `vMAJOR.MINOR.PATCH` tag, with an optional prerelease suffix such as `-beta`, runs the same checks on a commit reachable from `main` before publishing.
 

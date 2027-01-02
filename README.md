@@ -43,7 +43,7 @@ For manual/offline native archive extraction from the [GitHub release page][vers
 | --- | --- | --- |
 | Linux x86-64 | `lib/libassistvoxflow.so` | `lib/assistvoxflow/assistvoxflow_node.node` |
 | macOS arm64 | `lib/libassistvoxflow.dylib` | `lib/assistvoxflow/assistvoxflow_node.node` |
-| Windows x86-64 | `bin/assistvoxflow.dll` | `bin/assistvoxflow_node.node` |
+| Windows x86-64 | `bin/assistvoxflow-2.dll` | `bin/assistvoxflow_node.node` |
 
 ```sh
 export ASSISTVOXFLOW_LIB=/path/to/assistvoxflow/lib/libassistvoxflow.so

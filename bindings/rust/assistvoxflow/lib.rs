@@ -22,6 +22,18 @@ pub use session::{
 };
 pub use stt::{SttConfig, SttEngine, SttResult, SttSegment, SttStream, SttStreamConfig, SttStreamMode};
 
+// Probe before any layout-dependent call, including by-value config defaults.
+// Methods on successfully constructed handles inherit this check.
+fn check_abi() -> Result<()> {
+    let found = abi_version();
+    if found != sys::AVF_ABI_VERSION {
+        return Err(Error::LoadFailed(format!(
+            "native AssistVoxFlow ABI {found:#08x}, expected {:#08x}", sys::AVF_ABI_VERSION
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

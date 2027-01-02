@@ -4,7 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- Separate native ABI 2.0.0 from the product version. Rebuild clients and bindings together. The new loader identity prevents reuse of the incompatible 1.5 audio device layout.
+- Avoid temporary device arrays, embedded catalog copies and unused mono WebRTC scratch allocations.
+
 ### Fixed
+
+- Reject mismatched SDK and runtime ABIs before accessing native records. Check device offsets, array strides and by-value config layouts. Restore strict C99 header compatibility.
+- Contain native discovery exceptions and Rust callback panics. Protect Rust session handlers across workers and retain callback storage if destruction cannot join workers.
+- Handle device list allocation failures and shrinking device counts in Node.js.
 
 - Fixed `.github/workflows/crates.yml` to restore/build the pinned Abseil prefix (`CMAKE_PREFIX_PATH`) needed by WebRTC AEC3/AGC2 during `cargo package --verify` and `cargo publish`, and added a `publish` input to `workflow_dispatch`.
 

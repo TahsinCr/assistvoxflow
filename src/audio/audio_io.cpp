@@ -506,21 +506,7 @@ avf_status_t avf_audio_list_devices(bool capture,
             out_devices[i].is_capture = capture;
             out_devices[i].is_playback = !capture;
             out_devices[i].is_default = (infos[i].isDefault == MA_TRUE);
-            std::string dev_lower(infos[i].name);
-            for (char & c : dev_lower) {
-                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-            }
-            const bool looks_loopback = capture && (
-                dev_lower.find("monitor of ") != std::string::npos ||
-                dev_lower.find(".monitor") != std::string::npos ||
-                dev_lower.find("loopback") != std::string::npos ||
-                dev_lower.find("stereo mix") != std::string::npos ||
-                dev_lower.find("what u hear") != std::string::npos ||
-                dev_lower.find("wave out mix") != std::string::npos ||
-                dev_lower.find("blackhole") != std::string::npos ||
-                dev_lower.find("vb-cable") != std::string::npos ||
-                dev_lower.find("soundflower") != std::string::npos);
-            out_devices[i].is_loopback = looks_loopback;
+            out_devices[i].is_loopback = capture && assistvoxflow::audio::is_loopback_name(infos[i].name);
             std::snprintf(out_devices[i].name, sizeof(out_devices[i].name), "%s", infos[i].name);
         }
     }
@@ -732,9 +718,7 @@ avf_status_t avf_audio_stream_create(const avf_audio_stream_config_t * config,
     stream->playback_channels = config->playback_channels;
     stream->on_capture = config->on_capture;
     stream->user_data = config->user_data;
-    if (config->struct_size >= sizeof(avf_audio_stream_config_t)) {
-        stream->on_device_event = config->on_device_event;
-    }
+    stream->on_device_event = config->on_device_event;
     stream->capture_device_index = config->capture_device_index;
     stream->playback_device_index = config->playback_device_index;
 

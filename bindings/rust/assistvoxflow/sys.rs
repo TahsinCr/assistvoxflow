@@ -2,9 +2,9 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
-pub const AVF_ABI_VERSION_MAJOR: u32 = 1;
-pub const AVF_ABI_VERSION_MINOR: u32 = 5;
-pub const AVF_ABI_VERSION_PATCH: u32 = 1;
+pub const AVF_ABI_VERSION_MAJOR: u32 = 2;
+pub const AVF_ABI_VERSION_MINOR: u32 = 0;
+pub const AVF_ABI_VERSION_PATCH: u32 = 0;
 pub const AVF_ABI_VERSION: u32 =
     (AVF_ABI_VERSION_MAJOR << 16) | (AVF_ABI_VERSION_MINOR << 8) | AVF_ABI_VERSION_PATCH;
 
@@ -557,6 +557,19 @@ extern "C" {
 mod tests {
     use super::*;
     use std::mem::size_of;
+
+    #[test]
+    fn device_array_layout() {
+        // addr_of! keeps this test compatible with Rust 1.75.
+        let item = std::mem::MaybeUninit::<avf_audio_device_info_t>::uninit();
+        let ptr = item.as_ptr();
+        assert_eq!(std::mem::align_of::<avf_audio_device_info_t>(), 4);
+        assert_eq!(size_of::<[avf_audio_device_info_t; 2]>(), 528);
+        unsafe {
+            assert_eq!(std::ptr::addr_of!((*ptr).is_loopback) as usize - ptr as usize, 7);
+            assert_eq!(std::ptr::addr_of!((*ptr).name) as usize - ptr as usize, 8);
+        }
+    }
 
     #[test]
     fn abi_struct_sizes_match_c_defaults() {

@@ -318,17 +318,18 @@ ModelManagerResult http_download_to_file(
 
 } // namespace
 
-std::string load_catalog_json() {
+std::string_view load_catalog_json(std::string & override_storage) {
     if (const char * env_path = std::getenv("ASSISTVOXFLOW_CATALOG_PATH"); env_path && env_path[0]) {
         std::ifstream ifs(env_path, std::ios::binary);
         if (ifs) {
             std::ostringstream oss;
             oss << ifs.rdbuf();
-            return oss.str();
+            override_storage = oss.str();
+            return override_storage;
         }
     }
 #if defined(AVF_CATALOG_EMBED_HEADER)
-    return std::string(kEmbeddedModelsCatalogJson, kEmbeddedModelsCatalogJsonSize);
+    return {kEmbeddedModelsCatalogJson, kEmbeddedModelsCatalogJsonSize};
 #else
     return R"({"schema_version":2,"models":[]})";
 #endif
@@ -363,7 +364,8 @@ std::optional<CatalogEntry> find_catalog_entry(
     std::string_view quant
 ) {
     try {
-        const JsonValue payload = JsonValue::parse(load_catalog_json());
+        std::string override_storage;
+        const JsonValue payload = JsonValue::parse(load_catalog_json(override_storage));
         if (!payload.is_object() || !payload.contains("models")) return std::nullopt;
         const auto & models = payload.at("models");
         if (!models.is_array()) return std::nullopt;

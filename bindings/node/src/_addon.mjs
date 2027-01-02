@@ -56,9 +56,8 @@ function loadNativeAddon() {
   for (const p of candidates) {
     if (!existsSync(p)) continue;
     const addon = require(path.resolve(p));
-    const expected = version.split('-', 1)[0].split('.').reduce((abi, part) => (abi << 8) | Number(part), 0);
-    if (typeof addon.abiVersion !== 'function' || addon.abiVersion() !== expected) {
-      throw new Error(`Native AssistVoxFlow addon ABI does not match Node.js SDK ${version}`);
+    if (addon.compiledAbiVersion !== 0x020000 || addon.abiVersion?.() !== addon.compiledAbiVersion) {
+      throw new Error('Native AssistVoxFlow addon does not match Node.js SDK ABI 2.0.0');
     }
     return addon;
   }

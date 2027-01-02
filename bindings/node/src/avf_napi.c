@@ -336,14 +336,25 @@ static napi_value js_list_devices(napi_env env, napi_callback_info info) {
     size_t count = 0;
     if (!check_avf(env, avf_list_devices(NULL, 0, &count))) return NULL;
     napi_value arr = NULL;
-    napi_create_array_with_length(env, count, &arr);
-    if (count == 0) return arr;
+    if (count == 0) {
+        napi_create_array(env, &arr);
+        return arr;
+    }
 
     avf_device_info_t * devs = (avf_device_info_t *)calloc(count, sizeof(avf_device_info_t));
+    if (!devs) {
+        napi_throw_error(env, NULL, "Could not allocate device list");
+        return NULL;
+    }
     const size_t capacity = count;
     if (!check_avf(env, avf_list_devices(devs, capacity, &count))) { free(devs); return NULL; }
     if (count > capacity) count = capacity;
 
+    if (napi_create_array_with_length(env, count, &arr) != napi_ok) {
+        free(devs);
+        napi_throw_error(env, NULL, "Could not create device list");
+        return NULL;
+    }
     for (size_t i = 0; i < count; ++i) {
         napi_value d = NULL;
         napi_create_object(env, &d);
@@ -435,13 +446,24 @@ static napi_value js_list_audio_devices(napi_env env, napi_callback_info info) {
     size_t count = 0;
     if (!check_avf(env, avf_audio_list_devices(capture, NULL, 0, &count))) return NULL;
     napi_value arr = NULL;
-    napi_create_array_with_length(env, count, &arr);
-    if (count == 0) return arr;
+    if (count == 0) {
+        napi_create_array(env, &arr);
+        return arr;
+    }
 
     avf_audio_device_info_t * devs = (avf_audio_device_info_t *)calloc(count, sizeof(avf_audio_device_info_t));
+    if (!devs) {
+        napi_throw_error(env, NULL, "Could not allocate device list");
+        return NULL;
+    }
     const size_t capacity = count;
     if (!check_avf(env, avf_audio_list_devices(capture, devs, capacity, &count))) { free(devs); return NULL; }
     if (count > capacity) count = capacity;
+    if (napi_create_array_with_length(env, count, &arr) != napi_ok) {
+        free(devs);
+        napi_throw_error(env, NULL, "Could not create device list");
+        return NULL;
+    }
     for (size_t i = 0; i < count; ++i) {
         napi_value d = NULL;
         napi_create_object(env, &d);
@@ -1984,6 +2006,12 @@ static napi_value js_session_close(napi_env env, napi_callback_info info) {
 /* -------------------------------------------------------------------------- */
 
 static napi_value Init(napi_env env, napi_value exports) {
+    if (avf_abi_version() != AVF_ABI_VERSION) {
+        napi_throw_error(env, NULL, "AssistVoxFlow native ABI does not match compiled addon");
+        return NULL;
+    }
+    // Earlier addons forwarded only the runtime probe, even when compiled against older headers.
+    set_prop_i32(env, exports, "compiledAbiVersion", AVF_ABI_VERSION);
     const napi_property_descriptor props[] = {
         { "abiVersion", NULL, js_abi_version, NULL, NULL, NULL, napi_default, NULL },
         { "capabilities", NULL, js_capabilities, NULL, NULL, NULL, napi_default, NULL },

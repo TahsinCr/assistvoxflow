@@ -25,9 +25,10 @@ extern "C" {
 
 #define AVF_VERSION_STRING "1.5.1"
 
-#define AVF_ABI_VERSION_MAJOR 1
-#define AVF_ABI_VERSION_MINOR 5
-#define AVF_ABI_VERSION_PATCH 1
+/* Independent of the product release. Array strides and by-value layouts are frozen per ABI. */
+#define AVF_ABI_VERSION_MAJOR 2
+#define AVF_ABI_VERSION_MINOR 0
+#define AVF_ABI_VERSION_PATCH 0
 #define AVF_ABI_VERSION \
     (((uint32_t)AVF_ABI_VERSION_MAJOR << 16) | \
      ((uint32_t)AVF_ABI_VERSION_MINOR << 8)  | \
@@ -160,6 +161,12 @@ typedef struct avf_audio_device_info_t {
     bool is_loopback;
     char name[256];
 } avf_audio_device_info_t;
+
+/* C99-compatible compile-time guard against short enums and incompatible packing. */
+typedef char avf_require_native_layout[
+    sizeof(bool) == 1 && sizeof(avf_device_type_t) == 4 &&
+    offsetof(avf_audio_device_info_t, name) == 8 && sizeof(avf_audio_device_info_t) == 264 &&
+    (sizeof(void *) != 8 || offsetof(avf_device_info_t, free_memory_bytes) == 400) ? 1 : -1];
 
 typedef enum avf_stt_stream_mode_t {
     AVF_STT_STREAM_NONE            = 0, /* Turn-based: decode once at speech end (lightest CPU/energy) */

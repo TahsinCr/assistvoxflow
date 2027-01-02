@@ -133,14 +133,17 @@ size_t device_count() {
 }
 
 std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
-    const size_t n = device_count();
-    std::vector<avf_device_info_t> out;
-    out.reserve(n);
+    std::vector<avf_device_info_t> out(device_count());
+    fill_devices(out.data(), out.size(), include_memory);
+    return out;
+}
 
+void fill_devices(avf_device_info_t * out, size_t n, bool include_memory) {
     int32_t vk_idx = 0;
     for (size_t i = 0; i < n; ++i) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-        avf_device_info_t info{};
+        auto & info = out[i];
+        info = {};
         info.index = static_cast<int32_t>(i);
         info.vulkan_index = -1;
 
@@ -172,9 +175,7 @@ std::vector<avf_device_info_t> enumerate_devices(bool include_memory) {
             info.free_memory_bytes = static_cast<uint64_t>(free_b);
             info.total_memory_bytes = static_cast<uint64_t>(total_b);
         }
-        out.push_back(info);
     }
-    return out;
 }
 
 int32_t clamp_threads(int32_t requested, uint32_t max_threads, int32_t fallback_threads) {

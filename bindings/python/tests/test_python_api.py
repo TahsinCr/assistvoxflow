@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import importlib.util
 import math
@@ -106,11 +107,35 @@ async def verify_cancelled_speech_close() -> None:
         await session.aclose()
 
 
+def verify_abi() -> None:
+    from assistvoxflow import _native
+
+    device = _native.AvfAudioDeviceInfo
+    assert ctypes.sizeof(device * 2) == 528 and ctypes.alignment(device) == 4
+    assert device.is_loopback.offset == 7 and device.name.offset == 8
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        assert ctypes.sizeof(_native.AvfSessionConfig) == 536
+        assert _native.AvfSessionConfig.on_stream_event.offset == 528
+
+    class Legacy:
+        avf_abi_version = ctypes.CFUNCTYPE(ctypes.c_uint32)(lambda: 0x010501)
+
+    for incompatible in (Legacy(), object()):
+        try:
+            _native._bind_all(incompatible)  # type: ignore[arg-type]
+        except RuntimeError as error:
+            assert "ABI" in str(error)
+        else:
+            raise AssertionError("Accepted incompatible runtime")
+
+
 def main() -> None:
+    verify_abi()
     verify_cached_models()
     asyncio.run(verify_terminal_stop_error())
     asyncio.run(verify_cancelled_speech_close())
     caps = avf.capabilities()
+    assert caps.abi_version == "2.0.0"
     assert caps.stt_enabled and caps.tts_enabled and caps.vad_enabled
     assert caps.gtcrn_enabled and caps.aec3_enabled and caps.agc2_enabled
     assert caps.audio_io_enabled

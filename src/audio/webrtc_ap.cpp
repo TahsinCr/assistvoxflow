@@ -122,13 +122,17 @@ avf_status_t avf_audio_proc_create(const avf_audio_proc_config_t * config,
     }
 
     const size_t total = proc->frame_samples_per_ch * static_cast<size_t>(proc->channels);
-    proc->deinterleaved_in.resize(total);
+    // Mono capture uses caller buffers directly. Only reverse processing needs scratch.
     proc->deinterleaved_out.resize(total);
-    proc->in_ptrs.resize(static_cast<size_t>(proc->channels));
-    proc->out_ptrs.resize(static_cast<size_t>(proc->channels));
-    for (int32_t ch = 0; ch < proc->channels; ++ch) {
-        proc->in_ptrs[ch] = proc->deinterleaved_in.data() + static_cast<size_t>(ch) * proc->frame_samples_per_ch;
-        proc->out_ptrs[ch] = proc->deinterleaved_out.data() + static_cast<size_t>(ch) * proc->frame_samples_per_ch;
+    if (proc->channels > 1) {
+        proc->deinterleaved_in.resize(total);
+        proc->in_ptrs.resize(proc->channels);
+        proc->out_ptrs.resize(proc->channels);
+        for (int32_t ch = 0; ch < proc->channels; ++ch) {
+            const size_t offset = static_cast<size_t>(ch) * proc->frame_samples_per_ch;
+            proc->in_ptrs[ch] = proc->deinterleaved_in.data() + offset;
+            proc->out_ptrs[ch] = proc->deinterleaved_out.data() + offset;
+        }
     }
 
     *out_proc = proc.release();

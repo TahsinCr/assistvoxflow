@@ -366,9 +366,7 @@ avf_status_t avf_stt_stream_create(avf_stt_t * stt,
     s->timestamp_tail_frames = config->timestamp_tail_frames > 0 ? config->timestamp_tail_frames : 20;
     s->on_transcript = config->on_transcript;
     s->user_data = config->user_data;
-    if (config->struct_size >= sizeof(avf_stt_stream_config_t)) {
-        s->on_stream_event = config->on_stream_event;
-    }
+    s->on_stream_event = config->on_stream_event;
 
     if (config->mode == AVF_STT_STREAM_AUTO) {
         s->active_mode = resolve_auto_mode(stt, s->step_ms);

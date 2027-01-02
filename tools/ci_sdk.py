@@ -12,7 +12,7 @@ import tempfile
 import venv
 from pathlib import Path
 
-from package_release import python_version, version
+from package_release import abi_version, python_version, version
 
 
 def run(*args: str, env: dict[str, str] | None = None, cwd: Path) -> None:
@@ -78,13 +78,15 @@ session.close()
 assert session.closed
 """,
             python_version(release),
-            release.split("-", 1)[0],
+            abi_version(),
             env=clean_env,
             cwd=work,
         )
 
         node_dir = work / "node_consumer"
         node_dir.mkdir()
+        # Keep npm from installing into an ancestor checkout when TMPDIR is inside it.
+        (node_dir / "package.json").write_text('{"private":true}\n', encoding="utf-8")
         npm = "npm.cmd" if sys.platform == "win32" else "npm"
         tgzs = [str(main_tgz), str(plat_tgzs[0])]
         if cuda_tgzs:
@@ -104,7 +106,7 @@ import { ModelRegistry } from 'assistvoxflow/models';
 import { Resampler } from 'assistvoxflow/audio';
 
 assert.equal(version, process.argv[1]);
-assert.equal(capabilities().abiVersion, process.argv[1]);
+assert.equal(capabilities().abiVersion, process.argv[2]);
 assert.ok(listDevices().length >= 1);
 assert.ok(new ModelRegistry().listModels('stt').length > 0);
 const resampler = new Resampler();
@@ -113,7 +115,8 @@ const session = await VoiceSession.create({ sttModel: null, ttsModel: null, vadM
 await session.close();
 assert.equal(session.closed, true);
 """,
-            release.split("-", 1)[0],
+            release,
+            abi_version(),
             env=clean_env,
             cwd=node_dir,
         )

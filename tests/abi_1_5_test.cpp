@@ -1,4 +1,5 @@
 #include "assistvoxflow/assistvoxflow.h"
+#include "audio/audio_internal.hpp"
 #include "core/mini_json.hpp"
 #include "core/model_manager.hpp"
 
@@ -12,6 +13,27 @@
 #include <iostream>
 #include <string>
 #include <vector>
+
+// Equal sizeof alone missed the 1.5.0 -> 1.5.1 loopback insertion.
+static_assert(AVF_ABI_VERSION == 0x020000);
+static_assert(sizeof(bool) == 1 && sizeof(avf_device_type_t) == 4 && sizeof(avf_status_t) == 4);
+static_assert(alignof(avf_audio_device_info_t) == 4 && sizeof(avf_audio_device_info_t) == 264);
+static_assert(offsetof(avf_audio_device_info_t, is_capture) == 4);
+static_assert(offsetof(avf_audio_device_info_t, is_playback) == 5);
+static_assert(offsetof(avf_audio_device_info_t, is_default) == 6);
+static_assert(offsetof(avf_audio_device_info_t, is_loopback) == 7);
+static_assert(offsetof(avf_audio_device_info_t, name) == 8);
+static_assert(offsetof(avf_device_info_t, name) == 12 && offsetof(avf_device_info_t, description) == 140);
+static_assert(offsetof(avf_stt_segment_t, text) == 16);
+static_assert(sizeof(avf_capabilities_t) == 24 && offsetof(avf_capabilities_t, device_count) == 20);
+#if UINTPTR_MAX == UINT64_MAX
+static_assert(sizeof(avf_device_info_t) == 416 && offsetof(avf_device_info_t, free_memory_bytes) == 400);
+static_assert(sizeof(avf_stt_segment_t) == 24 && sizeof(avf_audio_buffer_t) == 32);
+static_assert(sizeof(avf_stt_config_t) == 80 && sizeof(avf_tts_config_t) == 96);
+static_assert(alignof(avf_session_config_t) == 8 && sizeof(avf_session_config_t) == 536);
+static_assert(offsetof(avf_session_config_t, on_utterance) == 440);
+static_assert(offsetof(avf_session_config_t, on_stream_event) == 528);
+#endif
 
 namespace {
 
@@ -28,6 +50,24 @@ int main() {
     // 1. Version & ABI
     check(std::strcmp(avf_version(), "1.5.1") == 0, "expected version 1.5.1");
     check(avf_abi_version() == AVF_ABI_VERSION, "ABI version mismatch");
+
+    avf_capabilities_t caps{};
+    caps.struct_size = sizeof(caps) - 1;
+    check(avf_get_capabilities(&caps) == AVF_ERR_INVALID_ARG, "accepted short capabilities");
+    auto short_cfg = avf_session_config_default();
+    short_cfg.struct_size--;
+    avf_session_t * session = nullptr;
+    check(avf_session_create(&short_cfg, &session) == AVF_ERR_INVALID_ARG && !session, "accepted short session config");
+    using assistvoxflow::audio::is_loopback_name;
+    check(is_loopback_name("Monitor of Built-in Audio") && is_loopback_name("PCM.MONITOR") &&
+          is_loopback_name("USB Stereo Mix") && !is_loopback_name("Studio Microphone"), "loopback name detection");
+
+    avf_device_info_t devices[2]{};
+    devices[0].index = devices[1].index = -99;
+    size_t count = 0;
+    check(avf_list_devices(devices, 0, &count) == AVF_OK && devices[0].index == -99, "zero capacity write");
+    check(avf_list_devices(devices, 1, &count) == AVF_OK && devices[1].index == -99, "device capacity exceeded");
+    check(count == 0 || (devices[0].index == 0 && devices[0].name[0]), "first device missing");
 
     // 2. Embedded catalog v2
     char * json_ptr = nullptr;
@@ -100,9 +140,9 @@ int main() {
     avf_cancel_token_cancel(tok);
     check(avf_cancel_token_is_cancelled(tok) == 1, "cancel token flag not set");
     char out_p[512]{};
-    check(avf_model_download("stt", "tiny", "f16", nullptr, tok, nullptr, nullptr, out_p, sizeof(out_p))
-              == AVF_ERR_CANCELLED,
-          "cancelled download must return AVF_ERR_CANCELLED");
+    const auto expected = AVF_TEST_MODEL_DOWNLOAD ? AVF_ERR_CANCELLED : AVF_ERR_DISABLED_FEATURE;
+    check(avf_model_download("stt", "tiny", "f16", nullptr, tok, nullptr, nullptr, out_p, sizeof(out_p)) == expected,
+          "unexpected status for cancelled download");
     avf_cancel_token_free(tok);
 
     // 5. Standalone audio pipeline (NO STT model loaded!) -> processed PCM + VAD events + telemetry
@@ -116,7 +156,7 @@ int main() {
     cfg.enable_tts = false;
     cfg.enable_audio_io = false;
     cfg.enable_denoiser = false;
-    cfg.enable_audio_proc = true;
+    cfg.enable_audio_proc = AVF_TEST_AUDIO_PROC;
     cfg.audio_proc.enable_aec3 = false;
     cfg.audio_proc.enable_agc2 = false;
     cfg.audio_proc.enable_high_pass_filter = true;

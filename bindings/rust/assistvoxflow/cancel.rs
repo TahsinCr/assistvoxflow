@@ -37,6 +37,7 @@ impl Default for CancelToken {
 
 impl CancelToken {
     pub fn new() -> Self {
+        crate::check_abi().expect("cannot create cancel token");
         let ptr = unsafe { sys::avf_cancel_token_create() };
         assert!(!ptr.is_null(), "failed to allocate avf_cancel_token_t");
         Self { inner: Arc::new(RawCancelToken { ptr }) }

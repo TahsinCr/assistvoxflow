@@ -112,6 +112,7 @@ pub fn abi_version() -> u32 {
 }
 
 pub fn capabilities() -> Result<Capabilities> {
+    crate::check_abi()?;
     let mut raw = sys::avf_capabilities_t {
         struct_size: std::mem::size_of::<sys::avf_capabilities_t>() as u32,
         ..Default::default()
@@ -134,6 +135,7 @@ pub fn capabilities() -> Result<Capabilities> {
 }
 
 pub fn hardware_profile() -> Result<HardwareProfile> {
+    crate::check_abi()?;
     let mut raw = sys::avf_hardware_profile_t {
         struct_size: std::mem::size_of::<sys::avf_hardware_profile_t>() as u32,
         ..Default::default()
@@ -157,6 +159,7 @@ pub fn hardware_profile() -> Result<HardwareProfile> {
 }
 
 pub fn resource_usage() -> Result<ResourceUsage> {
+    crate::check_abi()?;
     let mut raw = sys::avf_resource_usage_t {
         struct_size: std::mem::size_of::<sys::avf_resource_usage_t>() as u32,
         ..Default::default()
@@ -172,6 +175,7 @@ pub fn resource_usage() -> Result<ResourceUsage> {
 }
 
 pub fn list_audio_devices(capture: bool) -> Result<Vec<AudioDeviceInfo>> {
+    crate::check_abi()?;
     let mut count = 0usize;
     check_status(unsafe { sys::avf_audio_list_devices(capture, std::ptr::null_mut(), 0, &mut count) })?;
     if count == 0 {

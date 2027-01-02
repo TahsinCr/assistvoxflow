@@ -109,7 +109,7 @@ const char * avf_last_error(void) {
     return assistvoxflow::core::get_last_error();
 }
 
-avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) {
+avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) try {
     if (!out_caps || out_caps->struct_size < sizeof(avf_capabilities_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_capabilities_t pointer or struct_size");
     }
@@ -168,9 +168,11 @@ avf_status_t avf_get_capabilities(avf_capabilities_t * out_caps) {
 #endif
     out_caps->device_count = static_cast<uint32_t>(assistvoxflow::backend::device_count());
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
-avf_status_t avf_get_hardware_profile(avf_hardware_profile_t * out_profile) {
+avf_status_t avf_get_hardware_profile(avf_hardware_profile_t * out_profile) try {
     if (!out_profile || out_profile->struct_size < sizeof(avf_hardware_profile_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_hardware_profile_t pointer or struct_size");
     }
@@ -214,12 +216,14 @@ avf_status_t avf_get_hardware_profile(avf_hardware_profile_t * out_profile) {
     out_profile->metal_available = false;
 #endif
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_recommend_model(avf_model_kind_t kind,
                                  const char * preferred_model,
                                  const char * preferred_quant,
-                                 avf_model_spec_t * out_spec) {
+                                 avf_model_spec_t * out_spec) try {
     if (!out_spec || out_spec->struct_size < sizeof(avf_model_spec_t)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "Invalid avf_model_spec_t pointer or struct_size");
     }
@@ -323,24 +327,24 @@ avf_status_t avf_recommend_model(avf_model_kind_t kind,
     assistvoxflow::core::clear_last_error();
     fill_spec(*out_spec, kind, model.c_str(), quant.c_str(), filename.c_str());
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_status_t avf_list_devices(avf_device_info_t * out_devices,
                               size_t max_devices,
-                              size_t * out_count) {
+                              size_t * out_count) try {
     if (!out_count) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "out_count must not be NULL");
     }
     assistvoxflow::core::clear_last_error();
-    if (!out_devices || max_devices == 0) {
-        *out_count = assistvoxflow::backend::device_count();
-        return AVF_OK;
+    *out_count = assistvoxflow::backend::device_count();
+    if (out_devices) {
+        assistvoxflow::backend::fill_devices(out_devices, std::min(*out_count, max_devices), true);
     }
-    const auto devs = assistvoxflow::backend::enumerate_devices();
-    *out_count = devs.size();
-    const size_t n = devs.size() < max_devices ? devs.size() : max_devices;
-    if (n > 0) std::memcpy(out_devices, devs.data(), n * sizeof(avf_device_info_t));
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_audio_buffer_free(avf_audio_buffer_t * buf) {
@@ -414,7 +418,7 @@ avf_status_t avf_estimate_model_memory(avf_model_kind_t kind,
                                        const char * name,
                                        const char * quant,
                                        uint32_t * out_vram_mb,
-                                       uint32_t * out_ram_mb) {
+                                       uint32_t * out_ram_mb) try {
     if (!name || (!out_vram_mb && !out_ram_mb)) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "name and at least one output pointer required");
     }
@@ -425,6 +429,8 @@ avf_status_t avf_estimate_model_memory(avf_model_kind_t kind,
     if (out_vram_mb) *out_vram_mb = entry->estimated_vram_mb;
     if (out_ram_mb) *out_ram_mb = entry->estimated_ram_mb;
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 avf_cancel_token_t * avf_cancel_token_create(void) {
@@ -443,13 +449,14 @@ void avf_cancel_token_free(avf_cancel_token_t * token) {
     delete token;
 }
 
-avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len) {
+avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len) try {
     if (!out_json) {
         return assistvoxflow::core::fail(AVF_ERR_INVALID_ARG, "out_json must not be NULL");
     }
     *out_json = nullptr;
     if (out_len) *out_len = 0;
-    const std::string json = assistvoxflow::core::load_catalog_json();
+    std::string override_storage;
+    const auto json = assistvoxflow::core::load_catalog_json(override_storage);
     char * buf = static_cast<char *>(std::malloc(json.size() + 1));
     if (!buf) {
         return assistvoxflow::core::fail(AVF_ERR_OOM, "Out of memory");
@@ -459,6 +466,8 @@ avf_status_t avf_catalog_get_json(char ** out_json, size_t * out_len) {
     *out_json = buf;
     if (out_len) *out_len = json.size();
     return AVF_OK;
+} catch (...) {
+    return assistvoxflow::core::exception_status();
 }
 
 void avf_string_free(char * ptr) {

@@ -45,7 +45,8 @@ struct ModelManagerResult {
 
 using DownloadProgressFn = std::function<bool(std::uint64_t downloaded, std::uint64_t total)>;
 
-[[nodiscard]] std::string load_catalog_json();
+// The view borrows override_storage for file overrides, otherwise static catalog bytes.
+[[nodiscard]] std::string_view load_catalog_json(std::string & override_storage);
 [[nodiscard]] std::filesystem::path default_cache_root();
 [[nodiscard]] std::filesystem::path default_model_cache_dir();
 

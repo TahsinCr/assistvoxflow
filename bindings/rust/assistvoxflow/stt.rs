@@ -153,6 +153,7 @@ impl Drop for SttEngine {
 
 impl SttEngine {
     pub fn new(config: SttConfig) -> Result<Self> {
+        crate::check_abi()?;
         let c_path = CString::new(config.model_path.to_string_lossy().as_ref())
             .map_err(|_| Error::InvalidArg("NUL in model_path".into()))?;
         let c_lang = match &config.language {
@@ -288,14 +289,17 @@ extern "C" fn stt_stream_event_trampoline(ev: *const sys::avf_stt_stream_event_t
                 .to_string_lossy()
                 .into_owned()
         };
-        f(SttStreamEvent {
+        let event = SttStreamEvent {
             confirmed_text,
             partial_text,
             is_final: e.is_final,
             t0_ms: e.t0_ms,
             t1_ms: e.t1_ms,
             inference_ms: e.inference_ms,
-        });
+        };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(event))).is_err() {
+            *slot = None;
+        }
     }
 }
 

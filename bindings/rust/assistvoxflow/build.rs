@@ -13,7 +13,7 @@ fn static_lib_name(target_os: &str) -> &'static str {
 
 fn shared_lib_names(target_os: &str) -> &'static [&'static str] {
     match target_os {
-        "windows" => &["assistvoxflow.dll", "assistvoxflow.lib"],
+        "windows" => &["assistvoxflow-2.dll", "assistvoxflow.lib"],
         "macos" | "ios" => &["libassistvoxflow.dylib"],
         _ => &["libassistvoxflow.so"],
     }

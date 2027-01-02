@@ -189,15 +189,26 @@ if (AVF_ENABLE_GTCRN)
 endif()
 
 if (AVF_BUILD_SHARED)
+    set(abi_header "${CMAKE_CURRENT_SOURCE_DIR}/include/assistvoxflow/types.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${abi_header}")
+    foreach(part MAJOR MINOR PATCH)
+        file(STRINGS "${abi_header}" abi_line REGEX "^#define AVF_ABI_VERSION_${part} [0-9]+$")
+        if(NOT abi_line MATCHES " ([0-9]+)$")
+            message(FATAL_ERROR "Missing ABI ${part} in ${abi_header}")
+        endif()
+        set(abi_${part} "${CMAKE_MATCH_1}")
+    endforeach()
     add_library(assistvoxflow SHARED ${AVF_CORE_SOURCES})
     target_compile_definitions(assistvoxflow PRIVATE AVF_BUILD_SHARED INTERFACE AVF_USE_SHARED)
     set_target_properties(assistvoxflow PROPERTIES
-        VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+        VERSION ${abi_MAJOR}.${abi_MINOR}.${abi_PATCH}
+        SOVERSION ${abi_MAJOR}
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(WIN32)
+        set_target_properties(assistvoxflow PROPERTIES RUNTIME_OUTPUT_NAME assistvoxflow-${abi_MAJOR})
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(assistvoxflow PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
 else()
@@ -314,6 +325,9 @@ if (AVF_ENABLE_TESTS)
         CACHE FILEPATH "English model test fixture")
     add_executable(avf_c99_smoke_test tests/c99_smoke_test.c)
     set_target_properties(avf_c99_smoke_test PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+        target_compile_options(avf_c99_smoke_test PRIVATE -pedantic-errors)
+    endif()
     target_link_libraries(avf_c99_smoke_test PRIVATE assistvoxflow)
     add_test(NAME avf_c99_smoke_test COMMAND avf_c99_smoke_test)
     add_executable(avf_backend_smoke_test tests/backend_smoke_test.cpp)
@@ -354,6 +368,10 @@ if (AVF_ENABLE_TESTS)
     add_executable(avf_abi_1_5_test tests/abi_1_5_test.cpp)
     target_include_directories(avf_abi_1_5_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(avf_abi_1_5_test PRIVATE assistvoxflow)
+    target_compile_definitions(avf_abi_1_5_test PRIVATE
+        AVF_TEST_MODEL_DOWNLOAD=$<BOOL:${AVF_ENABLE_MODEL_DOWNLOAD}>
+        AVF_TEST_AUDIO_PROC=$<OR:$<BOOL:${AVF_ENABLE_AEC3}>,$<BOOL:${AVF_ENABLE_AGC2}>>
+    )
     if (AVF_ENABLE_VAD)
         target_compile_definitions(avf_abi_1_5_test PRIVATE
             AVF_SILERO_TEST_MODEL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/for-tests-silero-v6.2.0-ggml.bin"

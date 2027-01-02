@@ -46,9 +46,28 @@ async function verifyCachedModels() {
   }
 }
 
+async function verifyAddonAbi() {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'assistvoxflow-abi-'));
+  const original = process.env.ASSISTVOXFLOW_NODE_ADDON;
+  try {
+    const addon = path.join(directory, 'legacy.cjs');
+    // Old addons simply forwarded the loaded runtime's number.
+    await writeFile(addon, 'exports.abiVersion = () => 0x020000;');
+    process.env.ASSISTVOXFLOW_NODE_ADDON = addon;
+    const { native } = await import('../src/_addon.mjs?legacy');
+    assert.throws(() => native.capabilities(), /ABI/);
+  } finally {
+    if (original === undefined) delete process.env.ASSISTVOXFLOW_NODE_ADDON;
+    else process.env.ASSISTVOXFLOW_NODE_ADDON = original;
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function main() {
+  await verifyAddonAbi();
   await verifyCachedModels();
   const caps = capabilities();
+  assert.equal(caps.abiVersion, '2.0.0');
   assert.equal(caps.sttEnabled, true);
   assert.equal(caps.ttsEnabled, true);
   assert.equal(caps.vadEnabled, true);

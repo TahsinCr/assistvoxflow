@@ -4,7 +4,6 @@ import ctypes
 import importlib
 import importlib.util
 import os
-import re
 import sys
 from ctypes import (
     CDLL,
@@ -29,7 +28,7 @@ from pathlib import Path
 
 def _lib_names() -> list[str]:
     if sys.platform == "win32":
-        return ["assistvoxflow.dll", "libassistvoxflow.dll"]
+        return ["assistvoxflow-2.dll", "libassistvoxflow-2.dll"]
     if sys.platform == "darwin":
         return ["libassistvoxflow.dylib"]
     return ["libassistvoxflow.so"]
@@ -116,7 +115,7 @@ def _find_library() -> str:
                 _register_dll_dir(d)
                 return str(cand)
 
-    installed = find_library("assistvoxflow")
+    installed = find_library("assistvoxflow-2" if sys.platform == "win32" else "assistvoxflow")
     if installed:
         return installed
 
@@ -481,17 +480,20 @@ class AssistVoxFlowError(RuntimeError):
         self.status = status
 
 
-def _bind_all(lib: CDLL) -> CDLL:
-    from . import __version__
+_ABI_VERSION = 0x020000
 
-    lib.avf_abi_version.argtypes = []
-    lib.avf_abi_version.restype = c_uint32
-    version = lib.avf_abi_version()
-    abi = re.split(r"[a-z]", __version__, maxsplit=1)[0]
-    expected = sum(int(part) << shift for part, shift in zip(abi.split("."), (16, 8, 0)))
-    if version != expected:
+
+def _bind_all(lib: CDLL) -> CDLL:
+    try:
+        probe = lib.avf_abi_version
+    except AttributeError as exc:
+        raise RuntimeError("Missing native AssistVoxFlow ABI probe") from exc
+    probe.argtypes = []
+    probe.restype = c_uint32
+    version = probe()
+    if version != _ABI_VERSION:
         found = ".".join(str((version >> shift) & 0xff) for shift in (16, 8, 0))
-        raise RuntimeError(f"Native AssistVoxFlow ABI {found} does not match Python SDK {__version__}")
+        raise RuntimeError(f"Native AssistVoxFlow ABI {found} does not match Python SDK ABI 2.0.0")
     lib.avf_status_string.argtypes = [c_int32]
     lib.avf_status_string.restype = c_char_p
     lib.avf_last_error.restype = c_char_p

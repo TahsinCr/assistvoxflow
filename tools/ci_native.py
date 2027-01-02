@@ -22,7 +22,7 @@ def run(*args: str, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None
 
 
 def installed_env(stage: Path) -> dict[str, str]:
-    library_name = {"Windows": "assistvoxflow.dll", "Darwin": "libassistvoxflow.dylib"}.get(
+    library_name = {"Windows": "assistvoxflow-2.dll", "Darwin": "libassistvoxflow.dylib"}.get(
         platform.system(), "libassistvoxflow.so"
     )
     library, = stage.rglob(library_name)

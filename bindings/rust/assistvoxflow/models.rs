@@ -27,6 +27,7 @@ pub struct ModelSpec {
 }
 
 pub fn catalog_json() -> Result<String> {
+    crate::check_abi()?;
     let mut ptr = std::ptr::null_mut();
     let mut len: usize = 0;
     check_status(unsafe { sys::avf_catalog_get_json(&mut ptr, &mut len) })?;
@@ -40,6 +41,7 @@ pub fn catalog_json() -> Result<String> {
 }
 
 pub fn default_cache_dir() -> Result<PathBuf> {
+    crate::check_abi()?;
     let mut buf = vec![0u8; 1024];
     check_status(unsafe { sys::avf_model_default_cache_dir(buf.as_mut_ptr() as *mut _, buf.len()) })?;
     Ok(PathBuf::from(
@@ -50,6 +52,7 @@ pub fn default_cache_dir() -> Result<PathBuf> {
 }
 
 pub fn estimate_model_memory(kind: ModelKind, name: &str, quant: &str) -> Result<(u32, u32)> {
+    crate::check_abi()?;
     let c_name = CString::new(name).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
     let c_quant = CString::new(quant).map_err(|_| Error::InvalidArg("NUL in quant".into()))?;
     let mut vram = 0u32;
@@ -61,6 +64,7 @@ pub fn estimate_model_memory(kind: ModelKind, name: &str, quant: &str) -> Result
 }
 
 pub fn verify_sha256(file_path: impl AsRef<Path>, expected_hex: &str) -> Result<()> {
+    crate::check_abi()?;
     let c_path = CString::new(file_path.as_ref().to_string_lossy().as_ref())
         .map_err(|_| Error::InvalidArg("NUL in path".into()))?;
     let c_hex = CString::new(expected_hex).map_err(|_| Error::InvalidArg("NUL in sha256".into()))?;
@@ -95,6 +99,7 @@ impl ModelManager {
         quant: &str,
         verify: bool,
     ) -> Result<PathBuf> {
+        crate::check_abi()?;
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name = CString::new(name).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
         let c_quant = CString::new(quant).map_err(|_| Error::InvalidArg("NUL in quant".into()))?;
@@ -132,10 +137,13 @@ impl ModelManager {
     where
         F: FnMut(u64, u64) -> bool,
     {
+        crate::check_abi()?;
         extern "C" fn trampoline<F: FnMut(u64, u64) -> bool>(dl: u64, total: u64, ud: *mut c_void) -> c_int {
             if ud.is_null() { return 0; }
             let cb = unsafe { &mut *(ud as *mut F) };
-            if cb(dl, total) { 0 } else { 1 }
+            // Returning nonzero requests cancellation. Never unwind through C.
+            let keep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(dl, total)));
+            i32::from(!matches!(keep, Ok(true)))
         }
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name = CString::new(name).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
@@ -170,6 +178,7 @@ impl ModelManager {
     }
 
     pub fn delete(&self, kind: &str, name: &str, quant: &str) -> Result<()> {
+        crate::check_abi()?;
         let c_kind = CString::new(kind).map_err(|_| Error::InvalidArg("NUL in kind".into()))?;
         let c_name = CString::new(name).map_err(|_| Error::InvalidArg("NUL in name".into()))?;
         let c_quant = CString::new(quant).map_err(|_| Error::InvalidArg("NUL in quant".into()))?;
